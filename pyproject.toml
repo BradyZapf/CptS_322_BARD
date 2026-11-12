@@ -16,7 +16,7 @@ dependencies = [
 ]
 
 [project.optional-dependencies]
-dev = ["pytest>=8", "responses>=0.25", "behave>=1.2", "ruff>=0.5"]
+dev = ["pytest>=8", "pytest-cov>=5", "responses>=0.25", "behave>=1.2", "ruff>=0.5", "pip-audit>=2.7"]
 ocr = ["pytesseract>=0.3.10", "pypdfium2>=4", "rapidocr>=3.10", "onnxruntime>=1.20"]
 
 [project.scripts]
@@ -29,6 +29,17 @@ where = ["code/backend/src", "code/frontend/src"]
 [tool.pytest.ini_options]
 testpaths = ["code/backend/tests"]
 pythonpath = ["code/backend/src", "code/backend/tests", "code/frontend/src"]
+# -rs explains any skip; the skip allowlist in conftest.py fails the run on an
+# unexpected one. --cov measures the two source packages and --cov-fail-under
+# holds the line at main's current total (issue #97).
+#
+# Floor rationale: main measures 92.80% total (1403 statements, 101 missed) on
+# Linux/macOS/Windows, with no platform-branching code, so the number is stable
+# across the three CI runners. The gate is set to 92 (the floor of 92.80) to
+# lock in today's level and catch any regression while leaving a ~0.8pp margin
+# for incidental line-count jitter, rather than failing a clean PR on a rounding
+# edge. Raise it as coverage climbs.
+addopts = "-rs --cov=bard --cov=bard_web --cov-report=term-missing --cov-fail-under=92"
 
 [tool.ruff]
 line-length = 110
