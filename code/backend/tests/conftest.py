@@ -6,6 +6,7 @@ and as each story is built, its tests flip from skipped to passed (or failed).
 `pytest -rs` lists what is still waiting.
 """
 
+import os
 import sys
 from pathlib import Path
 
@@ -26,7 +27,9 @@ def pytest_runtest_makereport(item, call):
 
 @pytest.fixture
 def archive(tmp_path):
-    """An empty archive folder for one test."""
+    """An empty archive folder for one test, owner-only like a real ~/BARD (#59)."""
     d = tmp_path / "BARD"
     d.mkdir()
+    if os.name == "posix":
+        os.chmod(d, 0o700)
     return d
