@@ -88,6 +88,11 @@ def serve_course(c, assignments=(), pages=(), announcements=(), files=(), module
     for m, items in modules.items():
         responses.get(f"{base}/modules/{m}/items", json=items)
     responses.get(f"{URL}/api/v1/announcements", json=list(announcements))
+    # #73: get_course_items also reads discussions and the student's groups. These tests do not
+    # exercise discussions, so answer both with an empty list (as a course with none would).
+    responses.get(f"{base}/discussion_topics",
+                  status=403 if "discussions" in switched_off else 200, json=[])
+    responses.get(f"{base}/groups", json=[])
 
 
 def serve_file_details(*files):
