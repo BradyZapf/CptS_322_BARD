@@ -12,13 +12,17 @@ from __future__ import annotations
 
 import logging
 from abc import ABC, abstractmethod
+from collections.abc import Callable
 from dataclasses import dataclass, field
 from datetime import datetime
 from enum import StrEnum
 from pathlib import Path
+from typing import Any
 
 import docx
 from pypdf import PasswordType, PdfReader
+
+from .ocr import MIN_OCR_LETTERS, MissingOcr, count_letters
 
 # pypdf warns about fonts and slightly broken PDFs on almost every file; a sync of a real course
 # printed hundreds of lines. Real errors (ERROR and above) still show.
@@ -33,6 +37,14 @@ PASSWORD_LOCKED_REASON = "locked with a password BARD does not have"  # not canv
 SCANNED_REASON = "no text found, probably a scan"
 NO_TEXT_REASON = "no text found"
 DAMAGED_FILE_REASON = "damaged file: could not be read"
+
+# S3-12: OCR. Images get a .md copy only when OCR finds real text in them.
+_IMAGE_SUFFIXES = (".png", ".jpg", ".jpeg")
+OCR_REASON = "read from a scan with OCR"
+OCR_NO_TEXT_REASON = "no text found, even with OCR"
+# The first line of every .md made by OCR. It tells the reader the text may have mistakes, and
+# tells a later sync that this file was already OCR'd (check_still_readable).
+OCR_HEADER = "> Text read from a scan with OCR. It may contain mistakes."
 
 
 @dataclass
@@ -180,6 +192,9 @@ class CourseFile(CourseItem):
     size: int = 0
     updated_at: datetime | None = None
     text: str = ""
+    # S3-12: why OCR could not read this file on this sync; "" if OCR was not tried or worked.
+    # The sync remembers it in index.db, so an unchanged file is not OCR'd again every sync.
+    ocr_tried: str = ""
 
     def to_text(self) -> str:
         return self.text
@@ -190,35 +205,131 @@ class CourseFile(CourseItem):
             return False
         return self.updated_at is None or abs(path.stat().st_mtime - self.updated_at.timestamp()) < 2
 
-    def extract_text(self, path: Path) -> bool:
+    def extract_text(self, path: Path, ocr: Any = None,
+                     on_ocr: Callable[[], None] | None = None) -> bool:
         """Write the readable text to a .md beside the original (pypdf, python-docx).
 
         The .md is named after the whole original name (e.g. "report.pdf.md"), so a PDF and a
-        Word file that share a stem never collide (S2-10). Only PDF and Word files are handled;
-        anything else is left alone and this returns False, with status untouched.
+        Word file that share a stem never collide (S2-10). Only PDF and Word files are handled
+        (and images, with OCR); anything else is left alone and this returns False, with
+        status untouched.
 
         A PDF or Word file whose text cannot be read (a scan, a locked PDF, a damaged file:
         S2-11) also returns False, but sets status to UNREADABLE with a plain-words reason, and
         writes no .md.
+
+        S3-12: `ocr` is what bard.ocr.find_engine() returned (None in older callers: no OCR).
+        PDF pages with no text are read with it, and so are PNG/JPG images. A .md made with OCR
+        starts with OCR_HEADER. `on_ocr` is called just before OCR starts (a progress line).
+        If OCR fails, `ocr_tried` says why.
         """
+        suffix = path.suffix.lower()
+        if suffix == _PDF_SUFFIX:
+            return self._save_pdf_text(path, ocr, on_ocr)
+        if suffix in _IMAGE_SUFFIXES:
+            return self._ocr_image(path, ocr, on_ocr)
         text, reason = self._read_text(path)
         if text is None:
-            if reason:  # a PDF or Word file that could not be read, not just "not applicable"
+            if reason:  # a Word file that could not be read, not just "not applicable"
                 self.status, self.status_reason = FileStatus.UNREADABLE, reason
             return False
-        self.text = text
-        path.with_name(path.name + ".md").write_text(text, encoding="utf-8")
+        self._write_md(path, text)
         return True
 
-    def check_still_readable(self, path: Path) -> None:
+    def check_still_readable(self, path: Path, ocr: Any = None, tried: str = "",
+                             on_ocr: Callable[[], None] | None = None) -> bool:
         """S2-11. On a sync where `path` is unchanged (so it is not re-downloaded and its .md,
         if any, is not rewritten), re-check the saved original so a file that was unreadable is
         still reported as unreadable, with its reason, instead of silently going quiet. Only
         PDF and Word files are checked; anything else (an image, ...) is left exactly as the
-        caller already set it."""
-        _, reason = self._read_text(path)
+        caller already set it.
+
+        S3-12: a file whose .md was made with OCR is not read again. A scan or image that OCR
+        has not tried yet (OCR was installed after the last sync) is read with OCR now, and
+        this returns True: it wrote a new .md, so the caller should index it. `tried` is why
+        OCR failed on this same file before (remembered by the sync); it is not tried again.
+        """
+        md = path.with_name(path.name + ".md")
+        if _starts_with_ocr_header(md):
+            self.status, self.status_reason = FileStatus.SAVED, OCR_REASON
+            return False
+        suffix = path.suffix.lower()
+        if suffix in _IMAGE_SUFFIXES:
+            if _can_ocr(ocr) and not tried and not md.exists():
+                return self.extract_text(path, ocr, on_ocr)
+            return False
+        if suffix != _PDF_SUFFIX:
+            _, reason = self._read_text(path)
+            if reason:
+                self.status, self.status_reason = FileStatus.UNREADABLE, reason
+            return False
+        pages, reason = _pdf_pages(path)
+        if pages is not None and not any(p.strip() for p in pages):
+            reason = SCANNED_REASON
+        has_blank = pages is not None and any(not p.strip() for p in pages)
+        if has_blank and not tried and (_can_ocr(ocr) or (reason and isinstance(ocr, MissingOcr))):
+            return self.extract_text(path, ocr, on_ocr)
+        if reason == SCANNED_REASON and tried:
+            reason = tried
         if reason:
             self.status, self.status_reason = FileStatus.UNREADABLE, reason
+        return False
+
+    def _write_md(self, path: Path, text: str, from_ocr: bool = False) -> None:
+        self.text = text
+        body = f"{OCR_HEADER}\n\n{text}" if from_ocr else text
+        path.with_name(path.name + ".md").write_text(body, encoding="utf-8")
+
+    def _save_pdf_text(self, path: Path, ocr: Any, on_ocr: Callable[[], None] | None) -> bool:
+        """A PDF: pages with text are read with pypdf; pages without are read with OCR."""
+        pages, reason = _pdf_pages(path)
+        if pages is None:
+            self.status, self.status_reason = FileStatus.UNREADABLE, reason
+            return False
+        blank = [i for i, text in enumerate(pages) if not text.strip()]
+        if not blank:
+            if not pages:  # a PDF with no pages at all
+                self.status, self.status_reason = FileStatus.UNREADABLE, SCANNED_REASON
+                return False
+            self._write_md(path, "\n".join(pages))
+            return True
+        if _can_ocr(ocr):
+            if on_ocr:
+                on_ocr()
+            texts, why = ocr.read_pdf(path, blank)
+            if texts is not None and count_letters("".join(texts)) < MIN_OCR_LETTERS:
+                texts, why = None, OCR_NO_TEXT_REASON
+            if texts is not None:
+                for number, text in zip(blank, texts, strict=True):
+                    pages[number] = text
+                self._write_md(path, "\n".join(pages), from_ocr=True)
+                self.status, self.status_reason = FileStatus.SAVED, OCR_REASON
+                return True
+            self.ocr_tried = why
+        else:
+            why = SCANNED_REASON + (f"; {ocr.hint}" if isinstance(ocr, MissingOcr) else "")
+        if len(blank) == len(pages):  # nothing at all to save
+            self.status, self.status_reason = FileStatus.UNREADABLE, why
+            return False
+        self._write_md(path, "\n".join(pages))  # the pages that do have text
+        return True
+
+    def _ocr_image(self, path: Path, ocr: Any, on_ocr: Callable[[], None] | None) -> bool:
+        """A PNG/JPG: read with OCR when OCR is installed. An image with no real text in it
+        (a photo, a diagram) is normal, so its status is left alone either way."""
+        if not _can_ocr(ocr):
+            return False
+        if on_ocr:
+            on_ocr()
+        text, why = ocr.read_image_file(path)
+        if text is not None and count_letters(text) < MIN_OCR_LETTERS:
+            text, why = None, OCR_NO_TEXT_REASON
+        if text is None:
+            self.ocr_tried = why
+            return False
+        self._write_md(path, text, from_ocr=True)
+        self.status, self.status_reason = FileStatus.SAVED, OCR_REASON
+        return True
 
     def _read_text(self, path: Path) -> tuple[str | None, str]:
         """The text at `path`, read but not written. (None, "") if this is not a PDF or Word
@@ -232,14 +343,36 @@ class CourseFile(CourseItem):
         return None, ""
 
 
-def _pdf_text(path: Path) -> tuple[str | None, str]:
+def _can_ocr(ocr: Any) -> bool:
+    """True if `ocr` can really read (an OcrReader or a test fake), not None or MissingOcr."""
+    return ocr is not None and not isinstance(ocr, MissingOcr)
+
+
+def _starts_with_ocr_header(md: Path) -> bool:
+    try:
+        with md.open(encoding="utf-8") as f:
+            return f.readline().rstrip("\n") == OCR_HEADER
+    except (OSError, UnicodeDecodeError):
+        return False
+
+
+def _pdf_pages(path: Path) -> tuple[list[str] | None, str]:
+    """The text of each page ("" for a page with none), or (None, reason) if the PDF is
+    locked or damaged."""
     try:
         reader = PdfReader(path)
         if reader.is_encrypted and reader.decrypt("") == PasswordType.NOT_DECRYPTED:
             return None, PASSWORD_LOCKED_REASON  # a real password BARD was not given
-        text = "\n".join(page.extract_text() or "" for page in reader.pages)
+        return [page.extract_text() or "" for page in reader.pages], ""
     except Exception:
         return None, DAMAGED_FILE_REASON
+
+
+def _pdf_text(path: Path) -> tuple[str | None, str]:
+    pages, reason = _pdf_pages(path)
+    if pages is None:
+        return None, reason
+    text = "\n".join(pages)
     return (text, "") if text.strip() else (None, SCANNED_REASON)
 
 
