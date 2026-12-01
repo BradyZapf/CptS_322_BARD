@@ -1,4 +1,4 @@
-# S3-12 OCR for scanned PDFs: validation
+# S3-12 OCR for scanned PDFs and images of text: validation
 
 Done means all of these are true. The pull request template has the checklist to tick.
 
@@ -14,12 +14,18 @@ Done means all of these are true. The pull request template has the checklist to
   phrase that is only in the scan
 - With no engine, a scan is still unreadable with the S2-11 reason, and `bard sync` adds how to
   turn OCR on
+- With two fake engines, the page with more words wins, a tie goes to Tesseract, and one engine
+  failing still gives the other's text
+- With only one engine working, a scan is still OCR'd
+- A second sync over an unchanged scan that OCR could not read does not call the engine again
+- An image of text gets a .md and is searchable; an image with no text gets none and keeps its
+  status
 - A second sync over an unchanged, OCR'd scan does not call the engine (the fake counts calls)
   and keeps the file `saved`
 - Deleting the OCR call in `extract_text()` makes a test fail
 - No test file or fixture holds a real scan; the test scans are drawn by the test code
-- Tried by hand: install `.[ocr]` and Tesseract, sync a course with a scanned PDF, open its .md
+- Tried by hand: install `.[ocr]` and Tesseract (Python 3.11 to 3.13), sync a course with a scanned PDF, open its .md
   and search for a phrase from it; then uninstall and sync again and read the reason
-- The team approved the dependencies, the UML change and the new feature file before merge
+- The team approved the dependencies, the UML change and the new feature file (done 2026-11-30)
 - Pull request reviewed by one teammate, linked to #79, then merged
 - AI use, if any, written in the pull request

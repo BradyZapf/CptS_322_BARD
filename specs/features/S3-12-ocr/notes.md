@@ -1,6 +1,8 @@
 # S3-12 notes
 
-## S3-12a OCR engine bake-off (2026-11-16): proposed, pending team approval
+## S3-12a OCR engine bake-off (2026-11-16, re-run 2026-11-30): decided 2026-11-30
+
+**Decision:** run both engines side by side and keep the better text per page. See "Team decision" at the end.
 
 ### What was compared
 
@@ -94,7 +96,7 @@ Tesseract then refused to run.
   English data has to come with it. This is why `find_engine()` checks that the data loads, not
   just that the program exists.
 
-### Proposal
+### Proposal (2026-11-16, replaced by the team decision below)
 
 **Tesseract**, because:
 
@@ -117,3 +119,55 @@ change, since the engine is behind `OcrEngine`.
 - The S3-12e test fixtures use Pillow's built-in font instead.
 - Usage: `python bakeoff.py rapidocr3|tesseract warm` (add `TESS_CONFIG="--psm 4"` to try another
   Tesseract layout).
+
+### Re-run on a second laptop (2026-11-30)
+
+The same scripts and pages, run during hand-testing to check the results reproduce.
+
+- Setup: Windows 10, Python 3.12.10 in a venv. Tesseract **5.4.0** from
+  `winget install UB-Mannheim.TesseractOCR` (with English data), RapidOCR 3.10. One warm-up run.
+- Raw results: `bakeoff/results/tesseract-5.4-psm3-laptop2.json` and
+  `bakeoff/results/rapidocr-3.10-laptop2.json`.
+
+| Page | Tesseract: words / order, seconds | RapidOCR 3.10: words / order, seconds |
+|---|---|---|
+| 1 clean handout | 1.00 / 1.00, 0.3 s | 1.00 / 1.00, 1.9 s |
+| 2 bad photocopy | 1.00 / 0.97, 0.4 s | 0.97 / 1.00, 1.8 s |
+| 3 slide | 1.00 / 0.98, 0.4 s | 1.00 / 0.98, 1.4 s |
+| 4 small print, 2 pages | 0.96 / **0.91**, 1.0 s | 1.00 / 1.00, 4.3 s |
+| 5 photo of text | 0.97 / 0.97, 0.1 s | 1.00 / 1.00, 1.2 s |
+| 6 diagram, no text | 0 characters out | 1 character out |
+| 7 two columns | 0.98 / **1.00**, 0.2 s | 1.00 / **0.65**, 2.0 s |
+
+What it confirms and what is new:
+
+- **The accuracy findings reproduce:** both engines find 96 to 100% of the words. Tesseract again
+  lost the list numbers 1 to 9 ("ANOAnF WN"), and RapidOCR again read straight across the two
+  columns.
+- **RapidOCR was much faster here:** about 1 to 2 s a page, against 10 to 30 s on the first
+  laptop. Its speed clearly depends on the machine, so plan for the slow end.
+- **The Tesseract installer does not add Tesseract to PATH.** After the winget install,
+  `C:\Program Files\Tesseract-OCR` was in neither the machine nor the user PATH. This confirms
+  that `find_engine()` must also look in the default folder.
+- **onnxruntime has no wheel for Python 3.15** yet, so `pip install rapidocr onnxruntime` fails
+  there. RapidOCR needs Python 3.11 to 3.13 for now.
+- On Windows PowerShell, `.venv\Scripts\Activate.ps1` can be blocked by the execution policy.
+  `Set-ExecutionPolicy -Scope Process Bypass` first, or call `.venv\Scripts\python.exe` directly.
+- `bakeoff.py` writes each engine's text to `out/<engine>/`, so a `TESS_CONFIG="--psm 4"` run
+  overwrites the `--psm 3` output. Re-run without it before reading `out/tesseract/`.
+
+### Team decision (2026-11-30)
+
+- **Both engines, side by side.** Each page is read by Tesseract and RapidOCR at the same time,
+  and BARD keeps the text with more real words. A tie goes to Tesseract. This uses each engine's
+  strength: RapidOCR wins photos, bad photocopies and numbered lists (more words), and Tesseract
+  wins two-column pages (same words, right order). If only one engine works, BARD uses that one.
+- **The cost, accepted:** a page takes as long as the slower engine (RapidOCR: 1 to 30 s a page,
+  depending on the machine), and the `[ocr]` extra is about 300 MB from pip plus the Tesseract
+  program.
+- Dependencies, UML, the new feature file and the limits are approved; the time limit is raised
+  to **600 s** per file.
+- The public demo image runs both engines.
+- Images of text (S3-12d) are in Sprint 3.
+- Scans OCR could not read are remembered in `index.db` (`ocr_tried`), so they are not retried
+  with both engines on every sync.
