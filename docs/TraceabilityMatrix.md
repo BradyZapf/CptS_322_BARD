@@ -17,6 +17,7 @@ from this table, so add a row when you add either.
 | -- | Load courses from archive (helper, no FR) | View upcoming work | User, Course, Assignment | loading_courses_from_archive | test_s1_03a_load_courses | S1-03a |
 | -- | Test harness: one fake Canvas (tests only, no FR) | -- | CanvasConnection | -- | test_s2_d_fakes | S2-16 |
 | FR-06 | Searching in plain language | Search coursework | SearchIndex, Passage, CourseItem | searching_in_plain_language | test_s1_04_search, test_s2_c_file_work | S1-04, S2-10, S2-11 |
+| FR-06, FR-04 | Reading scanned files (OCR) | Sync coursework, Search coursework | CourseFile, OcrReader, SyncCoursework, SearchIndex | reading_scanned_files | test_s3_12_ocr | S3-12 |
 | FR-07 | What is due next | View upcoming work | User, Course, Assignment | what_is_due_next | test_s1_03_upcoming | S1-03 |
 | FR-08 | Exporting part of the archive | Export coursework | Exporter, CourseItem | exporting_part_of_the_archive |  |  |
 | FR-09 | My own AI tool reading the archive | Answer AI tool requests | AiConnector, SearchIndex | my_own_ai_tool_reading_the_archive |  |  |

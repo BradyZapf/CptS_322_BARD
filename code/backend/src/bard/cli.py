@@ -17,6 +17,7 @@ from datetime import datetime, timezone
 
 import requests
 
+from . import ocr
 from .coverage_report import build_coverage, render
 from .search_index import SearchIndex
 from .sync import TOKEN_REJECTED, SyncCoursework
@@ -45,7 +46,9 @@ class SyncCourseworkUI:
         if conn is None:
             print("Not connected yet. Run: python -m bard connect")
             return 0
-        report = SyncCoursework(conn, self.user.storage_path, progress=show_progress).sync(term)
+        # S3-12: what OCR this computer has (both engines, one, or none), checked once per sync
+        report = SyncCoursework(conn, self.user.storage_path, progress=show_progress,
+                                ocr=ocr.find_engine()).sync(term)
         if any(reason == TOKEN_REJECTED for _, reason in report.missed):
             # S2-17: one plain message with the one command that fixes it, not the usual report
             print(SAVED_TOKEN_REJECTED)

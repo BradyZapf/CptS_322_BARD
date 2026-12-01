@@ -24,6 +24,16 @@ def pytest_runtest_makereport(item, call):
                         str(call.excinfo.value))
 
 
+@pytest.fixture(autouse=True)
+def no_real_ocr(monkeypatch):
+    """S3-12. `bard sync` asks bard.ocr.find_engine() what OCR this computer has. Every test
+    sees "none", so a test never depends on whether that machine has Tesseract or RapidOCR
+    installed. The OCR tests pass a fake engine, or call the real find_engine on purpose."""
+    from bard import ocr
+
+    monkeypatch.setattr(ocr, "find_engine", lambda: ocr.MissingOcr())
+
+
 @pytest.fixture
 def archive(tmp_path):
     """An empty archive folder for one test."""

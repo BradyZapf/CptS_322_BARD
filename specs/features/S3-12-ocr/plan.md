@@ -48,7 +48,7 @@ BARD keeps the better text per page (team decision, 2026-11-30, see `notes.md`).
     fetch them from the internet. A test checks the engine is built with no network.
   - `class BothEngines`: holds two engines and runs both on each page at the same time (a
     `ThreadPoolExecutor` with 2 workers). It keeps the text with more real words, counted as
-    runs of 2 or more letters plus runs of digits. When the counts are within 2% of each other
+    runs of 2 or more letters plus runs of digits. When the counts are within 2% or 3 words of each other, whichever is larger (3 words added while building: on a normal page 2% is under one word, and the bake-off's two-column page went to RapidOCR by one word)
     it keeps Tesseract's, since Tesseract keeps two-column pages in order and RapidOCR does not.
     If one engine raises on a page, it keeps the other's text. Its `name` is
     `"tesseract+rapidocr"`.

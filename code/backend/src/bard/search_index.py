@@ -22,6 +22,10 @@ SCHEMA = ("create virtual table if not exists docs using fts5("
 # One row per item BARD has ever saved. Kept apart from docs, because add_item deletes and
 # re-inserts a docs row on every sync, and first_seen must survive that.
 FIRST_SEEN_SCHEMA = "create table if not exists first_seen (key text primary key, seen_at text not null)"
+# S3-12. Files OCR could not read, by archive path and file time, so an unchanged file is not
+# OCR'd again on every sync. A changed file has a new time, so it gets one new try.
+OCR_TRIED_SCHEMA = ("create table if not exists ocr_tried "
+                    "(path text primary key, mtime real not null, reason text not null)")
 
 
 def item_key(item: CourseItem) -> str:
@@ -43,7 +47,28 @@ class SearchIndex:
         db = sqlite3.connect(self.index_path)
         db.execute(SCHEMA)
         db.execute(FIRST_SEEN_SCHEMA)
+        db.execute(OCR_TRIED_SCHEMA)
         return db
+
+    def ocr_tried_reason(self, path: str, mtime: float) -> str:
+        """S3-12. Why OCR failed on the file at archive path `path` with this file time, or ""
+        if it was never tried (or the file has changed since)."""
+        db = self._connect()
+        try:
+            row = db.execute("select mtime, reason from ocr_tried where path = ?", (path,)).fetchone()
+        finally:
+            db.close()
+        return row[1] if row and abs(row[0] - mtime) < 2 else ""
+
+    def record_ocr_tried(self, path: str, mtime: float, reason: str) -> None:
+        """S3-12. Remember that OCR failed on this file, and why."""
+        db = self._connect()
+        try:
+            with db:
+                db.execute("insert or replace into ocr_tried (path, mtime, reason) values (?, ?, ?)",
+                           (path, mtime, reason))
+        finally:
+            db.close()
 
     def add_item(self, item: CourseItem) -> None:
         """Add (or replace) one item's text in the index."""

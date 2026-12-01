@@ -42,5 +42,12 @@ jobs:
           python-version: "3.11"
           cache: pip
           cache-dependency-path: pyproject.toml
-      - run: pip install -e ".[dev]"
+      # S3-12: OCR is optional. Ubuntu installs it (Tesseract plus the [ocr] extra), so the
+      # real-engine tests run there; Windows and macOS test BARD without it.
+      - if: matrix.os == 'ubuntu-latest'
+        run: sudo apt-get update && sudo apt-get install -y tesseract-ocr tesseract-ocr-eng
+      - if: matrix.os == 'ubuntu-latest'
+        run: pip install -e ".[dev,ocr]"
+      - if: matrix.os != 'ubuntu-latest'
+        run: pip install -e ".[dev]"
       - run: pytest -q -rs     # -q = quiet output, -rs = explain why any test was skipped

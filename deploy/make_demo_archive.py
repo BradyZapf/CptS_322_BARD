@@ -7,18 +7,45 @@ the Dockerfile runs this at build time. It runs BARD's real sync (SyncCoursework
 connection that answers from the hand-written courses below instead of Canvas, so the archive
 on disk and its search index are exactly what a real sync would make. Nothing is fetched from
 the network.
+
+S3-12: the biology course also has one scanned handout, drawn here as an image-only PDF (like
+a scanner makes). The image has OCR installed, so the sync reads it and search finds its text.
+Drawing it needs Pillow (the [ocr] extra); without Pillow the handout is left out.
 """
 
 from __future__ import annotations
 
+import io
 import sys
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
-from bard.models import Announcement, Assignment, Course, CourseItem, Page
+from bard import ocr
+from bard.models import Announcement, Assignment, Course, CourseFile, CourseItem, Page
 from bard.sync import SyncCoursework
 
 TERM = "Demo Term"
+SCAN_ID = 5
+SCAN_NAME = "field-trip-handout.pdf"
+SCAN_LINES = ("Field trip to the tide pools on Saturday.",
+              "The bus leaves the science building at 8 am.",
+              "Wear boots and bring a notebook.")
+
+
+def drawn_scan() -> bytes | None:
+    """The made-up handout as a one-page PDF with no text layer, or None without Pillow."""
+    try:
+        from PIL import Image, ImageDraw, ImageFont
+    except ImportError:
+        return None
+    font = ImageFont.load_default(size=40)  # Pillow's own font: the same on every system
+    image = Image.new("RGB", (1700, 160 + 70 * len(SCAN_LINES)), "white")
+    draw = ImageDraw.Draw(image)
+    for n, line in enumerate(SCAN_LINES):
+        draw.text((100, 80 + 70 * n), line, fill="black", font=font)
+    out = io.BytesIO()
+    image.save(out, format="PDF", resolution=200)
+    return out.getvalue()
 
 
 def _due(days: int) -> datetime:
@@ -74,6 +101,12 @@ class DemoConnection:
 
     def __init__(self) -> None:
         self._courses = demo_courses()
+        self._scan = drawn_scan()
+        if self._scan is not None:
+            bio, bio_items = self._courses[0]
+            bio_items.append(CourseFile(item_id=SCAN_ID, title=SCAN_NAME, course_code=bio.code,
+                                        file_name=SCAN_NAME, linked_from="files",
+                                        size=len(self._scan)))
 
     def verify_token(self) -> bool:
         return True
@@ -91,7 +124,9 @@ class DemoConnection:
         return []
 
     def fetch_file(self, file_id: int) -> bytes:
-        raise AssertionError("the demo archive has no files to download")
+        if file_id == SCAN_ID and self._scan is not None:
+            return self._scan
+        raise AssertionError(f"the demo archive has no file {file_id}")
 
     def get_own_submission(self, course: Course, assignment_id: int) -> None:
         return None
@@ -102,7 +137,11 @@ def build(archive: Path) -> None:
     if archive.exists() and any(archive.iterdir()):
         raise SystemExit(f"{archive} is not empty; refusing to mix demo data into it")
     archive.mkdir(parents=True, exist_ok=True)
-    report = SyncCoursework(DemoConnection(), archive).sync()
+    engine = ocr.find_engine()
+    # Shows in the Docker build log which OCR engines loaded ("tesseract+rapidocr" in the
+    # image). If it says "none", the scanned handout is not read and the smoke test fails.
+    print(f"OCR: {engine.name}")
+    report = SyncCoursework(DemoConnection(), archive, ocr=engine).sync()
     print(report.summarize())
 
 

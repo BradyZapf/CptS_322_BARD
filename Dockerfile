@@ -17,11 +17,17 @@ ENV PYTHONDONTWRITEBYTECODE=1 \
 
 WORKDIR /app
 
+# S3-12: Tesseract (with English) for OCR, so the demo's scanned handout is read when the demo
+# archive is built below. RapidOCR comes with the [ocr] extra; its models are in the package.
+RUN apt-get update \
+    && apt-get install -y --no-install-recommends tesseract-ocr tesseract-ocr-eng \
+    && rm -rf /var/lib/apt/lists/*
+
 # Only what the package needs: the source, not the tests, docs or .git.
 COPY pyproject.toml ./
 COPY code/backend/src ./code/backend/src
 COPY code/frontend/src ./code/frontend/src
-RUN pip install .
+RUN pip install ".[ocr]"
 
 # Run as an ordinary user, not root.
 RUN useradd --create-home --uid 10001 bard
