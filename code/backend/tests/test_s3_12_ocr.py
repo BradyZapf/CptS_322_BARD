@@ -382,6 +382,7 @@ def test_a_mixed_pdf_whose_scanned_page_fails_still_saves_its_typed_pages(tmp_pa
     md = md_beside(path).read_text(encoding="utf-8")
     assert "photosynthesis" in md and not md.startswith(OCR_HEADER)
     assert f.status is None and f.ocr_tried == "OCR failed (ValueError)"
+    assert f.status_reason == "1 of 2 pages not read: OCR failed (ValueError)"
 
 
 def test_without_ocr_installed_a_scan_says_how_to_turn_ocr_on(tmp_path):
@@ -600,3 +601,26 @@ def test_erase_removes_the_ocr_md_copies(cli_user, monkeypatch):
     assert cli.main(["erase"]) == 0
 
     assert not md_beside(original).exists() and not cli_user.storage_path.exists()
+
+
+@pytest.mark.parametrize("engine, why", [
+    (FakeOcr(fail="OCR failed (ValueError)"), "OCR failed (ValueError)"),
+    (MissingOcr(), "no text found, probably a scan; OCR is not installed"),
+])
+def test_a_mixed_pdf_with_scanned_pages_not_read_is_listed_on_every_sync(fc, archive, engine, why):
+    fc.course(1).file("mixed.pdf", mixed_pdf("Typed page about photosynthesis"))
+
+    first = ocr_sync(fc, archive, engine)
+    second = ocr_sync(fc, archive, engine)
+
+    for report in (first, second):
+        ((what, reason),) = report.missed
+        assert what == "mixed.pdf" and reason.startswith(f"1 of 2 pages not read: {why}")
+    assert found(archive, "photosynthesis") == ["FAKE-101 / mixed.pdf"]  # the typed page is kept
+
+
+def test_with_no_ocr_given_a_mixed_pdf_is_not_listed_as_in_s2_11(fc, archive):
+    fc.course(1).file("mixed.pdf", mixed_pdf("Typed page about photosynthesis"))
+
+    assert not ocr_sync(fc, archive, None).missed
+    assert not ocr_sync(fc, archive, None).missed

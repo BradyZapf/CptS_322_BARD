@@ -128,6 +128,9 @@ def test_the_demo_scan_is_read_with_ocr_and_is_searchable(tmp_path, monkeypatch)
     assert [call[1] for call in fake.calls] == [f"field-trip-handout-{builder.SCAN_ID}.pdf"]
     index = SearchIndex(archive / "index.db")
     assert [h.source() for h in index.search("tide pools")] == ["DEMO-BIO-101 / field-trip-handout.pdf"]
+    # docker.yml's smoke test looks for the same name on the search page
+    client = WebServer(archive, secret=SECRET).app.test_client()
+    assert "field-trip-handout" in client.get(f"/{SECRET}/search?q=tide+pools").get_data(as_text=True)
 
 
 def test_the_demo_scan_is_drawn_with_no_text_layer():

@@ -137,7 +137,11 @@ def build(archive: Path) -> None:
     if archive.exists() and any(archive.iterdir()):
         raise SystemExit(f"{archive} is not empty; refusing to mix demo data into it")
     archive.mkdir(parents=True, exist_ok=True)
-    report = SyncCoursework(DemoConnection(), archive, ocr=ocr.find_engine()).sync()
+    engine = ocr.find_engine()
+    # Shows in the Docker build log which OCR engines loaded ("tesseract+rapidocr" in the
+    # image). If it says "none", the scanned handout is not read and the smoke test fails.
+    print(f"OCR: {engine.name}")
+    report = SyncCoursework(DemoConnection(), archive, ocr=engine).sync()
     print(report.summarize())
 
 

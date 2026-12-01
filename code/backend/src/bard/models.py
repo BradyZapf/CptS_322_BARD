@@ -42,6 +42,7 @@ DAMAGED_FILE_REASON = "damaged file: could not be read"
 _IMAGE_SUFFIXES = (".png", ".jpg", ".jpeg")
 OCR_REASON = "read from a scan with OCR"
 OCR_NO_TEXT_REASON = "no text found, even with OCR"
+PAGES_NOT_READ = "pages not read: "  # e.g. "1 of 3 pages not read: OCR failed (ValueError)"
 # The first line of every .md made by OCR. It tells the reader the text may have mistakes, and
 # tells a later sync that this file was already OCR'd (check_still_readable).
 OCR_HEADER = "> Text read from a scan with OCR. It may contain mistakes."
@@ -264,11 +265,15 @@ class CourseFile(CourseItem):
                 self.status, self.status_reason = FileStatus.UNREADABLE, reason
             return False
         pages, reason = _pdf_pages(path)
-        if pages is not None and not any(p.strip() for p in pages):
+        pages = pages or []
+        blank = sum(not p.strip() for p in pages)
+        if not reason and blank == len(pages):  # no text on any page (or no pages at all)
             reason = SCANNED_REASON
-        has_blank = pages is not None and any(not p.strip() for p in pages)
-        if has_blank and not tried and (_can_ocr(ocr) or (reason and isinstance(ocr, MissingOcr))):
+        if blank and not tried and (_can_ocr(ocr) or (reason and isinstance(ocr, MissingOcr))):
             return self.extract_text(path, ocr, on_ocr)
+        if blank and not reason and ocr is not None:  # some pages read, some not: say so again
+            self.status_reason = _pages_not_read(blank, len(pages), tried or _no_ocr_reason(ocr))
+            return False
         if reason == SCANNED_REASON and tried:
             reason = tried
         if reason:
@@ -307,11 +312,13 @@ class CourseFile(CourseItem):
                 return True
             self.ocr_tried = why
         else:
-            why = SCANNED_REASON + (f"; {ocr.hint}" if isinstance(ocr, MissingOcr) else "")
+            why = _no_ocr_reason(ocr)
         if len(blank) == len(pages):  # nothing at all to save
             self.status, self.status_reason = FileStatus.UNREADABLE, why
             return False
         self._write_md(path, "\n".join(pages))  # the pages that do have text
+        if ocr is not None:  # with no OCR given at all, exactly as S2-11: no note
+            self.status_reason = _pages_not_read(len(blank), len(pages), why)
         return True
 
     def _ocr_image(self, path: Path, ocr: Any, on_ocr: Callable[[], None] | None) -> bool:
@@ -341,6 +348,23 @@ class CourseFile(CourseItem):
         if suffix == _WORD_SUFFIX:
             return _word_text(path)
         return None, ""
+
+
+def _pages_not_read(blank: int, total: int, why: str) -> str:
+    """The reason on a PDF saved with only some of its pages: the scanned ones were not read."""
+    return f"{blank} of {total} {PAGES_NOT_READ}{why}"
+
+
+def is_partly_read(f: CourseFile) -> bool:
+    """S3-12. True if `f` was saved, but some of its pages (scans) could not be read. The sync
+    lists it in the report, like an unreadable file, so the missing pages are not hidden."""
+    return f.status != FileStatus.UNREADABLE and PAGES_NOT_READ in f.status_reason
+
+
+def _no_ocr_reason(ocr: Any) -> str:
+    """Why scanned pages were not read when there is no OCR: the S2-11 reason, plus how to turn
+    OCR on when `bard sync` looked and found none."""
+    return SCANNED_REASON + (f"; {ocr.hint}" if isinstance(ocr, MissingOcr) else "")
 
 
 def _can_ocr(ocr: Any) -> bool:

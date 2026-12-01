@@ -21,7 +21,7 @@ from .canvas_connection import (
     NotAvailable,
     TokenRejected,
 )
-from .models import Assignment, Course, CourseFile, CourseItem, FileStatus
+from .models import Assignment, Course, CourseFile, CourseItem, FileStatus, is_partly_read
 from .ocr import MissingOcr
 from .search_index import SearchIndex
 from .sync_progress import SyncProgress
@@ -177,7 +177,7 @@ class SyncCoursework:
                 f.text_path = f.local_path + ".md"
                 self.index.add_item(f)
             self._remember_ocr_failure(f, path)
-            if f.status == FileStatus.UNREADABLE:
+            if f.status == FileStatus.UNREADABLE or is_partly_read(f):
                 report.record_missed(f.file_name or f.title, f.status_reason)
             self.progress.file_done(f, unchanged=True)
             return
@@ -211,7 +211,8 @@ class SyncCoursework:
         if f.extract_text(path, self.ocr, on_ocr=lambda: self.progress.ocr_started(f)):
             f.text_path = f.local_path + ".md"
             self.index.add_item(f)
-        elif f.status == FileStatus.UNREADABLE:
+        # S3-12: a PDF saved with some scanned pages unread is listed too, with why
+        if f.status == FileStatus.UNREADABLE or is_partly_read(f):
             report.record_missed(f.file_name or f.title, f.status_reason)
         self._remember_ocr_failure(f, path)
 
