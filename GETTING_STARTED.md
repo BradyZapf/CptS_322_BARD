@@ -25,6 +25,12 @@ You should see a few tests passed and the rest skipped, each with the reason "no
 That is the starting point: your job is to turn skips into passes. (On Windows a few extra tests
 skip because they only apply to Linux and macOS; CI checks those.)
 
+Optional: OCR for scanned PDFs and images (S3-12). Install `pip install -e ".[dev,ocr]"` (Python
+3.11 to 3.13) and the Tesseract program: `winget install UB-Mannheim.TesseractOCR` on Windows (run
+it in a normal terminal), `brew install tesseract` on macOS, `sudo apt install tesseract-ocr` on
+Linux. Without them BARD works as before and scans are reported as unreadable, and the tests
+that need a real engine skip with a reason.
+
 Optional but recommended: install the GitHub CLI (`gh`) and run `gh auth login`. Then you and
 your coding agent can read the issues from the terminal.
 
