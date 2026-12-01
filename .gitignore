@@ -50,3 +50,7 @@ CLAUDE.local.md
 AGENTS.local.md
 /BARD/
 *.db
+
+# OCR bake-off (S3-12): generated pages and engine output
+specs/features/S3-12-ocr/bakeoff/samples/
+specs/features/S3-12-ocr/bakeoff/out/

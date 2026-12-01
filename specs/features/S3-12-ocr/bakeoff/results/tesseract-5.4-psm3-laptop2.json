@@ -1,0 +1,76 @@
+{
+ "engine": "tesseract",
+ "load_seconds": 0.33,
+ "rows": [
+  {
+   "file": "1_clean_handout.pdf",
+   "pages": 1,
+   "seconds": 0.26,
+   "char_similarity": 1.0,
+   "word_recall": 1.0,
+   "nospace_similarity": 1.0,
+   "chars_out": 368,
+   "sample_out": "cpts 101 midterm review handout exam 1 is on october 12 in sloan 175 at 9:10 am. bring a p"
+  },
+  {
+   "file": "2_photocopy_handout.pdf",
+   "pages": 1,
+   "seconds": 0.38,
+   "char_similarity": 0.928,
+   "word_recall": 1.0,
+   "nospace_similarity": 0.935,
+   "chars_out": 379,
+   "sample_out": "cpts. 101 | midterm review handout exam. 1 is-on october 12.in sloan:175 at 9: 10-am: brin"
+  },
+  {
+   "file": "3_slide.pdf",
+   "pages": 1,
+   "seconds": 0.4,
+   "char_similarity": 0.977,
+   "word_recall": 1.0,
+   "nospace_similarity": 0.986,
+   "chars_out": 177,
+   "sample_out": "lecture 7: sorting algorithms - merge sort runs in o(n log n) time - quicksort is fast on "
+  },
+  {
+   "file": "4_small_print_2pages.pdf",
+   "pages": 2,
+   "seconds": 0.98,
+   "char_similarity": 0.651,
+   "word_recall": 0.964,
+   "nospace_similarity": 0.65,
+   "chars_out": 2453,
+   "sample_out": "anoanf wn = o . close email in requests ten percent within day labs of. . ten are the lose"
+  },
+  {
+   "file": "5_photo_of_text.png",
+   "pages": 1,
+   "seconds": 0.14,
+   "char_similarity": 0.971,
+   "word_recall": 0.97,
+   "nospace_similarity": 0.975,
+   "chars_out": 179,
+   "sample_out": "ms cots 101 midterm review handout exam 1 is on. october 12 in sloan 175 at 9:10 am. ~ bri"
+  },
+  {
+   "file": "6_diagram_no_text.png",
+   "pages": 1,
+   "seconds": 0.1,
+   "char_similarity": null,
+   "word_recall": null,
+   "nospace_similarity": null,
+   "chars_out": 0,
+   "sample_out": ""
+  },
+  {
+   "file": "7_two_columns.pdf",
+   "pages": 1,
+   "seconds": 0.23,
+   "char_similarity": 0.996,
+   "word_recall": 0.977,
+   "nospace_similarity": 0.995,
+   "chars_out": 254,
+   "sample_out": "week 1: introduction read chapter one install the compiler quiz on friday week 2: variable"
+  }
+ ]
+}
