@@ -1,29 +1,358 @@
-"""AiConnector: lets the user's own AI app read the archive (FR-09).
+"""AiConnector: a read-only stdio MCP server over the archive (FR-09, issue #75).
 
-Planned for a later sprint.
+The user's own AI app starts BARD itself and talks to it over a pipe (stdin/stdout). No network
+port is opened, so there is no token on this path. Every tool reads what is already in the
+archive folder; none writes anything, and none talks to Canvas.
 
-Planned: a stdio MCP server, using the official MCP Python SDK. The AI app starts
-BARD itself and talks to it over a pipe, so BARD never opens a network port. The tools are
-read-only: search, read_document, list_upcoming_work. They call SearchIndex and User; this
-class adds no logic of its own (AiConnector ..> SearchIndex, a dependency).
+Design
+------
+- Each tool is a plain method returning plain Python data, so every tool is testable without the
+  MCP SDK installed.
+- Reading the archive reuses the same helpers the web page uses
+  (``bard_web.archive`` / ``bard_web.modules``) and the same search (``bard.search_index``), so
+  the AI sees the archive exactly as the folder, the CLI and the web page do (mission rule 3).
+- ``_resolve`` confines every path to the archive: a ``..`` segment, an absolute path or a path
+  that resolves outside the archive is refused, and a symlink is never followed out.
+- ``serve()`` wires the tools to an MCP ``Server`` over stdio. The ``mcp`` import is lazy, so
+  importing this module (and running the whole test suite) does not require the SDK.
+
+The connector works without the #45 guide file and will use it once #45 lands; it does not wait
+on #45.
 """
 
 from __future__ import annotations
 
+import json
+import os
+from datetime import datetime, timedelta, timezone
+from pathlib import Path
+
+from bard_web.archive import course_folders, read_course
+
+from .search_index import SearchIndex
+
+# A whole-course syllabus is saved as a Page titled exactly this (see CanvasConnection).
+SYLLABUS_TITLE = "Syllabus"
+# What list_files / archive_status can prove from disk, and what they cannot.
+_DISK_STATUSES = ("saved", "unreadable")
+_OFF_DISK_STATUSES = ("blocked", "failed")
+# A PDF or Word original with no .md sidecar beside it could not be read at sync time (S2-11).
+_TEXT_EXTRACTABLE = (".pdf", ".docx")
+
+
+class PathOutsideArchive(ValueError):
+    """Raised when a tool is asked to read a path outside the archive folder."""
+
 
 class AiConnector:
-    def __init__(self, archive_dir: str):
-        self.archive_dir = archive_dir
+    """Read-only access to a BARD archive for the user's own AI app.
 
-    def search(self, query: str) -> list:
-        raise NotImplementedError("not built yet: planned for a later sprint")
+    All nine tools read ``archive_dir`` and never write. ``serve()`` exposes them over stdio MCP.
+    """
+
+    def __init__(self, archive_dir: str | os.PathLike):
+        self.archive_dir = Path(archive_dir)
+
+    # ------------------------------------------------------------------
+    # Path safety
+    # ------------------------------------------------------------------
+
+    def _resolve(self, relative_path: str) -> Path:
+        """The absolute path of ``relative_path`` inside the archive, or raise.
+
+        A ``..`` segment, an absolute path, or anything that resolves outside the archive is
+        refused. The archive root itself is resolved first so a symlinked archive still works,
+        but a path that escapes it (including through a symlink) never does. This is the same
+        rule the web page uses in ``bard_web.server._guard_path``."""
+        cleaned = relative_path.replace("\\", "/")
+        if ".." in cleaned.split("/"):
+            raise PathOutsideArchive(f"refused: {relative_path!r} contains '..'")
+        if Path(relative_path).is_absolute() or cleaned.startswith("/"):
+            raise PathOutsideArchive(f"refused: {relative_path!r} is an absolute path")
+        root = self.archive_dir.resolve()
+        try:
+            full = (root / cleaned).resolve()
+        except (OSError, ValueError) as e:
+            raise PathOutsideArchive(f"refused: {relative_path!r} ({e})") from e
+        if not full.is_relative_to(root):
+            raise PathOutsideArchive(f"refused: {relative_path!r} resolves outside the archive")
+        return full
+
+    # ------------------------------------------------------------------
+    # Archive-reading helpers
+    # ------------------------------------------------------------------
+
+    def _courses(self) -> list[str]:
+        # A hidden folder (such as .kiro or .git) in the archive directory is not a course.
+        return [c for c in course_folders(self.archive_dir) if not c.startswith(".")]
+
+    def _course_items(self, code: str) -> list[dict]:
+        return read_course(self.archive_dir, code)["items"]
+
+    def _read_md_body(self, local_path: str) -> str:
+        """The text of one archived .md item, with its leading '# <title>' heading kept."""
+        return self._resolve(local_path).read_text(encoding="utf-8")
+
+    def _assignment_due(self, local_path: str) -> datetime | None:
+        """Parse the 'Due: <iso>' line an assignment .md carries (Assignment.to_text)."""
+        try:
+            text = self._resolve(local_path).read_text(encoding="utf-8")
+        except (OSError, PathOutsideArchive):
+            return None
+        for line in text.splitlines():
+            if line.startswith("Due: "):
+                value = line[len("Due: "):].strip()
+                if value == "no due date":
+                    return None
+                try:
+                    return datetime.fromisoformat(value)
+                except ValueError:
+                    return None
+        return None
+
+    # ------------------------------------------------------------------
+    # The nine read-only tools
+    # ------------------------------------------------------------------
+
+    def list_courses(self, name: str | None = None) -> list[dict]:
+        """Every course in the archive. ``name``: case-insensitive substring of the code."""
+        codes = self._courses()
+        if name:
+            needle = name.lower()
+            codes = [c for c in codes if needle in c.lower()]
+        return [{"code": c, "name": c} for c in codes]
+
+    def list_assignments(self, course: str | None = None,
+                         due_within_days: int | None = None) -> list[dict]:
+        """Assignments across the archive, or in one ``course``. ``due_within_days``: only those
+        due within N days from now, soonest first. Assignments with no due date are kept only
+        when no window is asked for."""
+        now = datetime.now(timezone.utc)
+        cutoff = now + timedelta(days=due_within_days) if due_within_days is not None else None
+        codes = [course] if course else self._courses()
+        out: list[dict] = []
+        for code in codes:
+            for item in self._course_items(code):
+                if item["item_type"] != "assignment":
+                    continue
+                due = self._assignment_due(item["local_path"])
+                if cutoff is not None:
+                    if due is None or not (now <= due <= cutoff):
+                        continue
+                out.append({"course": code, "title": item["title"],
+                            "path": item["local_path"],
+                            "due": due.isoformat() if due else None})
+        # Soonest first; no-due-date items (only possible without a window) sort last.
+        out.sort(key=lambda a: (a["due"] is None, a["due"] or ""))
+        return out
+
+    def list_announcements(self, course: str | None = None) -> list[dict]:
+        """Announcements across the archive, or in one ``course``."""
+        codes = [course] if course else self._courses()
+        out: list[dict] = []
+        for code in codes:
+            for item in self._course_items(code):
+                if item["item_type"] == "announcement":
+                    out.append({"course": code, "title": item["title"],
+                                "path": item["local_path"]})
+        return out
+
+    def search(self, query: str, limit: int = 10) -> list[dict]:
+        """FR-06. The same FTS5 search the CLI and web page use. Each result names its source.
+        Empty list when nothing matches; never padded with unrelated passages."""
+        index = SearchIndex(self.archive_dir / "index.db")
+        return [{"source": p.source(), "title": p.item.title,
+                 "course": p.item.course_code, "path": p.item.local_path,
+                 "snippet": p.snippet, "score": p.score}
+                for p in index.search(query, limit=limit)]
 
     def read_document(self, path: str) -> str:
-        raise NotImplementedError("not built yet: planned for a later sprint")
+        """The text of one archived document, named by its archive-relative path. A path outside
+        the archive (``..``, absolute, or a symlink target) is refused with PathOutsideArchive."""
+        full = self._resolve(path)
+        if not full.is_file():
+            raise FileNotFoundError(f"no such document in the archive: {path}")
+        # A PDF or Word original is read through the text BARD extracted from it (its .md
+        # sidecar), which is what search returns hits from; the raw bytes are not text.
+        sidecar = full.with_name(full.name + ".md")
+        if full.suffix.lower() in _TEXT_EXTRACTABLE and sidecar.is_file():
+            return sidecar.read_text(encoding="utf-8", errors="replace")
+        if b"\0" in full.read_bytes()[:8192]:
+            raise ValueError(f"{path} is a binary file with no extracted text, so it has nothing to read")
+        return full.read_text(encoding="utf-8", errors="replace")
 
-    def list_upcoming_work(self) -> list:
-        raise NotImplementedError("not built yet: planned for a later sprint")
+    def course_materials(self, course: str) -> list[dict]:
+        """The modules of one course, in Canvas order (as Module.to_text saved them), so the AI
+        sees the course the way the student does. Empty list if the course has no modules."""
+        modules_dir = self._resolve(f"{course}/modules")
+        if not modules_dir.is_dir():
+            return []
+        read = read_course(self.archive_dir, course)
+        return [{"title": m["title"], "items": m["items"]} for m in read["modules"]]
+
+    def get_syllabus(self, course: str) -> str:
+        """The syllabus of ``course`` (saved as a page titled "Syllabus"), or a plain message
+        when none was saved."""
+        for item in self._course_items(course):
+            if item["item_type"] == "page" and item["title"] == SYLLABUS_TITLE:
+                return self._read_md_body(item["local_path"])
+        return f"No syllabus saved for {course}."
+
+    def list_files(self, status: str | None = None) -> list[dict]:
+        """The files in the archive, with the status disk can prove (``saved`` or ``unreadable``).
+
+        ``blocked`` and ``failed`` files leave nothing on disk, so they cannot be listed from
+        disk alone (honest reporting, mission rule 8). Asking for one of those returns an empty
+        list and a note is available from ``archive_status``."""
+        if status is not None and status not in (*_DISK_STATUSES, *_OFF_DISK_STATUSES):
+            raise ValueError(f"unknown status {status!r}; one of {(*_DISK_STATUSES, *_OFF_DISK_STATUSES)}")
+        if status in _OFF_DISK_STATUSES:
+            return []  # not recoverable from disk alone
+        out: list[dict] = []
+        for code in self._courses():
+            files_dir = self.archive_dir / code / "files"
+            if not files_dir.is_dir():
+                continue
+            for f in sorted(files_dir.iterdir()):
+                if not f.is_file() or f.name.endswith(".md"):
+                    continue
+                file_status = self._file_status(f)
+                if status is None or status == file_status:
+                    out.append({"course": code, "name": f.name,
+                                "path": f.relative_to(self.archive_dir).as_posix(),
+                                "status": file_status})
+        return out
+
+    def _file_status(self, f: Path) -> str:
+        """What disk can prove about one saved original: ``unreadable`` for a PDF/Word file with
+        no .md sidecar (its text could not be extracted, S2-11), else ``saved``."""
+        if f.suffix.lower() in _TEXT_EXTRACTABLE and not f.with_name(f.name + ".md").exists():
+            return "unreadable"
+        return "saved"
+
+    def archive_status(self) -> dict:
+        """Last sync, counts, and what is missing, stated honestly (mission rule 8)."""
+        courses = self._courses()
+        files = self.list_files()
+        item_count = sum(len(self._course_items(c)) for c in courses)
+        last_sync = self._last_sync()
+        return {
+            "archive_dir": str(self.archive_dir),
+            "last_sync": last_sync.isoformat() if last_sync else "unknown",
+            "course_count": len(courses),
+            "item_count": item_count,
+            "file_count": len(files),
+            "unreadable_file_count": sum(1 for f in files if f["status"] == "unreadable"),
+            "index_present": (self.archive_dir / "index.db").exists(),
+            "note": ("Counts come from the archive folder. Files Canvas blocked or that failed "
+                     "to download leave nothing on disk, so they are not counted here (unknown, "
+                     "not zero)."),
+        }
+
+    def _last_sync(self) -> datetime | None:
+        """The newest modification time of any file in the archive, as an aware UTC datetime, or
+        None if the archive is empty. The best disk can say about when the last sync ran."""
+        newest: float | None = None
+        if not self.archive_dir.is_dir():
+            return None
+        for path in self.archive_dir.rglob("*"):
+            if path.is_file():
+                mtime = path.stat().st_mtime
+                if newest is None or mtime > newest:
+                    newest = mtime
+        return datetime.fromtimestamp(newest, tz=timezone.utc) if newest is not None else None
+
+    # ------------------------------------------------------------------
+    # MCP stdio server
+    # ------------------------------------------------------------------
 
     def serve(self) -> None:
-        """Start the stdio MCP server exposing the three methods above as tools."""
-        raise NotImplementedError("not built yet: planned for a later sprint")
+        """Start the stdio MCP server exposing the nine tools above. Blocks until the pipe
+        closes. The ``mcp`` import is lazy so the rest of BARD and the tests do not need it."""
+        import anyio  # bundled with the mcp SDK
+        import mcp.types as types
+        from mcp.server import Server
+        from mcp.server.stdio import stdio_server
+
+        server: Server = Server("bard")
+        tools = self._tool_schemas(types)
+        dispatch = self._dispatch_table()
+
+        @server.list_tools()
+        async def _list_tools() -> list:  # type: ignore[no-untyped-def]
+            return tools
+
+        @server.call_tool()
+        async def _call_tool(name: str, arguments: dict) -> list:  # type: ignore[no-untyped-def]
+            handler = dispatch.get(name)
+            if handler is None:
+                raise ValueError(f"unknown tool: {name}")
+            try:
+                result = handler(**(arguments or {}))
+            except (PathOutsideArchive, FileNotFoundError, ValueError) as e:
+                return [types.TextContent(type="text", text=f"refused: {e}")]
+            text = result if isinstance(result, str) else json.dumps(result, indent=2, default=str)
+            return [types.TextContent(type="text", text=text)]
+
+        async def _run() -> None:
+            async with stdio_server() as (read, write):
+                await server.run(read, write, server.create_initialization_options())
+
+        anyio.run(_run)
+
+    def _dispatch_table(self) -> dict:
+        """Tool name -> the plain Python method that implements it."""
+        return {
+            "list_courses": self.list_courses,
+            "list_assignments": self.list_assignments,
+            "list_announcements": self.list_announcements,
+            "search": self.search,
+            "read_document": self.read_document,
+            "course_materials": self.course_materials,
+            "get_syllabus": self.get_syllabus,
+            "list_files": self.list_files,
+            "archive_status": self.archive_status,
+        }
+
+    @staticmethod
+    def _tool_schemas(types) -> list:  # type: ignore[no-untyped-def]
+        """The MCP tool list: name, one-line description and JSON input schema for each."""
+        def tool(name: str, description: str, properties: dict, required: list[str] | None = None):
+            return types.Tool(name=name, description=description,
+                              inputSchema={"type": "object", "properties": properties,
+                                           "required": required or []})
+        s = {"type": "string"}
+        i = {"type": "integer"}
+        return [
+            tool("list_courses", "List every course in the archive.",
+                 {"name": {**s, "description": "optional case-insensitive code filter"}}),
+            tool("list_assignments", "List assignments, optionally by course and due window.",
+                 {"course": {**s, "description": "optional course code"},
+                  "due_within_days": {**i, "description": "only those due within N days from now"}}),
+            tool("list_announcements", "List announcements, optionally for one course.",
+                 {"course": {**s, "description": "optional course code"}}),
+            tool("search", "Search the archive in plain language; results name their source.",
+                 {"query": s, "limit": i}, ["query"]),
+            tool("read_document", "Read one archived document by its archive-relative path.",
+                 {"path": s}, ["path"]),
+            tool("course_materials", "The modules of one course, in Canvas order.",
+                 {"course": s}, ["course"]),
+            tool("get_syllabus", "The syllabus of one course, if one was saved.",
+                 {"course": s}, ["course"]),
+            tool("list_files", "List saved files; optional status filter.",
+                 {"status": {**s, "enum": ["saved", "blocked", "failed", "unreadable"]}}),
+            tool("archive_status", "Last sync, counts, and what is missing (stated honestly).",
+                 {}),
+        ]
+
+
+def main() -> int:
+    """Entry point for the ``bard-mcp`` console script. Serves the default archive over stdio."""
+    from .user import DEFAULT_HOME
+
+    AiConnector(DEFAULT_HOME).serve()
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())
