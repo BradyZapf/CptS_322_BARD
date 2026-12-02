@@ -9,6 +9,7 @@ from __future__ import annotations
 import json
 import os
 import shutil
+import stat
 import tempfile
 from datetime import datetime
 from pathlib import Path
@@ -18,6 +19,27 @@ from .models import Assignment, Course
 
 DEFAULT_HOME = Path(os.environ.get("BARD_HOME", Path.home() / "BARD"))
 CONFIG_FILE = Path(os.environ.get("BARD_CONFIG", Path.home() / ".bard" / "config.json"))
+
+
+def secure_dir(path: Path) -> bool:
+    """#59, NFR-01/NFR-06. Make `path` a directory only its owner can read (0700), creating it
+    and its parents if needed. If it already exists with looser bits (an older BARD made it with
+    the default umask, so group/other could read the coursework or the token folder), tighten it
+    and return True so the caller can say so once. Returns False when nothing had to change.
+
+    Windows has no POSIX mode bits: the user profile folder is already private to the user, so
+    there we only create the folder and never claim to have tightened anything."""
+    existed = path.exists()
+    path.mkdir(parents=True, exist_ok=True)
+    if os.name != "posix":
+        return False
+    current = stat.S_IMODE(path.stat().st_mode)
+    if current == 0o700:
+        return False
+    os.chmod(path, 0o700)
+    # Only report a change for a folder that was already there and readable by others; a
+    # brand-new folder we just made private is not news to the user.
+    return existed and bool(current & 0o077)
 
 
 class User:
@@ -53,7 +75,7 @@ class User:
         anyone else, not even for a moment. If anything fails, the temp file is removed and
         the error goes to the caller."""
         folder = self.config_file.parent
-        folder.mkdir(parents=True, exist_ok=True)
+        secure_dir(folder)  # #59: the folder holding the token is owner-only (0700)
         fd, tmp = tempfile.mkstemp(dir=folder, prefix=".config-", suffix=".tmp")
         try:
             with open(fd, "w", encoding="utf-8") as f:
