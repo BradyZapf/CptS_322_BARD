@@ -18,10 +18,11 @@ from this table, so add a row when you add either.
 | -- | Test harness: one fake Canvas (tests only, no FR) | -- | CanvasConnection | -- | test_s2_d_fakes | S2-16 |
 | FR-06 | Searching in plain language | Search coursework | SearchIndex, Passage, CourseItem | searching_in_plain_language | test_s1_04_search, test_s2_c_file_work | S1-04, S2-10, S2-11 |
 | FR-07 | What is due next | View upcoming work | User, Course, Assignment | what_is_due_next | test_s1_03_upcoming | S1-03 |
-| FR-08 | Exporting part of the archive | Export coursework | Exporter, CourseItem | exporting_part_of_the_archive |  |  |
+| FR-08 | Exporting part of the archive | Export coursework | Exporter, CourseItem | exporting_part_of_the_archive | test_s2_e_export | S2-E |
 | FR-09 | My own AI tool reading the archive | Answer AI tool requests | AiConnector, SearchIndex | my_own_ai_tool_reading_the_archive |  |  |
 | FR-10 | Erasing everything | Delete all data | User | erasing_everything | test_s1_05_erase | S1-05, S2-14 |
 | FR-06, NFR-05 | Local web page: course list and item view | Browse/view archive | WebServer, archive, modules | (none) | test_s2_b_web_page | S2-06 |
+| FR-08, NFR-05 | Export UI on the web page | Export coursework | WebServer, export, Exporter | exporting_part_of_the_archive | test_s2_e_export | S2-E |
 | NFR-05 | Basic web security tests for the page | Browse/view archive | WebServer | (none) | test_s2_09_web_security | S2-09 |
 | NFR-01, NFR-05 | Public demo deployment: Docker image with made-up data only (course assignment, no FR) | Browse/view archive | WebServer | (none) | test_deploy | -- |
 
