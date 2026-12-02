@@ -1,0 +1,26 @@
+# gitleaks config for BARD (issue #97).
+#
+# We extend gitleaks' built-in ruleset (so every default secret pattern still
+# fires) and add one allowlist: the test fixtures. BARD's tests use obviously
+# fake Canvas tokens ("fake-token-1234", "expired-token-0000", ...) so a real
+# leak is never hidden, but a future default rule must not turn a fixture into a
+# red CI run. If you add a fixture that gitleaks flags, widen this allowlist
+# rather than deleting the scan.
+
+[extend]
+useDefault = true
+
+[allowlist]
+description = "Test fixtures use fake Canvas tokens, never real secrets."
+# Any file under the backend test tree is allowed to carry a fake token.
+paths = [
+  '''code/backend/tests/''',
+]
+# Belt and suspenders: the fake-token stems, in case one ever appears outside
+# the tests directory (for example an example in docs). A real leak elsewhere
+# still fails the scan.
+regexes = [
+  '''fake-token-\d+''',
+  '''expired-token-\d+''',
+  '''wrong-token''',
+]
