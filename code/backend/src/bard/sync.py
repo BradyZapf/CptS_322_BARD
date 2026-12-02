@@ -20,7 +20,7 @@ from .canvas_connection import (
     NotAvailable,
     TokenRejected,
 )
-from .models import Assignment, Course, CourseFile, CourseItem, FileStatus
+from .models import Assignment, Course, CourseFile, CourseItem, Discussion, FileStatus
 from .search_index import SearchIndex
 from .sync_progress import SyncProgress
 from .sync_report import SyncReport
@@ -112,6 +112,10 @@ class SyncCoursework:
                         self._save_text(course, item, report)  # an assignment, page or announcement
                         if isinstance(item, Assignment):
                             self._save_submission(course, item, report)  # S2-12
+                        elif isinstance(item, Discussion) and item.blocked:
+                            # #73: the topic message is saved, but its replies could not be read
+                            # (hidden until you post, or the tab switched off). Report it honestly.
+                            report.record_missed(f"{item.title} (replies)", item.blocked_reason)
                     course.items.append(item)
                 self.progress.course_finished()
             except TokenRejected:

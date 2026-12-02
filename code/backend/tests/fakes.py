@@ -234,7 +234,7 @@ def word_file(*paragraphs: str) -> bytes:
 # ---------------------------------------------------------------- FakeCanvas (S2-16)
 
 UNREACHABLE = "unreachable"  # pass to FakeCanvas.fail() instead of a status code
-TABS = ("assignments", "pages", "announcements", "modules", "files")
+TABS = ("assignments", "pages", "announcements", "modules", "files", "discussions")
 FAKE_USER = {"id": 42, "name": "Pat Student", "short_name": "Pat"}
 
 
@@ -305,6 +305,94 @@ class FakeAssignment:
                 "attachments": [a.json() for a in self.attachments]}
 
 
+def _author_id(author: str) -> int:
+    """A stable fake user id for a display name (999 for an anonymous author)."""
+    return 1000 + sum(map(ord, author)) % 100000 if author else 999
+
+
+def _walk_replies(replies):
+    for r in replies:
+        yield r
+        yield from _walk_replies(r.replies)
+
+
+@dataclass
+class FakeReply:
+    """One reply in a discussion thread (#73). `replies` are the replies to it, so the thread
+    keeps its shape. `author` is the classmate's display name; "" makes an anonymous discussion."""
+
+    entry_id: int
+    author: str
+    body: str
+    created_at: datetime = FIRST_SEEN
+    replies: list[FakeReply] = field(default_factory=list)
+
+    def view_json(self) -> dict:
+        """One entry in the topic's /view, as Canvas sends it: message, author, nested replies."""
+        out = {"id": self.entry_id, "user_id": _author_id(self.author),
+               "created_at": _iso(self.created_at), "message": self.body}
+        if self.replies:
+            out["replies"] = [r.view_json() for r in self.replies]
+        return out
+
+
+@dataclass
+class FakeDiscussion:
+    """A discussion topic (#73). A course topic unless it belongs to a group. `blocked` makes a
+    topic whose replies are hidden until the student posts (locked_for_user): the /view is never
+    served. `is_announcement` marks a topic BARD should skip here (it syncs as an Announcement)."""
+
+    topic_id: int
+    title: str
+    message: str
+    canvas: FakeCanvas
+    posted_at: datetime = FIRST_SEEN
+    replies: list[FakeReply] = field(default_factory=list)
+    blocked: bool = False
+    is_announcement: bool = False
+
+    def reply(self, author: str, body: str, to: FakeReply | None = None) -> FakeReply:
+        """Add a reply by `author`. `to` nests it under an existing reply; otherwise it is a
+        top-level reply to the topic."""
+        r = FakeReply(self.canvas._new_id(), author, body)
+        (to.replies if to is not None else self.replies).append(r)
+        return r
+
+    def topic_json(self) -> dict:
+        """The topic as the discussion_topics list sends it: metadata and the opening message."""
+        return {"id": self.topic_id, "title": self.title, "message": self.message,
+                "posted_at": _iso(self.posted_at), "locked_for_user": self.blocked,
+                "is_announcement": self.is_announcement}
+
+    def view_json(self) -> dict:
+        """The threaded view (GET .../discussion_topics/:id/view)."""
+        # Canvas sends only a user_id on each entry and the names in `participants`
+        authors = sorted({r.author for r in _walk_replies(self.replies) if r.author})
+        participants = [{"id": _author_id(a), "display_name": a} for a in authors]
+        return {"unread_entries": [], "participants": participants,
+                "view": [r.view_json() for r in self.replies]}
+
+
+class FakeGroup:
+    """A group the student is in (#73), with its own discussions, listed under the course's
+    /groups and read through /api/v1/groups/:id/discussion_topics."""
+
+    def __init__(self, canvas: FakeCanvas, group_id: int, name: str):
+        self.canvas = canvas
+        self.group_id = group_id
+        self.name = name
+        self.discussions: list[FakeDiscussion] = []
+
+    def discussion(self, title: str, message: str = "<p>Group topic.</p>") -> FakeDiscussion:
+        d = FakeDiscussion(self.canvas._new_id(), title, message, canvas=self.canvas)
+        self.discussions.append(d)
+        self.canvas._topics[d.topic_id] = d
+        return d
+
+    def json(self) -> dict:
+        return {"id": self.group_id, "name": self.name}
+
+
 class FakeCourse:
     """One course in a FakeCanvas. Build it with page(), file(), module(), assignment(), ..."""
 
@@ -318,6 +406,8 @@ class FakeCourse:
         self.files: list[FakeFile] = []  # the ones in the Files list
         self.assignments: list[FakeAssignment] = []
         self.announcements: list[dict] = []
+        self.discussions: list[FakeDiscussion] = []  # #73: course discussion topics
+        self.groups: list[FakeGroup] = []  # #73: the student's groups in this course
         self.modules: list[tuple[int, str, list[dict]]] = []  # (module id, name, items as Canvas sends them)
 
     def as_course(self) -> Course:
@@ -379,6 +469,24 @@ class FakeCourse:
                                    "posted_at": _iso(FIRST_SEEN), "context_code": f"course_{self.course_id}"})
         return topic_id
 
+    def discussion(self, title: str, message: str = "<p>Course topic.</p>", blocked: bool = False,
+                   is_announcement: bool = False) -> FakeDiscussion:
+        """A course discussion topic (#73). Call .reply(author, body) on it to add replies.
+        blocked=True hides its replies until the student posts (its /view is never served).
+        is_announcement=True marks a topic BARD should skip here (it syncs as an Announcement)."""
+        d = FakeDiscussion(self.canvas._new_id(), title, message, canvas=self.canvas,
+                           blocked=blocked, is_announcement=is_announcement)
+        self.discussions.append(d)
+        self.canvas._topics[d.topic_id] = d
+        return d
+
+    def group(self, name: str) -> FakeGroup:
+        """A group the student is in (#73). Call .discussion(title) on it for a group topic."""
+        g = FakeGroup(self.canvas, self.canvas._new_id(), name)
+        self.groups.append(g)
+        self.canvas._groups[g.group_id] = g
+        return g
+
     def json(self) -> dict:
         return {"id": self.course_id, "name": self.name, "course_code": self.code,
                 "term": {"name": self.term}, "syllabus_body": self.syllabus}
@@ -414,6 +522,8 @@ class FakeCanvas:
         self._faults: list[_Fault] = []
         self._files: dict[int, FakeFile] = {}
         self._pages: dict[tuple[int, str], FakePage] = {}
+        self._topics: dict[int, FakeDiscussion] = {}  # #73: topic id -> topic (course or group)
+        self._groups: dict[int, FakeGroup] = {}  # #73: group id -> group
         self._last_id = 100
         self._mock = responses.RequestsMock(assert_all_requests_are_fired=False)
         self._real_sleep = canvas_connection._sleep
@@ -531,20 +641,38 @@ class FakeCanvas:
         if m := re.fullmatch(r"/files/(\d+)/download", path):
             f = self._files.get(int(m.group(1)))
             return f.data if f and not f.locked else None
+        if m := re.fullmatch(r"/api/v1/groups/(\d+)(/.*)?", path):  # #73: group discussions
+            g = self._groups.get(int(m.group(1)))
+            return self._group_route(g, m.group(2) or "") if g else None
         if m := re.fullmatch(r"/api/v1/courses/(\d+)(/.*)?", path):
             c = next((c for c in self.courses if c.course_id == int(m.group(1))), None)
             return self._course_route(c, m.group(2) or "") if c else None
+        return None
+
+    def _group_route(self, g: FakeGroup, rest: str) -> dict | list | int | None:
+        """#73. A group's own discussion routes: the topics list and each topic's threaded view."""
+        if rest == "/discussion_topics":
+            return [d.topic_json() for d in g.discussions]
+        if m := re.fullmatch(r"/discussion_topics/(\d+)/view", rest):
+            d = self._topics.get(int(m.group(1)))
+            return d.view_json() if d else None
         return None
 
     def _course_route(self, c: FakeCourse, rest: str) -> dict | list | int | None:
         lists = {"/assignments": lambda: [a.json() for a in c.assignments],
                  "/pages": lambda: [p.json() for p in c.pages],
                  "/modules": lambda: [{"id": m, "name": name} for m, name, _ in c.modules],
-                 "/files": lambda: [f.json() for f in c.files]}
+                 "/files": lambda: [f.json() for f in c.files],
+                 "/discussion_topics": lambda: [d.topic_json() for d in c.discussions],  # #73
+                 "/groups": lambda: [g.json() for g in c.groups]}  # #73
         if rest == "":
             return c.json()
         if rest in lists:
-            return 403 if rest[1:] in c.blocked else lists[rest]()
+            blocked_tab = "discussions" if rest == "/discussion_topics" else rest[1:]
+            return 403 if blocked_tab in c.blocked else lists[rest]()
+        if m := re.fullmatch(r"/discussion_topics/(\d+)/view", rest):  # #73: threaded replies
+            d = self._topics.get(int(m.group(1)))
+            return d.view_json() if d else None
         if m := re.fullmatch(r"/pages/([^/]+)", rest):
             page = self._pages.get((c.course_id, m.group(1)))
             return page.json() if page else None
