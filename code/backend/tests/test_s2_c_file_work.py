@@ -264,6 +264,67 @@ def test_a_second_sync_does_not_rewrite_the_md_of_a_file_that_has_not_changed(fc
     assert "SENTINEL: must survive a second sync" in md.read_text(encoding="utf-8")
 
 
+# ---------------------------------------------------------------- NFR-03: skip unchanged files completely
+
+
+def test_unchanged_file_skips_both_download_and_text_extraction(fc, archive):
+    """A file whose Canvas updated_at and size match, and whose local file exists with the
+    recorded size/mtime, should skip download and text extraction on a re-sync."""
+    c = fc.course(1)
+    c.file("notes.pdf", text_pdf("Original text"))
+
+    fc.sync(archive)
+    downloads_before = len([p for _, p in fc.requests if p.endswith("/download")])
+    # Count extraction calls by checking if the .md file has been written
+    (original,) = (archive / "FAKE-101" / "files").glob("notes*.pdf")
+    md_before = md_beside(original).read_bytes()
+
+    fc.sync(archive)  # second sync: nothing changed
+
+    downloads_after = len([p for _, p in fc.requests if p.endswith("/download")])
+    assert downloads_after == downloads_before  # no download
+    assert md_beside(original).read_bytes() == md_before  # no re-extraction
+
+
+def test_changed_file_re_downloads_and_re_checks(fc, archive):
+    """A file whose size or updated_at changed should be re-downloaded and re-extracted."""
+    c = fc.course(1)
+    f = c.file("notes.pdf", text_pdf("Original text"))
+    fc.sync(archive)
+
+    downloads_before = len([p for _, p in fc.requests if p.endswith("/download")])
+    (original,) = (archive / "FAKE-101" / "files").glob("notes*.pdf")
+
+    # The instructor uploads a new version: same name, different content
+    f.replace(text_pdf("Updated text"))
+
+    fc.sync(archive)  # third sync: file changed
+
+    downloads_after = len([p for _, p in fc.requests if p.endswith("/download")])
+    assert downloads_after == downloads_before + 1  # downloaded again
+    assert "Updated text" in md_beside(original).read_text(encoding="utf-8")
+
+
+def test_missing_local_file_re_downloads_and_re_checks(fc, archive):
+    """A file whose local copy was deleted should be re-downloaded and re-extracted."""
+    c = fc.course(1)
+    c.file("notes.pdf", text_pdf("Original text"))
+
+    fc.sync(archive)
+    (original,) = (archive / "FAKE-101" / "files").glob("notes*.pdf")
+
+    # Delete the local file
+    original.unlink()
+    assert not original.exists()
+
+    fc.sync(archive)  # third sync: local file missing
+
+    (restored,) = (archive / "FAKE-101" / "files").glob("notes*.pdf")
+    assert restored.exists()
+    assert restored.stat().st_size == original.stat().st_size
+    assert "Original text" in md_beside(restored).read_text(encoding="utf-8")
+
+
 def test_pypdf_font_warnings_stay_out_of_the_terminal(caplog):
     # A real course printed hundreds of "fontTools is required" lines during a sync.
     # Warnings from pypdf are dropped; a real pypdf error is still logged.

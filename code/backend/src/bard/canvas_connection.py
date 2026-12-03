@@ -14,6 +14,7 @@ from __future__ import annotations
 
 import functools
 import re
+import threading
 import time
 from collections.abc import Callable, Iterable
 from datetime import datetime, timezone
@@ -116,6 +117,45 @@ def _sleep(seconds: float) -> None:
     time.sleep(seconds)
 
 
+class _QuotaTracker:
+    """Thread-safe view of Canvas's shared leaky-bucket quota."""
+
+    def __init__(self) -> None:
+        self._lock = threading.Lock()
+        self._remaining: float | None = None
+        self._backoff_until: float | None = None
+
+    def before_request(self) -> None:
+        """Wait until the shared backoff deadline has passed."""
+        with self._lock:
+            deadline = self._backoff_until
+            if deadline is None:
+                return
+            now = time.time()
+            if now >= deadline:
+                self._backoff_until = None
+                return
+            wait = deadline - now
+        _sleep(wait)
+
+    def note_response(self, response: requests.Response) -> None:
+        try:
+            remaining = float(response.headers[QUOTA_HEADER])
+        except (KeyError, ValueError):
+            text = response.text.lower()
+            remaining = 0.0 if response.status_code in (403, 429) and "rate limit" in text else None
+        with self._lock:
+            self._remaining = remaining
+            if remaining is not None and remaining < LOW_QUOTA:
+                shortfall = LOW_QUOTA - remaining
+                wait = min(shortfall / QUOTA_LEAK_PER_SECOND + QUOTA_WAIT_MIN, QUOTA_WAIT_MAX)
+                now = time.time()
+                deadline = now + wait
+                self._backoff_until = deadline if self._backoff_until is None else max(self._backoff_until, deadline)
+            elif remaining is not None and remaining >= LOW_QUOTA:
+                self._backoff_until = None
+
+
 def _utc(text: str | None) -> datetime | None:
     """A Canvas timestamp ("2026-09-21T06:59:00Z") as a timezone-aware UTC datetime."""
     if not text:
@@ -128,7 +168,7 @@ class CanvasConnection:
         self.canvas_url = canvas_url.rstrip("/")
         self._access_token = access_token  # leading underscore = private ("-" in the UML)
         self.last_synced: datetime | None = None
-        self._quota_left: float | None = None  # from the last answer; None if Canvas did not say
+        self._quota = _QuotaTracker()
         # Called with the name of each part of a course just before it is read (live progress).
         self.on_part: Callable[[str], None] | None = None
         # What each part of the course LAST read answered: part -> "ok", "empty" or "blocked: <why>".
@@ -148,10 +188,7 @@ class CanvasConnection:
 
         def send_politely(*args, **kwargs):
             """S2-05. Every request, including file downloads, passes through here."""
-            if self._quota_left is not None and self._quota_left < LOW_QUOTA:
-                shortfall = LOW_QUOTA - self._quota_left
-                self._quota_left = None  # forget it: the next answer says how things are now
-                _sleep(min(shortfall / QUOTA_LEAK_PER_SECOND + QUOTA_WAIT_MIN, QUOTA_WAIT_MAX))
+            self._quota.before_request()
             response = send(*args, **kwargs)
             self._note_quota(response)
             return response
@@ -161,10 +198,7 @@ class CanvasConnection:
 
     def _note_quota(self, response: requests.Response) -> None:
         """Remember how much quota Canvas says is left. A missing or odd header means unknown."""
-        try:
-            self._quota_left = float(response.headers[QUOTA_HEADER])
-        except (KeyError, ValueError):
-            self._quota_left = None
+        self._quota.note_response(response)
 
     def _scrub(self, text: str) -> str:
         """Remove the access token from text that may leave this object."""
@@ -258,11 +292,11 @@ class CanvasConnection:
         # so list(...) reads every page here, inside _call, where errors are handled.
         if term is None:
             canvas_courses = self._call(
-                lambda: list(self._client().get_courses(enrollment_state="active", include=["term"]))
+                lambda: list(self._client().get_courses(enrollment_state="active", include=["term"], per_page=100))
             )
         else:
             canvas_courses = self._call(
-                lambda: list(self._client().get_courses(include=["term"]))
+                lambda: list(self._client().get_courses(include=["term"], per_page=100))
             )
 
         # Step 2: turn each Canvas course into one of ours.
@@ -294,7 +328,7 @@ class CanvasConnection:
             return ""
         return term.get("name", "")
 
-    def get_course_items(self, course: Course) -> list[CourseItem]:
+    def get_course_items(self, course: Course, executor: object | None = None) -> list[CourseItem]:
         """FR-02 / FR-03. Every assignment, announcement, page and file in a course.
 
         Canvas sends long lists 10 at a time. Every list is read in full inside _call, so
@@ -320,19 +354,22 @@ class CanvasConnection:
             lambda: canvas.get_course(course.course_id, include=["syllabus_body"])
         )
         course.syllabus = getattr(canvas_course, "syllabus_body", None) or ""
+        if executor is not None:
+            return self._get_course_items_parallel(canvas, canvas_course, course, executor)
 
         # Step 2: assignments, pages and announcements, each turned into one of ours.
-        canvas_assignments = self._list_or_empty("assignments", canvas_course.get_assignments)
+        canvas_assignments = self._list_or_empty("assignments", lambda: canvas_course.get_assignments(per_page=100))
         assignments = [self._assignment(a, course) for a in canvas_assignments]
         # The plain page list leaves out each page's body, so ask for it.
         canvas_pages = self._list_or_empty(
-            "pages", lambda: canvas_course.get_pages(include=["body"]))
+            "pages", lambda: canvas_course.get_pages(include=["body"], per_page=100))
         pages = [self._page(p, course) for p in canvas_pages]
         # Without a date range Canvas returns only the last 14 days of announcements.
         announcements = [self._announcement(t, course) for t in self._list_or_empty(
             "announcements", lambda: canvas.get_announcements(context_codes=[f"course_{course.course_id}"],
                                              start_date=ANNOUNCEMENTS_FROM,
-                                             end_date=ANNOUNCEMENTS_TO))]
+                                             end_date=ANNOUNCEMENTS_TO,
+                                             per_page=100))]
 
         # Step 3: modules (S2-02). Their Page items may name pages the Pages list did not give.
         scan = self._modules(canvas_course, course)
@@ -359,13 +396,77 @@ class CanvasConnection:
             raise CanvasUnreachable(errors[0].removeprefix("error: "))
         return [*scan.modules, *assignments, *announcements, *pages, *files]
 
-    def _list_or_empty(self, part: str | None, fn: Callable[[], Iterable[T]]) -> list[T]:
+    def _get_course_items_parallel(self, canvas: Canvas, canvas_course: CanvasCourse,
+                                   course: Course, executor: object) -> list[CourseItem]:
+        """Read independent course lists through the sync's bounded pool.
+
+        Futures are consumed in Canvas's stable part order. This preserves report and archive
+        order while the requests themselves overlap. The same executor is later reused for file
+        metadata requests and downloads.
+        """
+        for part in ("assignments", "pages", "announcements", "modules", "files"):
+            if self.on_part:
+                self.on_part(part)
+
+        jobs = {
+            "assignments": executor.submit(
+                self._list_or_empty, "assignments",
+                lambda: canvas_course.get_assignments(per_page=100), False),
+            "pages": executor.submit(
+                self._list_or_empty, "pages",
+                lambda: canvas_course.get_pages(include=["body"], per_page=100), False),
+            "announcements": executor.submit(
+                self._list_or_empty, "announcements",
+                lambda: canvas.get_announcements(context_codes=[f"course_{course.course_id}"],
+                                                  start_date=ANNOUNCEMENTS_FROM,
+                                                  end_date=ANNOUNCEMENTS_TO,
+                                                  per_page=100), False),
+            "modules": executor.submit(
+                self._list_or_empty, "modules",
+                lambda: canvas_course.get_modules(per_page=100), False),
+            "files": executor.submit(
+                self._list_or_empty, "files",
+                lambda: canvas_course.get_files(per_page=100), False),
+        }
+        canvas_assignments = jobs["assignments"].result()
+        canvas_pages = jobs["pages"].result()
+        canvas_announcements = jobs["announcements"].result()
+        canvas_modules = jobs["modules"].result()
+        canvas_files = jobs["files"].result()
+
+        assignments = [self._assignment(a, course) for a in canvas_assignments]
+        pages = [self._page(p, course) for p in canvas_pages]
+        announcements = [self._announcement(t, course) for t in canvas_announcements]
+        scan = self._modules_parallel(canvas_course, course, canvas_modules, executor)
+        page_ids = {p.url: p.page_id for p in canvas_pages}
+        pages += self._pages_only_in_modules(canvas_course, course, scan.page_slugs, page_ids, executor)
+        self._link_module_items(scan.modules, page_ids, canvas_assignments)
+
+        html: list[tuple[str, str]] = [
+            *((f"assignment {a.item_id}", a.description) for a in assignments),
+            *((f"page {p.item_id}", p.body) for p in pages),
+            *((f"announcement {t.item_id}", t.body) for t in announcements),
+            ("syllabus", course.syllabus),
+        ]
+        files = self._files(canvas, canvas_course, course, html, scan.file_links,
+                            listed_files=canvas_files, executor=executor)
+        if course.syllabus:
+            pages.append(Page(item_id=course.course_id, title="Syllabus", course_code=course.code,
+                              body=course.syllabus))
+
+        errors = [r for r in self.part_results.values() if r.startswith("error: ")]
+        if errors and len(errors) == len(self.part_results):
+            raise CanvasUnreachable(errors[0].removeprefix("error: "))
+        return [*scan.modules, *assignments, *announcements, *pages, *files]
+
+    def _list_or_empty(self, part: str | None, fn: Callable[[], Iterable[T]],
+                       announce: bool = True) -> list[T]:
         """Read one whole Canvas list (every page) through _call. A part of the course the
         instructor switched off answers NotAvailable: treat it as empty, so the rest of the
         course still syncs. (Reporting what was switched off belongs to the coverage report.)
         `part` names what is being read ("files", "pages", ...) for the live progress; None for
         a read too small to announce."""
-        if part and self.on_part:
+        if part and announce and self.on_part:
             self.on_part(part)
         try:
             result = self._call(lambda: list(fn()))
@@ -393,9 +494,10 @@ class CanvasConnection:
         modules: list[Module] = []
         file_links: dict[int, tuple[str, str]] = {}
         page_slugs: list[str] = []
-        for canvas_module in self._list_or_empty("modules", canvas_course.get_modules):
+        for canvas_module in self._list_or_empty("modules", lambda: canvas_course.get_modules(per_page=100)):
             try:
-                items = self._list_or_empty(None, canvas_module.get_module_items)
+                items = self._list_or_empty(
+                    None, lambda canvas_module=canvas_module: canvas_module.get_module_items(per_page=100))
             except CanvasUnreachable as e:
                 self._part_failed("modules", e)
                 items = []
@@ -410,6 +512,43 @@ class CanvasConnection:
                 kind, title = getattr(item, "type", ""), getattr(item, "title", "")
                 if kind == "File":
                     if getattr(item, "content_id", None):  # missing when the file was deleted
+                        file_links.setdefault(item.content_id, ("modules", title))
+                elif kind == "ExternalUrl":
+                    for file_id in self._own_file_ids(getattr(item, "external_url", "") or ""):
+                        file_links.setdefault(file_id, ("modules", title))
+                elif kind == "Page" and getattr(item, "page_url", ""):
+                    page_slugs.append(item.page_url)
+        return ModuleScan(modules, file_links, page_slugs)
+
+    def _modules_parallel(self, canvas_course: CanvasCourse, course: Course,
+                          canvas_modules: list[object], executor: object) -> ModuleScan:
+        """Fetch every module's item list through the shared pool in module order."""
+        jobs = [(
+            canvas_module,
+            executor.submit(self._list_or_empty, None,
+                            lambda canvas_module=canvas_module:
+                            canvas_module.get_module_items(per_page=100)),
+        ) for canvas_module in canvas_modules]
+        modules: list[Module] = []
+        file_links: dict[int, tuple[str, str]] = {}
+        page_slugs: list[str] = []
+        for canvas_module, future in jobs:
+            try:
+                items = future.result()
+            except CanvasUnreachable as e:
+                self._part_failed("modules", e)
+                items = []
+            modules.append(Module(
+                item_id=canvas_module.id, title=getattr(canvas_module, "name", ""),
+                course_code=course.code,
+                items=[ModuleItem(title=getattr(i, "title", ""), item_type=getattr(i, "type", ""),
+                                  indent=getattr(i, "indent", 0) or 0,
+                                  item_id=getattr(i, "content_id", None),
+                                  page_url=getattr(i, "page_url", "") or "") for i in items]))
+            for item in items:
+                kind, title = getattr(item, "type", ""), getattr(item, "title", "")
+                if kind == "File":
+                    if getattr(item, "content_id", None):
                         file_links.setdefault(item.content_id, ("modules", title))
                 elif kind == "ExternalUrl":
                     for file_id in self._own_file_ids(getattr(item, "external_url", "") or ""):
@@ -453,18 +592,33 @@ class CanvasConnection:
         return host == "" or host == urlparse(self.canvas_url).netloc
 
     def _pages_only_in_modules(self, canvas_course: CanvasCourse, course: Course,
-                               slugs: list[str], page_ids: dict[str, int | None]) -> list[Page]:
+                               slugs: list[str], page_ids: dict[str, int | None],
+                               executor: object | None = None) -> list[Page]:
         """A module can show a page the Pages list did not give (Pages tab switched off). A module
         Page item carries only the page's url slug, so fetch each slug not already in `page_ids`
         (url slug -> page id), and add it there. A page Canvas refuses is skipped and its id
         stays unknown (None); the module still names it."""
         found: list[Page] = []
+        pending: list[tuple[str, object]] = []
         for slug in slugs:
             if slug in page_ids:
                 continue
             page_ids[slug] = None
+            if executor is None:
+                try:
+                    result = self._call(lambda slug=slug: canvas_course.get_page(slug))
+                except NotAvailable:
+                    continue
+                except CanvasUnreachable as e:
+                    self._part_failed("pages", e)
+                    continue
+                pending.append((slug, result))
+            else:
+                pending.append((slug, executor.submit(
+                    self._call, lambda slug=slug: canvas_course.get_page(slug))))
+        for slug, result in pending:
             try:
-                canvas_page = self._call(lambda slug=slug: canvas_course.get_page(slug))
+                canvas_page = result.result() if hasattr(result, "result") else result
             except NotAvailable:
                 continue
             except CanvasUnreachable as e:
@@ -475,14 +629,18 @@ class CanvasConnection:
         return found
 
     def _files(self, canvas: Canvas, canvas_course: CanvasCourse, course: Course,
-               html: list[tuple[str, str]], module_links: dict[int, tuple[str, str]]) -> list[CourseFile]:
+               html: list[tuple[str, str]], module_links: dict[int, tuple[str, str]],
+               listed_files: list[object] | None = None,
+               executor: object | None = None) -> list[CourseFile]:
         """Every file in the course, once each. `html` is (where, text) for every item whose
         text may link to a file; `module_links` is what the modules point at. linked_from says
         where each file was seen first."""
         found: dict[int, CourseFile] = {}
 
         # 1. The Files list. Empty when the instructor hides the Files tab.
-        for f in self._list_or_empty("files", canvas_course.get_files):
+        listed = (listed_files if listed_files is not None else
+                  self._list_or_empty("files", lambda: canvas_course.get_files(per_page=100)))
+        for f in listed:
             found.setdefault(f.id, self._course_file(f, course, "files"))
 
         # 2 and 3 give only a file id (and maybe a title). file id -> (where, title)
@@ -492,9 +650,17 @@ class CanvasConnection:
             for file_id in self._own_file_ids(text):
                 linked.setdefault(file_id, (where, ""))
 
+        jobs = []
         for file_id, (where, title) in linked.items():
-            if file_id not in found:
-                found[file_id] = self._linked_file(canvas, file_id, course, where, title)
+            if file_id in found:
+                continue
+            if executor is None:
+                jobs.append((file_id, self._linked_file(canvas, file_id, course, where, title)))
+            else:
+                jobs.append((file_id, executor.submit(
+                    self._linked_file, canvas, file_id, course, where, title)))
+        for file_id, result in jobs:
+            found[file_id] = result.result() if hasattr(result, "result") else result
         return list(found.values())
 
     def _linked_file(self, canvas: Canvas, file_id: int, course: Course, where: str,

@@ -14,6 +14,7 @@ from __future__ import annotations
 import io
 import json
 import re
+import threading
 from dataclasses import dataclass, field
 from datetime import datetime, timedelta, timezone
 from urllib.parse import parse_qs, urlparse
@@ -26,6 +27,7 @@ from pypdf import PdfReader, PdfWriter
 from bard import canvas_connection
 from bard.canvas_connection import (
     LOCKED_REASON,
+    QUOTA_HEADER,
     CanvasConnection,
     CanvasUnreachable,
     NotAvailable,
@@ -415,6 +417,7 @@ class FakeCanvas:
         self._files: dict[int, FakeFile] = {}
         self._pages: dict[tuple[int, str], FakePage] = {}
         self._last_id = 100
+        self._state_lock = threading.Lock()
         self._mock = responses.RequestsMock(assert_all_requests_are_fired=False)
         self._real_sleep = canvas_connection._sleep
 
@@ -468,13 +471,14 @@ class FakeCanvas:
 
     def _answer(self, request: requests.PreparedRequest) -> tuple[int, dict, bytes | Exception]:
         url = urlparse(request.url or "")
-        self.requests.append((request.method or "", url.path))
+        with self._state_lock:
+            self.requests.append((request.method or "", url.path))
+            fault = self._fault_for(url.path)
         if request.method != "GET":
             raise AssertionError(f"BARD sent {request.method} {url.path}: Canvas may only be read (GET)")
         if f"{url.scheme}://{url.netloc}" != URL:
             raise AssertionError(f"BARD called {url.netloc}, which is not the user's Canvas")
 
-        fault = self._fault_for(url.path)
         if fault is not None:
             return self._error(fault.status)
         if url.path.startswith("/api/") and request.headers.get("Authorization") != f"Bearer {self.token}":
@@ -486,8 +490,8 @@ class FakeCanvas:
         if isinstance(found, int):
             return self._error(found)
         if isinstance(found, bytes):
-            return 200, {"Content-Type": "application/octet-stream"}, found
-        return 200, {"Content-Type": "application/json"}, json.dumps(found).encode()
+            return 200, {"Content-Type": "application/octet-stream", QUOTA_HEADER: "700"}, found
+        return 200, {"Content-Type": "application/json", QUOTA_HEADER: "700"}, json.dumps(found).encode()
 
     def _fault_for(self, path: str) -> _Fault | None:
         for fault in self._faults:
