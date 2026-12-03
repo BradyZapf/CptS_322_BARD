@@ -14,6 +14,7 @@ from __future__ import annotations
 
 import functools
 import re
+import threading
 import time
 from collections.abc import Callable, Iterable
 from datetime import datetime, timezone
@@ -116,6 +117,33 @@ def _sleep(seconds: float) -> None:
     time.sleep(seconds)
 
 
+class _QuotaTracker:
+    """Thread-safe view of Canvas's shared leaky-bucket quota."""
+
+    def __init__(self) -> None:
+        self._lock = threading.Lock()
+        self._remaining: float | None = None
+
+    def before_request(self) -> None:
+        """Consume a low-quota warning once, so concurrent workers back off together."""
+        with self._lock:
+            remaining = self._remaining
+            if remaining is None or remaining >= LOW_QUOTA:
+                return
+            self._remaining = None
+        shortfall = LOW_QUOTA - remaining
+        _sleep(min(shortfall / QUOTA_LEAK_PER_SECOND + QUOTA_WAIT_MIN, QUOTA_WAIT_MAX))
+
+    def note_response(self, response: requests.Response) -> None:
+        try:
+            remaining = float(response.headers[QUOTA_HEADER])
+        except (KeyError, ValueError):
+            text = response.text.lower()
+            remaining = 0.0 if response.status_code in (403, 429) and "rate limit" in text else None
+        with self._lock:
+            self._remaining = remaining
+
+
 def _utc(text: str | None) -> datetime | None:
     """A Canvas timestamp ("2026-09-21T06:59:00Z") as a timezone-aware UTC datetime."""
     if not text:
@@ -128,7 +156,7 @@ class CanvasConnection:
         self.canvas_url = canvas_url.rstrip("/")
         self._access_token = access_token  # leading underscore = private ("-" in the UML)
         self.last_synced: datetime | None = None
-        self._quota_left: float | None = None  # from the last answer; None if Canvas did not say
+        self._quota = _QuotaTracker()
         # Called with the name of each part of a course just before it is read (live progress).
         self.on_part: Callable[[str], None] | None = None
         # What each part of the course LAST read answered: part -> "ok", "empty" or "blocked: <why>".
@@ -148,10 +176,7 @@ class CanvasConnection:
 
         def send_politely(*args, **kwargs):
             """S2-05. Every request, including file downloads, passes through here."""
-            if self._quota_left is not None and self._quota_left < LOW_QUOTA:
-                shortfall = LOW_QUOTA - self._quota_left
-                self._quota_left = None  # forget it: the next answer says how things are now
-                _sleep(min(shortfall / QUOTA_LEAK_PER_SECOND + QUOTA_WAIT_MIN, QUOTA_WAIT_MAX))
+            self._quota.before_request()
             response = send(*args, **kwargs)
             self._note_quota(response)
             return response
@@ -161,10 +186,7 @@ class CanvasConnection:
 
     def _note_quota(self, response: requests.Response) -> None:
         """Remember how much quota Canvas says is left. A missing or odd header means unknown."""
-        try:
-            self._quota_left = float(response.headers[QUOTA_HEADER])
-        except (KeyError, ValueError):
-            self._quota_left = None
+        self._quota.note_response(response)
 
     def _scrub(self, text: str) -> str:
         """Remove the access token from text that may leave this object."""
@@ -258,11 +280,11 @@ class CanvasConnection:
         # so list(...) reads every page here, inside _call, where errors are handled.
         if term is None:
             canvas_courses = self._call(
-                lambda: list(self._client().get_courses(enrollment_state="active", include=["term"]))
+                lambda: list(self._client().get_courses(enrollment_state="active", include=["term"], per_page=100))
             )
         else:
             canvas_courses = self._call(
-                lambda: list(self._client().get_courses(include=["term"]))
+                lambda: list(self._client().get_courses(include=["term"], per_page=100))
             )
 
         # Step 2: turn each Canvas course into one of ours.
@@ -322,17 +344,18 @@ class CanvasConnection:
         course.syllabus = getattr(canvas_course, "syllabus_body", None) or ""
 
         # Step 2: assignments, pages and announcements, each turned into one of ours.
-        canvas_assignments = self._list_or_empty("assignments", canvas_course.get_assignments)
+        canvas_assignments = self._list_or_empty("assignments", lambda: canvas_course.get_assignments(per_page=100))
         assignments = [self._assignment(a, course) for a in canvas_assignments]
         # The plain page list leaves out each page's body, so ask for it.
         canvas_pages = self._list_or_empty(
-            "pages", lambda: canvas_course.get_pages(include=["body"]))
+            "pages", lambda: canvas_course.get_pages(include=["body"], per_page=100))
         pages = [self._page(p, course) for p in canvas_pages]
         # Without a date range Canvas returns only the last 14 days of announcements.
         announcements = [self._announcement(t, course) for t in self._list_or_empty(
             "announcements", lambda: canvas.get_announcements(context_codes=[f"course_{course.course_id}"],
                                              start_date=ANNOUNCEMENTS_FROM,
-                                             end_date=ANNOUNCEMENTS_TO))]
+                                             end_date=ANNOUNCEMENTS_TO,
+                                             per_page=100))]
 
         # Step 3: modules (S2-02). Their Page items may name pages the Pages list did not give.
         scan = self._modules(canvas_course, course)
@@ -393,9 +416,10 @@ class CanvasConnection:
         modules: list[Module] = []
         file_links: dict[int, tuple[str, str]] = {}
         page_slugs: list[str] = []
-        for canvas_module in self._list_or_empty("modules", canvas_course.get_modules):
+        for canvas_module in self._list_or_empty("modules", lambda: canvas_course.get_modules(per_page=100)):
             try:
-                items = self._list_or_empty(None, canvas_module.get_module_items)
+                items = self._list_or_empty(
+                    None, lambda canvas_module=canvas_module: canvas_module.get_module_items(per_page=100))
             except CanvasUnreachable as e:
                 self._part_failed("modules", e)
                 items = []
@@ -482,7 +506,7 @@ class CanvasConnection:
         found: dict[int, CourseFile] = {}
 
         # 1. The Files list. Empty when the instructor hides the Files tab.
-        for f in self._list_or_empty("files", canvas_course.get_files):
+        for f in self._list_or_empty("files", lambda: canvas_course.get_files(per_page=100)):
             found.setdefault(f.id, self._course_file(f, course, "files"))
 
         # 2 and 3 give only a file id (and maybe a title). file id -> (where, title)

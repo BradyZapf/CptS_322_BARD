@@ -11,6 +11,7 @@ from __future__ import annotations
 
 import os
 from collections.abc import Callable
+from concurrent.futures import Future, ThreadPoolExecutor
 from pathlib import Path
 
 from .canvas_connection import (
@@ -52,16 +53,25 @@ def unique_name(name: str, item_id: int) -> str:
 
 
 GIVE_UP_AFTER = 2  # a Canvas that is down fails every course; stop waiting through retries for each
+DEFAULT_MAX_WORKERS = 4
 
 
 class SyncCoursework:
     def __init__(self, connection: CanvasConnection, archive_dir: str | os.PathLike,
-                 progress: Callable[[str], None] | None = None):
-        """`progress` gets one line of text at a time while the sync runs (S2-03)."""
+                 progress: Callable[[str], None] | None = None,
+                 max_workers: int = DEFAULT_MAX_WORKERS):
+        """`progress` gets one line of text at a time while the sync runs (S2-03).
+
+        Downloads use a bounded pool, while all local writes, extraction and report updates stay
+        in the calling thread so progress and report ordering remain deterministic.
+        """
+        if max_workers < 1:
+            raise ValueError("max_workers must be at least 1")
         self.progress = SyncProgress(progress)
         self.connection = connection
         self.archive = Path(archive_dir)
         self.index = SearchIndex(self.archive / "index.db")
+        self.max_workers = max_workers
 
     def sync(self, term: str | None = None) -> SyncReport:
         report = SyncReport()
@@ -105,14 +115,16 @@ class SyncCoursework:
                 in_a_row = 0
                 self._note_part_outcomes(course, report)
                 self.progress.items_found(items)
+                files: list[CourseFile] = []
                 for item in items:
                     if isinstance(item, CourseFile):
-                        self._save_file(course, item, report)  # 1.1.3.1.1 createCourseFile
+                        files.append(item)
                     else:
                         self._save_text(course, item, report)  # an assignment, page or announcement
                         if isinstance(item, Assignment):
                             self._save_submission(course, item, report)  # S2-12
                     course.items.append(item)
+                self._save_files(course, files, report)
                 self.progress.course_finished()
             except TokenRejected:
                 # The token stopped working partway (expired or revoked in Canvas). Every later
@@ -152,13 +164,50 @@ class SyncCoursework:
         self.index.stamp_first_seen(item)
         self.index.add_item(item)  # FR-06: the CLI searches <archive>/index.db
 
+    def _file_path(self, course: Course, f: CourseFile, folder: str, name: str | None) -> Path:
+        return self._folder(course, folder) / unique_name(safe_name(name or f.file_name or f.title), f.item_id)
+
+    def _fetch_file(self, file_id: int) -> tuple[bytes | None, NotAvailable | CanvasUnreachable | None]:
+        try:
+            return self.connection.fetch_file(file_id), None
+        except (NotAvailable, CanvasUnreachable) as error:
+            return None, error
+
+    def _save_files(self, course: Course, files: list[CourseFile], report: SyncReport) -> None:
+        """Fetch changed course files concurrently, then save them in Canvas order.
+
+        The worker threads only perform Canvas I/O. Local writes, extraction, indexing, progress,
+        and report updates stay ordered in this thread. That keeps the archive deterministic while
+        allowing the latency-bound downloads to overlap.
+        """
+        if not files:
+            return
+        with ThreadPoolExecutor(max_workers=self.max_workers, thread_name_prefix="bard-download") as pool:
+            jobs: list[tuple[CourseFile, Path, Future[tuple[bytes | None,
+                                                               NotAvailable | CanvasUnreachable | None]] | None]] = []
+            for f in files:
+                path = self._file_path(course, f, "files", None)
+                future = None if f.is_unchanged(path) else pool.submit(self._fetch_file, f.item_id)
+                jobs.append((f, path, future))
+            for f, _path, future in jobs:
+                if future is None:
+                    self._save_file(course, f, report)
+                else:
+                    data, error = future.result()
+                    self._save_file(course, f, report, data=data, fetch_error=error)
+
     def _save_file(self, course: Course, f: CourseFile, report: SyncReport,
-                   folder: str = "files", name: str | None = None) -> None:
+                   folder: str = "files", name: str | None = None,
+                   data: bytes | None = None,
+                   fetch_error: NotAvailable | CanvasUnreachable | None = None) -> None:
         """`folder` and `name` let a caller save a file somewhere other than the course's plain
         "files" folder, under a different name (S2-12: the user's own submission files, saved
-        under "submissions", named so it is clear which assignment they belong to)."""
-        path = self._folder(course, folder) / unique_name(safe_name(name or f.file_name or f.title),
-                                                           f.item_id)
+        under "submissions", named so it is clear which assignment they belong to).
+
+        `data` and `fetch_error` are used by the bounded download pool. They are mutually exclusive
+        with a fetch performed here, and keep all state changes in the calling thread.
+        """
+        path = self._file_path(course, f, folder, name)
         # alt [unchanged since last sync]: skip (NFR-03)
         if f.is_unchanged(path):
             f.local_path = path.relative_to(self.archive).as_posix()
@@ -171,20 +220,19 @@ class SyncCoursework:
                 report.record_missed(f.file_name or f.title, f.status_reason)
             self.progress.file_done(f, unchanged=True)
             return
-        # alt [new or changed]: fetchFile(fileId)
-        try:
-            data = self.connection.fetch_file(f.item_id)
-        except NotAvailable as e:
-            f.status = FileStatus.LOCKED if e.reason == LOCKED_REASON else FileStatus.BLOCKED
-            f.status_reason = e.reason
-            report.record_missed(f.file_name or f.title, e.reason)
+        # alt [new or changed]: fetchFile(fileId), either here or in the bounded pool.
+        if fetch_error is None and data is None:
+            data, fetch_error = self._fetch_file(f.item_id)
+        if fetch_error is not None:
+            if isinstance(fetch_error, NotAvailable):
+                f.status = FileStatus.LOCKED if fetch_error.reason == LOCKED_REASON else FileStatus.BLOCKED
+                f.status_reason = fetch_error.reason
+            else:
+                f.status, f.status_reason = FileStatus.FAILED, str(fetch_error)
+            report.record_missed(f.file_name or f.title, f.status_reason)
             self.progress.file_done(f)
             return
-        except CanvasUnreachable as e:
-            f.status, f.status_reason = FileStatus.FAILED, str(e)
-            report.record_missed(f.file_name or f.title, str(e))
-            self.progress.file_done(f)
-            return
+        assert data is not None
         path.write_bytes(data)
         if f.updated_at:  # remember Canvas's timestamp, so is_unchanged() can compare next time
             os.utime(path, (f.updated_at.timestamp(), f.updated_at.timestamp()))
