@@ -9,6 +9,7 @@ It only calls other classes, so the tests run it with a fake CanvasConnection.
 
 from __future__ import annotations
 
+import inspect
 import os
 from collections.abc import Callable
 from concurrent.futures import Future, ThreadPoolExecutor
@@ -21,7 +22,7 @@ from .canvas_connection import (
     NotAvailable,
     TokenRejected,
 )
-from .models import Assignment, Course, CourseFile, CourseItem, FileStatus
+from .models import Assignment, Course, CourseFile, CourseItem, FileStatus, Submission
 from .search_index import SearchIndex
 from .sync_progress import SyncProgress
 from .sync_report import SyncReport
@@ -95,45 +96,62 @@ class SyncCoursework:
         report.courses = courses
         self.connection.on_part = self.progress.part_started  # "reading pages..." as each part starts
         in_a_row = 0  # courses in a row that Canvas could not answer after every retry
-        for number, course in enumerate(courses, start=1):
-            try:
-                if in_a_row >= GIVE_UP_AFTER:
-                    reason = f"not tried: Canvas was unreachable for {GIVE_UP_AFTER} courses in a row"
-                    report.record_missed(course.code, reason)
-                    self.progress.course_skipped(course, reason)
-                    continue
-                self.progress.course_started(course, number, len(courses))
-                # getCourseItems(course): every page of results (sequence diagram)
+        # Listing and downloading share one bounded pool. The connection submits the independent
+        # lists to this pool, then _save_files reuses it for the latency-bound downloads.
+        with ThreadPoolExecutor(max_workers=self.max_workers, thread_name_prefix="bard-sync") as pool:
+            for number, course in enumerate(courses, start=1):
                 try:
-                    items = self.connection.get_course_items(course)
-                except (NotAvailable, CanvasUnreachable) as e:
-                    reason = e.reason if isinstance(e, NotAvailable) else str(e)
-                    report.record_missed(course.code, reason)
-                    self.progress.course_skipped(course, reason)
-                    in_a_row = in_a_row + 1 if isinstance(e, CanvasUnreachable) else 0
-                    continue
-                in_a_row = 0
-                self._note_part_outcomes(course, report)
-                self.progress.items_found(items)
-                files: list[CourseFile] = []
-                for item in items:
-                    if isinstance(item, CourseFile):
-                        files.append(item)
-                    else:
-                        self._save_text(course, item, report)  # an assignment, page or announcement
-                        if isinstance(item, Assignment):
-                            self._save_submission(course, item, report)  # S2-12
-                    course.items.append(item)
-                self._save_files(course, files, report)
-                self.progress.course_finished()
-            except TokenRejected:
-                # The token stopped working partway (expired or revoked in Canvas). Every later
-                # call would fail too, so stop here. What is already saved stays (S2-17).
-                report.record_missed(course.code, TOKEN_REJECTED)
-                return report
+                    if in_a_row >= GIVE_UP_AFTER:
+                        reason = f"not tried: Canvas was unreachable for {GIVE_UP_AFTER} courses in a row"
+                        report.record_missed(course.code, reason)
+                        self.progress.course_skipped(course, reason)
+                        continue
+                    self.progress.course_started(course, number, len(courses))
+                    # getCourseItems(course): every page of results (sequence diagram)
+                    try:
+                        items = self._get_course_items(course, pool)
+                    except (NotAvailable, CanvasUnreachable) as e:
+                        reason = e.reason if isinstance(e, NotAvailable) else str(e)
+                        report.record_missed(course.code, reason)
+                        self.progress.course_skipped(course, reason)
+                        in_a_row = in_a_row + 1 if isinstance(e, CanvasUnreachable) else 0
+                        continue
+                    in_a_row = 0
+                    self._note_part_outcomes(course, report)
+                    self.progress.items_found(items)
+                    submission_jobs = {
+                        item.item_id: pool.submit(self._fetch_submission, course, item)
+                        for item in items if isinstance(item, Assignment)
+                    }
+                    with self.index.batch():
+                        files: list[CourseFile] = []
+                        for item in items:
+                            if isinstance(item, CourseFile):
+                                files.append(item)
+                            else:
+                                self._save_text(course, item, report)  # an assignment, page or announcement
+                                if isinstance(item, Assignment):
+                                    self._save_submission(
+                                        course, item, report,
+                                        submission_future=submission_jobs[item.item_id], pool=pool)
+                            course.items.append(item)
+                        self._save_files(course, files, report, pool=pool)
+                    self.progress.course_finished()
+                except TokenRejected:
+                    # The token stopped working partway (expired or revoked in Canvas). Every later
+                    # call would fail too, so stop here. What is already saved stays (S2-17).
+                    report.record_missed(course.code, TOKEN_REJECTED)
+                    return report
 
         # 1.1.4 summarize() happens in the UI, which calls report.summarize()
         return report
+
+    def _get_course_items(self, course: Course, pool: ThreadPoolExecutor) -> list[CourseItem]:
+        """Pass the shared pool to the real adapter while keeping old test fakes compatible."""
+        method = self.connection.get_course_items
+        if "executor" in inspect.signature(method).parameters:
+            return method(course, executor=pool)
+        return method(course)
 
     def _note_part_outcomes(self, course: Course, report: SyncReport) -> None:
         """What each tab answered, for the coverage report. A connection that does not say (the
@@ -142,7 +160,10 @@ class SyncCoursework:
         blocked even when its files or pages were found another way (S2-03); the report says how
         many were still saved."""
         results = getattr(self.connection, "part_results", None) or {}
-        for part, result in results.items():
+        for part in ("files", "modules", "assignments", "pages", "announcements"):
+            result = results.get(part)
+            if result is None:
+                continue
             if result.startswith("blocked"):
                 report.part_outcomes[(course.code, part)] = ("blocked", result.removeprefix("blocked: "))
             elif result.startswith("error"):  # still failing after every retry (S2-03)
@@ -173,7 +194,8 @@ class SyncCoursework:
         except (NotAvailable, CanvasUnreachable) as error:
             return None, error
 
-    def _save_files(self, course: Course, files: list[CourseFile], report: SyncReport) -> None:
+    def _save_files(self, course: Course, files: list[CourseFile], report: SyncReport,
+                    pool: ThreadPoolExecutor) -> None:
         """Fetch changed course files concurrently, then save them in Canvas order.
 
         The worker threads only perform Canvas I/O. Local writes, extraction, indexing, progress,
@@ -182,19 +204,18 @@ class SyncCoursework:
         """
         if not files:
             return
-        with ThreadPoolExecutor(max_workers=self.max_workers, thread_name_prefix="bard-download") as pool:
-            jobs: list[tuple[CourseFile, Path, Future[tuple[bytes | None,
-                                                               NotAvailable | CanvasUnreachable | None]] | None]] = []
-            for f in files:
-                path = self._file_path(course, f, "files", None)
-                future = None if f.is_unchanged(path) else pool.submit(self._fetch_file, f.item_id)
-                jobs.append((f, path, future))
-            for f, _path, future in jobs:
-                if future is None:
-                    self._save_file(course, f, report)
-                else:
-                    data, error = future.result()
-                    self._save_file(course, f, report, data=data, fetch_error=error)
+        jobs: list[tuple[CourseFile, Path, Future[tuple[bytes | None,
+                                                           NotAvailable | CanvasUnreachable | None]] | None]] = []
+        for f in files:
+            path = self._file_path(course, f, "files", None)
+            future = None if f.is_unchanged(path) else pool.submit(self._fetch_file, f.item_id)
+            jobs.append((f, path, future))
+        for f, _path, future in jobs:
+            if future is None:
+                self._save_file(course, f, report)
+            else:
+                data, error = future.result()
+                self._save_file(course, f, report, data=data, fetch_error=error)
 
     def _save_file(self, course: Course, f: CourseFile, report: SyncReport,
                    folder: str = "files", name: str | None = None,
@@ -251,22 +272,45 @@ class SyncCoursework:
         elif f.status == FileStatus.UNREADABLE:
             report.record_missed(f.file_name or f.title, f.status_reason)
 
-    def _save_submission(self, course: Course, assignment: Assignment, report: SyncReport) -> None:
-        """S2-12. The user's own files handed in for `assignment` (never another student's:
-        CanvasConnection.get_own_submission() only ever asks for "self"), saved under the
-        course's "submissions" folder, named so it is clear which assignment they belong to.
-        An assignment with nothing handed in saves nothing and is not an error."""
+    def _fetch_submission(self, course: Course, assignment: Assignment) -> Submission | None | NotAvailable | CanvasUnreachable:
         try:
-            submission = self.connection.get_own_submission(course, assignment.item_id)
-        except NotAvailable as e:
-            report.record_missed(f"{assignment.title} (submission)", e.reason)
+            return self.connection.get_own_submission(course, assignment.item_id)
+        except (NotAvailable, CanvasUnreachable) as error:
+            return error
+
+    def _save_submission(
+        self, course: Course, assignment: Assignment, report: SyncReport,
+        submission_future: Future[Submission | None | NotAvailable | CanvasUnreachable] | None = None,
+        pool: ThreadPoolExecutor | None = None,
+    ) -> None:
+        """S2-12. Save the user's own files handed in for `assignment`.
+
+        Submission lookups may already be running in the shared pool. The result is still applied
+        in assignment order so the report and archive remain deterministic.
+        """
+        result = (submission_future.result() if submission_future is not None
+                  else self._fetch_submission(course, assignment))
+        if isinstance(result, NotAvailable):
+            report.record_missed(f"{assignment.title} (submission)", result.reason)
             return
-        except CanvasUnreachable as e:
-            report.record_missed(f"{assignment.title} (submission)", str(e))
+        if isinstance(result, CanvasUnreachable):
+            report.record_missed(f"{assignment.title} (submission)", str(result))
             return
-        if submission is None:
+        if result is None:
             return  # nothing handed in: not an error
-        assignment.submission = submission
-        for attachment in submission.attachments:
-            self._save_file(course, attachment, report, folder="submissions",
-                            name=f"{assignment.title}-{attachment.file_name or attachment.title}")
+        assignment.submission = result
+        jobs: list[tuple[CourseFile, str, Future[tuple[bytes | None,
+                                                       NotAvailable | CanvasUnreachable | None]] | None]] = []
+        for attachment in result.attachments:
+            name = f"{assignment.title}-{attachment.file_name or attachment.title}"
+            path = self._file_path(course, attachment, "submissions", name)
+            future = (None if pool is None or attachment.is_unchanged(path)
+                      else pool.submit(self._fetch_file, attachment.item_id))
+            jobs.append((attachment, name, future))
+        for attachment, name, future in jobs:
+            if future is None:
+                self._save_file(course, attachment, report, folder="submissions", name=name)
+            else:
+                data, error = future.result()
+                self._save_file(course, attachment, report, folder="submissions", name=name,
+                                data=data, fetch_error=error)

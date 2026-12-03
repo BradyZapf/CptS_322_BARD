@@ -5,6 +5,7 @@ request, download, extraction, OCR, and quota-wait buckets. Run with the reposit
 
     .venv/bin/python scripts/bench_sync.py --workers 1
     .venv/bin/python scripts/bench_sync.py --workers 4
+    .venv/bin/python scripts/bench_sync.py --workers 8
 """
 
 from __future__ import annotations
@@ -97,8 +98,7 @@ def run(workers: int) -> None:
             started = time.perf_counter()
             with canvas:
                 connection = canvas.connection()
-                sync = (SyncCoursework(connection, directory, max_workers=workers)
-                        if workers != 1 else SyncCoursework(connection, directory))
+                sync = SyncCoursework(connection, directory, max_workers=workers)
                 report = sync.sync()
             wall = time.perf_counter() - started
     finally:
@@ -112,7 +112,9 @@ def run(workers: int) -> None:
     print(f"listing calls: {canvas.buckets['listing calls']} "
           f"({canvas.bucket_seconds['listing calls']:.2f}s measured)")
     print("pagination calls: 0 (FakeCanvas returns each list in one page)")
-    print(f"downloads: {canvas.buckets['downloads']} ({canvas.bucket_seconds['downloads']:.2f}s transfer)")
+    print(f"downloads: {canvas.buckets['downloads']} "
+          f"({canvas.bucket_seconds['downloads']:.2f}s transfer, "
+          f"{canvas.bucket_seconds['request latency']:.2f}s request latency)")
     print(f"extraction: {extraction_seconds:.2f}s")
     print("OCR: 0.00s (not installed or requested by this benchmark)")
     print(f"quota/retry sleeps: {sleeps:.2f}s")
