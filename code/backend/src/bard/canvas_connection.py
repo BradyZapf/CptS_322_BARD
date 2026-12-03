@@ -123,16 +123,20 @@ class _QuotaTracker:
     def __init__(self) -> None:
         self._lock = threading.Lock()
         self._remaining: float | None = None
+        self._backoff_until: float | None = None
 
     def before_request(self) -> None:
-        """Consume a low-quota warning once, so concurrent workers back off together."""
+        """Wait until the shared backoff deadline has passed."""
         with self._lock:
-            remaining = self._remaining
-            if remaining is None or remaining >= LOW_QUOTA:
+            deadline = self._backoff_until
+            if deadline is None:
                 return
-            self._remaining = None
-        shortfall = LOW_QUOTA - remaining
-        _sleep(min(shortfall / QUOTA_LEAK_PER_SECOND + QUOTA_WAIT_MIN, QUOTA_WAIT_MAX))
+            now = time.time()
+            if now >= deadline:
+                self._backoff_until = None
+                return
+            wait = deadline - now
+        _sleep(wait)
 
     def note_response(self, response: requests.Response) -> None:
         try:
@@ -142,6 +146,14 @@ class _QuotaTracker:
             remaining = 0.0 if response.status_code in (403, 429) and "rate limit" in text else None
         with self._lock:
             self._remaining = remaining
+            if remaining is not None and remaining < LOW_QUOTA:
+                shortfall = LOW_QUOTA - remaining
+                wait = min(shortfall / QUOTA_LEAK_PER_SECOND + QUOTA_WAIT_MIN, QUOTA_WAIT_MAX)
+                now = time.time()
+                deadline = now + wait
+                self._backoff_until = deadline if self._backoff_until is None else max(self._backoff_until, deadline)
+            elif remaining is not None and remaining >= LOW_QUOTA:
+                self._backoff_until = None
 
 
 def _utc(text: str | None) -> datetime | None:
