@@ -27,6 +27,7 @@ from pypdf import PdfReader, PdfWriter
 from bard import canvas_connection
 from bard.canvas_connection import (
     LOCKED_REASON,
+    QUOTA_HEADER,
     CanvasConnection,
     CanvasUnreachable,
     NotAvailable,
@@ -599,8 +600,8 @@ class FakeCanvas:
         if isinstance(found, int):
             return self._error(found)
         if isinstance(found, bytes):
-            return 200, {"Content-Type": "application/octet-stream"}, found
-        return 200, {"Content-Type": "application/json"}, json.dumps(found).encode()
+            return 200, {"Content-Type": "application/octet-stream", QUOTA_HEADER: "700"}, found
+        return 200, {"Content-Type": "application/json", QUOTA_HEADER: "700"}, json.dumps(found).encode()
 
     def _fault_for(self, path: str) -> _Fault | None:
         for fault in self._faults:

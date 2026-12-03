@@ -126,16 +126,20 @@ class _QuotaTracker:
     def __init__(self) -> None:
         self._lock = threading.Lock()
         self._remaining: float | None = None
+        self._backoff_until: float | None = None
 
     def before_request(self) -> None:
-        """Consume a low-quota warning once, so concurrent workers back off together."""
+        """Wait until the shared backoff deadline has passed."""
         with self._lock:
-            remaining = self._remaining
-            if remaining is None or remaining >= LOW_QUOTA:
+            deadline = self._backoff_until
+            if deadline is None:
                 return
-            self._remaining = None
-        shortfall = LOW_QUOTA - remaining
-        _sleep(min(shortfall / QUOTA_LEAK_PER_SECOND + QUOTA_WAIT_MIN, QUOTA_WAIT_MAX))
+            now = time.time()
+            if now >= deadline:
+                self._backoff_until = None
+                return
+            wait = deadline - now
+        _sleep(wait)
 
     def note_response(self, response: requests.Response) -> None:
         try:
@@ -145,6 +149,14 @@ class _QuotaTracker:
             remaining = 0.0 if response.status_code in (403, 429) and "rate limit" in text else None
         with self._lock:
             self._remaining = remaining
+            if remaining is not None and remaining < LOW_QUOTA:
+                shortfall = LOW_QUOTA - remaining
+                wait = min(shortfall / QUOTA_LEAK_PER_SECOND + QUOTA_WAIT_MIN, QUOTA_WAIT_MAX)
+                now = time.time()
+                deadline = now + wait
+                self._backoff_until = deadline if self._backoff_until is None else max(self._backoff_until, deadline)
+            elif remaining is not None and remaining >= LOW_QUOTA:
+                self._backoff_until = None
 
 
 def _utc(text: str | None) -> datetime | None:
@@ -368,6 +380,9 @@ class CanvasConnection:
         pages += self._pages_only_in_modules(canvas_course, course, scan.page_slugs, page_ids)
         self._link_module_items(scan.modules, page_ids, canvas_assignments)
 
+        # Step 3b: discussions (#73). Course topics, then every group the student is in.
+        discussions = self._discussions(canvas, canvas_course, course)
+
         # Step 4: files, from the places they can be found.
         html: list[tuple[str, str]] = [
             *((f"assignment {a.item_id}", a.description) for a in assignments),
@@ -439,6 +454,7 @@ class CanvasConnection:
             *((f"assignment {a.item_id}", a.description) for a in assignments),
             *((f"page {p.item_id}", p.body) for p in pages),
             *((f"announcement {t.item_id}", t.body) for t in announcements),
+            *((f"discussion {d.item_id}", self._discussion_html(d)) for d in discussions),
             ("syllabus", course.syllabus),
         ]
         files = self._files(canvas, canvas_course, course, html, scan.file_links,
@@ -450,7 +466,7 @@ class CanvasConnection:
         errors = [r for r in self.part_results.values() if r.startswith("error: ")]
         if errors and len(errors) == len(self.part_results):
             raise CanvasUnreachable(errors[0].removeprefix("error: "))
-        return [*scan.modules, *assignments, *announcements, *pages, *files]
+        return [*scan.modules, *assignments, *announcements, *pages, *discussions, *files]
 
     def _list_or_empty(self, part: str | None, fn: Callable[[], Iterable[T]],
                        announce: bool = True) -> list[T]:

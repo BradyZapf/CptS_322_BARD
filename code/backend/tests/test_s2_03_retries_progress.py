@@ -67,8 +67,8 @@ def test_waits_before_the_next_request_when_the_quota_is_low(waits):
     assert waits == []  # the first request has nothing to be careful about yet
     ask_who_am_i(conn)
 
-    assert waits == [pytest.approx(quota_wait(LOW_QUOTA - 20))]
-    assert waits == [pytest.approx(2.5)]  # 20 short of the limit: 20 / 10 + 0.5
+    assert waits == [pytest.approx(quota_wait(LOW_QUOTA - 20), abs=0.02)]
+    assert waits == [pytest.approx(2.5, abs=0.02)]  # 20 short of the limit: 20 / 10 + 0.5
 
 
 @responses.activate
@@ -80,7 +80,7 @@ def test_the_wait_grows_with_the_shortfall_up_to_a_limit(waits):
     for _ in range(3):
         ask_who_am_i(conn)
 
-    assert waits == [pytest.approx(1.5), QUOTA_WAIT_MAX]  # 100 / 10 + 0.5 is capped at 10
+    assert waits == [pytest.approx(1.5, abs=0.02), pytest.approx(QUOTA_WAIT_MAX, abs=0.02)]
 
 
 @responses.activate
@@ -105,7 +105,7 @@ def test_waits_once_and_then_asks_again_before_waiting_again(waits):
     for _ in range(4):
         ask_who_am_i(conn)
 
-    assert waits == [pytest.approx(quota_wait(5))] * 2  # before request 2 and before request 4
+    assert waits == [pytest.approx(quota_wait(5), abs=0.02)] * 2  # before request 2 and before request 4
 
 
 @responses.activate
@@ -128,7 +128,7 @@ def test_a_429_is_still_retried_with_the_quota_wait_on_top(waits):
     user = ask_who_am_i(CanvasConnection(URL, TOKEN))
 
     assert user.id == FAKE_STUDENT["id"]
-    assert waits == [1.0, QUOTA_WAIT_MAX]  # the retry's own wait, then the quota wait (0 left)
+    assert waits == [1.0, pytest.approx(QUOTA_WAIT_MAX, abs=0.02)]  # the retry's own wait, then the quota wait (0 left)
 
 
 # --- S2-03: live progress --------------------------------------------------------------------
@@ -426,7 +426,7 @@ def test_parallel_workers_share_one_low_quota_backoff(waits):
     with ThreadPoolExecutor(max_workers=4) as pool:
         list(pool.map(lambda _: connection._quota.before_request(), range(4)))
 
-    assert waits == [QUOTA_WAIT_MAX]
+    assert waits == [pytest.approx(QUOTA_WAIT_MAX, abs=0.02)] * 4
 
 
 def test_rate_limit_403_updates_the_shared_quota_tracker(waits):
@@ -436,6 +436,7 @@ def test_rate_limit_403_updates_the_shared_quota_tracker(waits):
     connection = CanvasConnection(URL, TOKEN)
     connection._note_quota(response)
 
-    connection._quota.before_request()
+    with ThreadPoolExecutor(max_workers=4) as pool:
+        list(pool.map(lambda _: connection._quota.before_request(), range(4)))
 
-    assert waits == [QUOTA_WAIT_MAX]
+    assert waits == [pytest.approx(QUOTA_WAIT_MAX, abs=0.02)] * 4
