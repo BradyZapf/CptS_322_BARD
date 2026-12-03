@@ -232,11 +232,14 @@ class SyncCoursework:
         # alt [unchanged since last sync]: skip (NFR-03)
         if f.is_unchanged(path):
             f.local_path = path.relative_to(self.archive).as_posix()
-            f.status, f.status_reason = FileStatus.SAVED, "unchanged since the last sync"
-            self.index.stamp_first_seen(f)
             # S2-11: re-check a saved PDF/Word original without downloading it again, so a file
             # that was unreadable keeps reporting its reason; its .md, if any, is not rewritten.
             f.check_still_readable(path)
+            # Preserve the existing status (e.g., UNREADABLE) if check_still_readable left it set.
+            # Only mark as SAVED if it wasn't unreadable.
+            if f.status != FileStatus.UNREADABLE:
+                f.status, f.status_reason = FileStatus.SAVED, "unchanged since the last sync"
+            self.index.stamp_first_seen(f)
             if f.status == FileStatus.UNREADABLE:
                 report.record_missed(f.file_name or f.title, f.status_reason)
             self.progress.file_done(f, unchanged=True)
