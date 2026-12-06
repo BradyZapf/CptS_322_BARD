@@ -13,6 +13,7 @@ dependencies = [
     "pypdf>=4",         # PDF text
     "python-docx>=1",   # Word text
     "flask>=3.0,<4",    # local web page (S2-06)
+    "mcp>=1.0",         # stdio MCP connector for the user's own AI app (FR-09, ai_connector.py)
 ]
 
 [project.optional-dependencies]
@@ -22,6 +23,7 @@ ocr = ["pytesseract>=0.3.10", "pypdfium2>=4", "rapidocr>=3.10", "onnxruntime>=1.
 [project.scripts]
 bard = "bard.cli:main"
 bard-web = "bard_web.__main__:main"
+bard-mcp = "bard.ai_connector:main"
 
 [tool.setuptools.packages.find]
 where = ["code/backend/src", "code/frontend/src"]
