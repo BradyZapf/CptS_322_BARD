@@ -6,6 +6,7 @@
     python -m bard due              FR-07  (S1-03)
     python -m bard search "late policy"   FR-06  (S1-04)
     python -m bard erase            FR-10  (S1-05)
+    python -m bard ocr download     S3-12: get the OCR model once (about 1.7 GB)
 """
 
 from __future__ import annotations
@@ -46,7 +47,7 @@ class SyncCourseworkUI:
         if conn is None:
             print("Not connected yet. Run: python -m bard connect")
             return 0
-        # S3-12: what OCR this computer has (both engines, one, or none), checked once per sync
+        # S3-12: what OCR this computer has (the model on disk, or none), checked once per sync
         report = SyncCoursework(conn, self.user.storage_path, progress=show_progress,
                                 ocr=ocr.find_engine()).sync(term)
         if any(reason == TOKEN_REJECTED for _, reason in report.missed):
@@ -164,7 +165,13 @@ def main(argv: list[str] | None = None) -> int:
     q = sub.add_parser("search")
     q.add_argument("query")
     sub.add_parser("erase")
+    o = sub.add_parser("ocr", help="OCR for scanned PDFs and images")
+    o.add_argument("action", choices=["download"],
+                   help="download: get the OCR model once (about 1.7 GB); a sync never downloads")
     a = p.parse_args(argv)
+
+    if a.cmd == "ocr":  # needs no Canvas connection or archive
+        return ocr.download_and_check()
 
     user = User()
     try:

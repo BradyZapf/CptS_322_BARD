@@ -50,9 +50,9 @@ jobs:
           cache-dependency-path: pyproject.toml
       # S3-12: OCR is on by default, so every OS installs it and the real-model tests run
       # everywhere (no skips). On Linux, plain `pip install torch` pulls the NVIDIA build
-      # (about 2.5 GB), so torch comes from PyTorch's CPU-only index first.
+      # (about 2.5 GB), so torch and torchvision come from PyTorch's CPU-only index first.
       - if: runner.os == 'Linux'
-        run: pip install torch --index-url https://download.pytorch.org/whl/cpu
+        run: pip install torch torchvision --index-url https://download.pytorch.org/whl/cpu
       - run: pip install -e ".[dev,ocr]"
       # The OCR model (about 1.7 GB) is kept between runs, so CI downloads it once per OS
       # and model revision, not on every run. Keep the key's revision in step with
@@ -64,7 +64,10 @@ jobs:
       - run: python -m bard ocr download
       # pytest's own config (pyproject.toml) adds -rs, coverage and
       # --cov-fail-under=92; conftest.py fails the run on an unexpected skip.
+      # BARD_REQUIRE_OCR makes a missing OCR model fail the real-OCR tests instead of skipping.
       - run: pytest -q
+        env:
+          BARD_REQUIRE_OCR: "1"
 
   # Secret scanning: gitleaks on every pull request and every push to main.
   # Config and the test-fixture allowlist live in .gitleaks.toml (issue #97).

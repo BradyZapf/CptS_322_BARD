@@ -1,13 +1,15 @@
 """S3-12: OCR for scanned PDFs and images of text.
 
 Most tests use the fakes in tests/fakes.py (FakeOcr, FakeEngine), so they need no OCR install.
-The tests marked "real engine" draw a scan with Pillow and run Tesseract and/or RapidOCR; they
-skip with a reason when those are not installed (CI installs both on Ubuntu).
+The tests under "the real engine" load Xiaomi-OCR-0 and read a page drawn with Pillow. They need
+the [ocr] extra and `bard ocr download`. On a computer without them they skip with a reason; in
+CI (BARD_REQUIRE_OCR=1) a missing model fails them instead, so they always run there.
 """
 
 from __future__ import annotations
 
 import json
+import os
 import socket
 import subprocess
 import sys
@@ -18,11 +20,14 @@ import pytest
 from bard import cli, ocr
 from bard.models import OCR_HEADER, OCR_NO_TEXT_REASON, OCR_REASON, CourseFile, FileStatus
 from bard.ocr import (
-    BothEngines,
+    MODEL_HINT,
+    OCR_HINT,
+    LazyEngine,
     MissingOcr,
     OcrReader,
     count_words,
-    pick_better,
+    plain_markdown,
+    render_scale,
 )
 from bard.search_index import SearchIndex
 from bard.sync import SyncCoursework
@@ -40,13 +45,14 @@ from fakes import (
     text_pdf,
 )
 
-# Kept before conftest's no_real_ocr fixture replaces it, for the real-engine tests.
+# Kept before conftest's no_real_ocr fixture replaces it, for the tests of find_engine itself.
 REAL_FIND_ENGINE = ocr.find_engine
 
-WORDS_40 = " ".join(f"word{chr(97 + i % 26)}x" for i in range(40))  # 40 real words
+# The skip reason for the real-engine tests (allowed in conftest.py, never in CI).
+NO_REAL_OCR = "real OCR model: not installed on this computer"
 
 
-# ---------------------------------------------------------------- picking the better page
+# ---------------------------------------------------------------- the model's text
 
 
 def test_count_words_counts_real_words_and_numbers_but_not_stray_marks():
@@ -55,68 +61,40 @@ def test_count_words_counts_real_words_and_numbers_but_not_stray_marks():
     assert count_words("is-on 12.in") == 4  # punctuation splits words, as search does
 
 
-def test_the_text_with_more_words_wins():
-    assert pick_better("a few words here", WORDS_40) == WORDS_40
-    assert pick_better(WORDS_40, "a few words here") == WORDS_40
+def test_a_table_in_otsl_becomes_rows_of_cells():
+    raw = "<otsl><fcel>Week<fcel>Topic<nl><fcel>1<fcel>Cells<nl></otsl>"
+    assert plain_markdown(raw) == "Week | Topic\n1 | Cells"
 
 
-def test_a_tie_goes_to_the_first_engine_tesseract():
-    tesseract, rapid = "same number of words", "same count of words"
-    assert pick_better(tesseract, rapid) == tesseract
+def test_markdown_and_latex_are_kept_and_other_tags_are_dropped():
+    raw = "# Lab 3\n<div>Due **Friday**</div>\n\\(\\sum_{n=0}^{\\infty} x^n\\)"
+    assert plain_markdown(raw) == "# Lab 3\nDue **Friday**\n\\(\\sum_{n=0}^{\\infty} x^n\\)"
 
 
-def test_a_difference_of_up_to_three_words_is_still_a_tie():
-    # The bake-off's two-column page: Tesseract 43 words in the right order, RapidOCR 44.
-    tesseract = " ".join(["left"] * 43)
-    rapid = " ".join(["right"] * 46)
-    assert pick_better(tesseract, rapid) == tesseract
-    assert pick_better(tesseract, rapid + " extra") == rapid + " extra"  # 4 more words wins
+def test_a_big_page_is_scaled_down_for_the_model_and_a_small_one_is_left_alone():
+    pytest.importorskip("PIL", reason="needs the [ocr] extra")
+    from PIL import Image
+
+    big = ocr.fit_to_pixels(Image.new("RGB", (4000, 3000)))
+    assert big.size[0] * big.size[1] <= ocr.MODEL_PIXELS
+    assert abs(big.size[0] / big.size[1] - 4 / 3) < 0.01  # same shape
+    small = Image.new("RGB", (800, 600))
+    assert ocr.fit_to_pixels(small) is small
 
 
-def test_on_a_long_page_the_tie_is_two_percent():
-    tesseract = " ".join(["word"] * 400)
-    assert pick_better(tesseract, " ".join(["word"] * 408)) == tesseract  # 8 = 2% of 408: a tie
-    assert pick_better(tesseract, " ".join(["word"] * 420)) != tesseract  # 20 more: RapidOCR
+# ---------------------------------------------------------------- drawing PDF pages
 
 
-def test_both_engines_read_every_page_and_keep_the_better_text():
-    tesseract = FakeEngine("tesseract", "short text")
-    rapid = FakeEngine("rapidocr", WORDS_40)
-    both = BothEngines(tesseract, rapid)
-    assert both.read_image(object()) == WORDS_40
-    assert (tesseract.calls, rapid.calls) == (1, 1)
-    assert both.name == "tesseract+rapidocr"
+def test_a_letter_page_is_drawn_at_200_dpi():
+    assert render_scale(612, 792) == pytest.approx(200 / 72)
 
 
-def test_when_one_engine_fails_on_a_page_the_other_engines_text_is_used():
-    both = BothEngines(FakeEngine("tesseract", error=RuntimeError("Tesseract crashed")),
-                       FakeEngine("rapidocr", "Exam 1 is on October 12"))
-    assert both.read_image(object()) == "Exam 1 is on October 12"
-    both = BothEngines(FakeEngine("tesseract", "Exam 1 is on October 12"),
-                       FakeEngine("rapidocr", error=ValueError("bad image")))
-    assert both.read_image(object()) == "Exam 1 is on October 12"
+def test_a_poster_page_is_drawn_no_bigger_than_3000_pixels():
+    scale = render_scale(2592, 3456)  # 36 x 48 inches
+    assert 3456 * scale == pytest.approx(ocr.MAX_RENDER_SIDE)
 
 
-def test_when_both_engines_fail_the_page_fails():
-    both = BothEngines(FakeEngine("tesseract", error=RuntimeError("one")),
-                       FakeEngine("rapidocr", error=ValueError("two")))
-    with pytest.raises(RuntimeError):
-        both.read_image(object())
-
-
-# ---------------------------------------------------------------- limits
-
-
-def test_the_page_limit_is_checked_before_anything_is_opened_or_drawn(tmp_path):
-    engine = FakeEngine("tesseract", "text")
-    reader = OcrReader(engine, max_pages=3)
-    text, reason = reader.read_pdf(tmp_path / "does-not-exist.pdf", [0, 1, 2, 3])
-    assert text is None
-    assert reason == "too many pages to read with OCR (4, the limit is 3)"
-    assert engine.calls == 0
-
-
-def _scan_with_pages(tmp_path, n: int):
+def _scan_with_pages(tmp_path, n: int, size: tuple[int, int] | None = None, dpi: int = 200):
     """A real n-page scanned PDF (drawn with Pillow), for the tests that render pages."""
     pytest.importorskip("pypdfium2", reason="needs the [ocr] extra")
     pytest.importorskip("PIL", reason="needs the [ocr] extra")
@@ -124,51 +102,80 @@ def _scan_with_pages(tmp_path, n: int):
 
     path = tmp_path / "scan.pdf"
     pages = [drawn_text_image(f"Page {i + 1} of the handout") for i in range(n)]
-    pages[0].save(path, format="PDF", save_all=True, append_images=pages[1:], resolution=200)
+    if size:
+        pages = [p.resize(size) for p in pages]
+    pages[0].save(path, format="PDF", save_all=True, append_images=pages[1:], resolution=dpi)
     return path
+
+
+class Recorder(FakeEngine):
+    """A fake engine that keeps the timeout and image size of every read."""
+
+    def __init__(self):
+        super().__init__("xiaomi-ocr", "text")
+        self.timeouts: list[float | None] = []
+        self.sizes: list[tuple[int, int]] = []
+
+    def read_image(self, image, timeout=None):
+        self.timeouts.append(timeout)
+        self.sizes.append(image.size)
+        return super().read_image(image, timeout)
+
+
+def test_a_huge_scanned_page_reaches_the_engine_capped_at_3000_pixels(tmp_path):
+    # 3000 x 4000 pixels saved at 72 dpi: a 42 x 56 inch page, 11,000 pixels tall at 200 dpi.
+    path = _scan_with_pages(tmp_path, 1, size=(3000, 4000), dpi=72)
+    engine = Recorder()
+    OcrReader(engine).read_pdf(path, [0])
+    assert max(engine.sizes[0]) <= ocr.MAX_RENDER_SIDE
+
+
+# ---------------------------------------------------------------- limits
+
+
+def test_the_page_limit_is_checked_before_anything_is_opened_or_drawn(tmp_path):
+    engine = FakeEngine("xiaomi-ocr", "text")
+    reader = OcrReader(engine, max_pages=3)
+    text, reason = reader.read_pdf(tmp_path / "does-not-exist.pdf", [0, 1, 2, 3])
+    assert text is None
+    assert reason == "too many pages to read with OCR (4, the limit is 3)"
+    assert engine.calls == 0
 
 
 def test_the_time_limit_stops_between_pages(tmp_path):
     path = _scan_with_pages(tmp_path, 3)
-    times = iter([0.0, 0.0, 700.0])  # start, before page 1, before page 2 (past the limit)
-    engine = FakeEngine("tesseract", "Page text")
-    reader = OcrReader(engine, max_seconds=600, clock=lambda: next(times))
+    times = iter([0.0, 0.0, 1900.0])  # start, before page 1, before page 2 (past the limit)
+    engine = FakeEngine("xiaomi-ocr", "Page text")
+    reader = OcrReader(engine, clock=lambda: next(times))
     text, reason = reader.read_pdf(path, [0, 1, 2])
     assert text is None
-    assert reason == "OCR took longer than the 600 s limit"
+    assert reason == "OCR took longer than the 1800 s limit"
     assert engine.calls == 1
 
 
 def test_each_page_gets_the_time_that_is_left(tmp_path):
     path = _scan_with_pages(tmp_path, 2)
     times = iter([0.0, 0.0, 250.0])
-    seen = []
-
-    class Recorder(FakeEngine):
-        def read_image(self, image, timeout=None):
-            seen.append(timeout)
-            return "text"
-
-    OcrReader(Recorder("tesseract"), max_seconds=600, clock=lambda: next(times)).read_pdf(path, [0, 1])
-    assert seen == [600.0, 350.0]
+    engine = Recorder()
+    OcrReader(engine, max_seconds=600, clock=lambda: next(times)).read_pdf(path, [0, 1])
+    assert engine.timeouts == [600.0, 350.0]
 
 
 def test_a_pdf_reads_one_text_per_page_in_order(tmp_path):
     path = _scan_with_pages(tmp_path, 2)
-    texts, reason = OcrReader(FakeEngine("tesseract", "page text")).read_pdf(path, [1, 0])
+    texts, reason = OcrReader(FakeEngine("xiaomi-ocr", "page text")).read_pdf(path, [1, 0])
     assert (texts, reason) == (["page text", "page text"], "")
 
 
 def test_an_engine_error_is_a_reason_not_a_crash(tmp_path):
     path = _scan_with_pages(tmp_path, 1)
-    reader = OcrReader(FakeEngine("tesseract", error=ValueError("broken")))
+    reader = OcrReader(FakeEngine("xiaomi-ocr", error=ValueError("broken")))
     assert reader.read_pdf(path, [0]) == (None, "OCR failed (ValueError)")
 
 
-def test_tesseract_running_out_of_time_says_so(tmp_path):
+def test_a_page_the_engine_could_not_finish_in_time_says_so(tmp_path):
     path = _scan_with_pages(tmp_path, 1)
-    reader = OcrReader(FakeEngine("tesseract", error=RuntimeError("Tesseract process timeout")),
-                       max_seconds=30)
+    reader = OcrReader(FakeEngine("xiaomi-ocr", error=TimeoutError("OCR timeout")), max_seconds=30)
     assert reader.read_pdf(path, [0]) == (None, "OCR took longer than the 30 s limit")
 
 
@@ -176,77 +183,117 @@ def test_a_pdf_ocr_cannot_open_is_a_reason(tmp_path):
     pytest.importorskip("pypdfium2", reason="needs the [ocr] extra")
     bad = tmp_path / "bad.pdf"
     bad.write_bytes(b"not a pdf")
-    assert OcrReader(FakeEngine("tesseract", "x")).read_pdf(bad, [0]) == (None, "OCR could not open this PDF")
+    assert OcrReader(FakeEngine("xiaomi-ocr", "x")).read_pdf(bad, [0]) == (None, "OCR could not open this PDF")
 
 
-# ---------------------------------------------------------------- finding the engines
+# ---------------------------------------------------------------- image files
 
 
-@pytest.fixture
-def pretend(monkeypatch):
-    """Make find_engine see the engines a test chooses, without running any."""
-    def setup(tesseract: bool, rapid: bool):
-        monkeypatch.setattr(ocr, "_test_image", lambda: object())
-        monkeypatch.setattr(ocr, "_tesseract_command", lambda: "tesseract" if tesseract else None)
+def test_an_image_file_is_read_with_the_whole_time_limit(tmp_path):
+    pytest.importorskip("PIL", reason="needs the [ocr] extra")
+    from fakes import drawn_text_image
 
-        def working(make, image):
-            name = "rapidocr" if make is ocr.RapidOcrEngine else "tesseract"
-            return FakeEngine(name, "text") if (rapid if name == "rapidocr" else tesseract) else None
-        monkeypatch.setattr(ocr, "_working", working)
-    return setup
+    path = tmp_path / "note.png"
+    drawn_text_image("Lab notebook due Monday").save(path)
+    engine = Recorder()
+    assert OcrReader(engine, max_seconds=900).read_image_file(path) == ("text", "")
+    assert engine.timeouts == [900]
 
 
-def test_with_both_engines_working_find_engine_runs_them_side_by_side(pretend):
-    pretend(tesseract=True, rapid=True)
+def test_a_file_that_is_not_an_image_is_a_reason_not_a_crash(tmp_path):
+    pytest.importorskip("PIL", reason="needs the [ocr] extra")
+    path = tmp_path / "photo.png"
+    path.write_bytes(b"not really a png")
+    text, reason = OcrReader(FakeEngine("xiaomi-ocr", "x")).read_image_file(path)
+    assert text is None and reason == "OCR failed (UnidentifiedImageError)"
+
+
+def test_an_image_the_engine_could_not_finish_in_time_says_so(tmp_path):
+    pytest.importorskip("PIL", reason="needs the [ocr] extra")
+    from fakes import drawn_text_image
+
+    path = tmp_path / "note.png"
+    drawn_text_image("Lab notebook due Monday").save(path)
+    reader = OcrReader(FakeEngine("xiaomi-ocr", error=TimeoutError("OCR timeout")), max_seconds=45)
+    assert reader.read_image_file(path) == (None, "OCR took longer than the 45 s limit")
+
+
+# ---------------------------------------------------------------- loading the model once
+
+
+def test_the_model_is_not_loaded_until_a_page_needs_it_and_then_only_once():
+    built = []
+
+    def make():
+        built.append(1)
+        return FakeEngine("xiaomi-ocr", "text")
+
+    lazy = LazyEngine(make, "xiaomi-ocr")
+    assert built == []
+    assert lazy.read_image(object()) == "text"
+    assert lazy.read_image(object()) == "text"
+    assert built == [1]
+
+
+def test_a_model_that_fails_to_load_is_tried_once_per_sync_not_once_per_file():
+    tries = []
+
+    def make():
+        tries.append(1)
+        raise OSError("model files are damaged")
+
+    lazy = LazyEngine(make, "xiaomi-ocr")
+    for _ in range(3):
+        with pytest.raises(OSError, match="damaged"):
+            lazy.read_image(object())
+    assert tries == [1]
+
+
+# ---------------------------------------------------------------- finding the engine
+
+
+def test_without_the_ocr_extra_find_engine_says_how_to_install_it(monkeypatch):
+    monkeypatch.setattr(ocr, "_extra_installed", lambda: False)
     found = REAL_FIND_ENGINE()
-    assert isinstance(found, OcrReader) and isinstance(found.engine, BothEngines)
-    assert found.name == "tesseract+rapidocr"
+    assert isinstance(found, MissingOcr) and found.hint == OCR_HINT
+    assert 'pip install ".[ocr]"' in found.hint and "bard ocr download" in found.hint
 
 
-@pytest.mark.parametrize("tesseract, rapid, name", [(True, False, "tesseract"), (False, True, "rapidocr")])
-def test_with_one_engine_working_find_engine_uses_that_one(pretend, tesseract, rapid, name):
-    pretend(tesseract=tesseract, rapid=rapid)
+def test_without_the_model_find_engine_says_to_download_it(monkeypatch):
+    monkeypatch.setattr(ocr, "_extra_installed", lambda: True)
+    monkeypatch.setattr(ocr, "model_downloaded", lambda: False)
     found = REAL_FIND_ENGINE()
-    assert isinstance(found, OcrReader) and found.name == name
+    assert isinstance(found, MissingOcr) and found.hint == MODEL_HINT
 
 
-def test_with_no_engine_working_find_engine_says_how_to_turn_ocr_on(pretend):
-    pretend(tesseract=False, rapid=False)
+def test_with_the_model_on_disk_find_engine_gives_a_reader_but_loads_nothing(monkeypatch):
+    monkeypatch.setattr(ocr, "_extra_installed", lambda: True)
+    monkeypatch.setattr(ocr, "model_downloaded", lambda: True)
+
+    def must_not_load(*args, **kwargs):
+        raise AssertionError("find_engine loaded the model")
+    monkeypatch.setattr(ocr, "XiaomiOcrEngine", must_not_load)
     found = REAL_FIND_ENGINE()
-    assert isinstance(found, MissingOcr)
-    assert 'pip install ".[ocr]"' in found.hint and "Tesseract" in found.hint
+    assert isinstance(found, OcrReader) and isinstance(found.engine, LazyEngine)
 
 
-def test_without_the_ocr_extra_find_engine_says_ocr_is_missing(monkeypatch):
-    def no_pillow():
-        raise ImportError("No module named 'PIL'")
-    monkeypatch.setattr(ocr, "_test_image", no_pillow)
-    assert isinstance(REAL_FIND_ENGINE(), MissingOcr)
+def test_model_downloaded_looks_only_on_disk_at_the_pinned_revision(monkeypatch):
+    pytest.importorskip("huggingface_hub", reason="needs the [ocr] extra")
+    import huggingface_hub
 
+    seen = {}
 
-def test_an_engine_that_builds_but_reads_nothing_counts_as_not_working():
-    assert ocr._working(lambda: FakeEngine("tesseract", "   "), object()) is None
-    assert ocr._working(lambda: FakeEngine("tesseract", error=OSError("no eng data")), object()) is None
-
-    def missing_program():
-        raise FileNotFoundError("tesseract is not installed")
-    assert ocr._working(missing_program, object()) is None
-
-
-def test_on_windows_tesseract_is_found_in_the_installer_folder_when_not_on_path(monkeypatch, tmp_path):
-    installed = tmp_path / "tesseract.exe"
-    installed.write_bytes(b"")
-    monkeypatch.setattr(ocr.shutil, "which", lambda name: None)
-    monkeypatch.setattr(ocr.sys, "platform", "win32")
-    monkeypatch.setattr(ocr, "WINDOWS_TESSERACT", installed)
-    assert ocr._tesseract_command() == str(installed)
-    monkeypatch.setattr(ocr.sys, "platform", "linux")
-    assert ocr._tesseract_command() is None
+    def fake_snapshot(repo, revision=None, local_files_only=False):
+        seen.update(repo=repo, revision=revision, local=local_files_only)
+        raise FileNotFoundError("not in the cache")
+    monkeypatch.setattr(huggingface_hub, "snapshot_download", fake_snapshot)
+    assert ocr.model_downloaded() is False
+    assert seen == {"repo": ocr.OCR_MODEL, "revision": ocr.OCR_MODEL_REVISION, "local": True}
 
 
 def test_bard_imports_and_syncs_without_any_ocr_package():
     """OCR is optional: with the OCR packages blocked, BARD's modules still import."""
-    blocked = ["pytesseract", "rapidocr", "pypdfium2", "PIL", "numpy", "onnxruntime"]
+    blocked = ["torch", "torchvision", "transformers", "huggingface_hub", "pypdfium2", "PIL"]
     code = (
         "import sys\n"
         f"for name in {blocked!r}:\n"
@@ -259,44 +306,138 @@ def test_bard_imports_and_syncs_without_any_ocr_package():
     assert out.stdout.strip() == "MissingOcr"
 
 
-# ---------------------------------------------------------------- the real engines
+# ---------------------------------------------------------------- bard ocr download
 
 
-def test_real_rapidocr_is_built_from_its_bundled_models_without_the_network(monkeypatch):
-    pytest.importorskip("rapidocr", reason="real engine: needs the [ocr] extra")
+class FakeModel:
+    """Stands in for XiaomiOcrEngine in the download tests: reads every image as `text`."""
+
+    text = "BARD OCR check 2026"
+    error: Exception | None = None
+
+    def read_image(self, image, timeout=None):
+        if self.error:
+            raise self.error
+        return self.text
+
+
+@pytest.fixture
+def download(monkeypatch):
+    """Run download_and_check with the download and the model faked; returns (code, lines)."""
+    monkeypatch.setattr(ocr, "_extra_installed", lambda: True)
+    monkeypatch.setattr(ocr, "check_image", lambda: object())
+    monkeypatch.setattr(ocr, "download_model", lambda: "/cache/xiaomi")
+
+    def run(model: FakeModel | None = None):
+        monkeypatch.setattr(ocr, "XiaomiOcrEngine", lambda: model or FakeModel())
+        lines: list[str] = []
+        return ocr.download_and_check(lines.append), lines
+    return run
+
+
+def test_download_gets_the_model_and_proves_it_reads(download):
+    code, lines = download()
+    assert code == 0
+    assert "only this once" in lines[0]
+    assert lines[-1] == "OCR is ready. It read the check image as: BARD OCR check 2026"
+
+
+def test_download_without_the_ocr_extra_says_how_to_install_it(download, monkeypatch):
+    monkeypatch.setattr(ocr, "_extra_installed", lambda: False)
+    code, lines = download()
+    assert (code, lines) == (1, [OCR_HINT])
+
+
+def test_a_failed_download_says_to_run_it_again(download, monkeypatch):
+    def offline():
+        raise ConnectionError("no internet")
+    monkeypatch.setattr(ocr, "download_model", offline)
+    code, lines = download()
+    assert code == 1
+    assert "The download failed (ConnectionError: no internet)" in lines[-1]
+    assert "picks up where it stopped" in lines[-1]
+
+
+def test_a_model_that_downloads_but_cannot_read_is_reported(download):
+    broken = FakeModel()
+    broken.error = RuntimeError("bad weights")
+    code, lines = download(broken)
+    assert code == 1 and "could not read the check image (RuntimeError)" in lines[-1]
+
+
+def test_a_model_that_misreads_the_check_image_is_reported(download):
+    wrong = FakeModel()
+    wrong.text = "zzz"
+    code, lines = download(wrong)
+    assert code == 1 and "read the check image as 'zzz'" in lines[-1]
+
+
+def test_bard_ocr_download_runs_the_download(monkeypatch):
+    # The wiring check: drop the "ocr" command from cli.main and this fails.
+    ran = []
+    monkeypatch.setattr(ocr, "download_and_check", lambda: ran.append(1) or 0)
+    assert cli.main(["ocr", "download"]) == 0
+    assert ran == [1]
+
+
+# ---------------------------------------------------------------- the real engine
+
+
+def need_real_ocr() -> None:
+    """Skip (fail in CI) unless the [ocr] extra and the downloaded model are here."""
+    if ocr._extra_installed() and ocr.model_downloaded():
+        return
+    if os.environ.get("BARD_REQUIRE_OCR"):
+        pytest.fail("BARD_REQUIRE_OCR is set but the OCR model is missing: run `bard ocr download`")
+    pytest.skip(NO_REAL_OCR)
+
+
+@pytest.fixture(scope="module")
+def real_engine():
+    """One real Xiaomi-OCR engine for the whole module: it takes about 4 GB to load."""
+    need_real_ocr()
+    return ocr.XiaomiOcrEngine()
+
+
+def test_real_engine_loads_and_reads_without_the_network(monkeypatch):
+    need_real_ocr()
     from fakes import drawn_text_image
 
     def no_network(*args, **kwargs):
-        raise AssertionError("RapidOCR tried to use the network")
+        raise AssertionError("OCR tried to use the network during a read")
     monkeypatch.setattr(socket.socket, "connect", no_network)
-    engine = ocr.RapidOcrEngine()
-    text = engine.read_image(drawn_text_image("Greenhouse lab moved to Thursday"))
-    assert "Greenhouse" in text
+    engine = ocr.XiaomiOcrEngine()  # loaded here on purpose, with the network blocked
+    text = engine.read_image(drawn_text_image("Greenhouse lab moved to Thursday"), timeout=600)
+    assert "Greenhouse" in text and "Thursday" in text
 
 
-def test_real_tesseract_reads_a_drawn_page():
-    pytest.importorskip("pytesseract", reason="real engine: needs the [ocr] extra")
-    pytest.importorskip("PIL", reason="real engine: needs the [ocr] extra")
-    command = ocr._tesseract_command()
-    if command is None:
-        pytest.skip("real engine: the Tesseract program is not installed")
-    from fakes import drawn_text_image
-
-    text = ocr.TesseractEngine(command).read_image(drawn_text_image("Greenhouse lab moved to Thursday"))
-    assert "Greenhouse" in text
-
-
-def test_real_find_engine_reads_a_drawn_scan(tmp_path):
+def test_real_find_engine_reads_a_drawn_scan(tmp_path, monkeypatch, real_engine):
+    monkeypatch.setattr(ocr, "XiaomiOcrEngine", lambda: real_engine)  # reuse the loaded model
     found = REAL_FIND_ENGINE()
-    if isinstance(found, MissingOcr):
-        pytest.skip("real engine: no OCR engine installed")
+    assert isinstance(found, OcrReader)
     from fakes import drawn_scan_pdf
 
     path = tmp_path / "scan.pdf"
     path.write_bytes(drawn_scan_pdf("Exam 1 is on October 12", "Bring a pencil"))
     texts, reason = found.read_pdf(path, [0])
     assert reason == ""
-    assert "October" in texts[0]
+    assert "October" in texts[0] and "pencil" in texts[0]
+
+
+def test_real_engine_reads_an_image_file(tmp_path, real_engine):
+    from fakes import drawn_text_image
+
+    path = tmp_path / "board-photo.png"
+    drawn_text_image("Quiz 4 covers chapters 7 and 8").save(path)
+    text, reason = OcrReader(real_engine).read_image_file(path)
+    assert reason == "" and "Quiz" in text and "chapters" in text
+
+
+def test_real_engine_stops_when_the_time_runs_out(real_engine):
+    from fakes import drawn_text_image
+
+    with pytest.raises(TimeoutError):
+        real_engine.read_image(drawn_text_image("A page that cannot be read in 1 ms"), timeout=0.001)
 
 
 # ---------------------------------------------------------------- CourseFile with OCR
@@ -392,7 +533,7 @@ def test_without_ocr_installed_a_scan_says_how_to_turn_ocr_on(tmp_path):
 
     assert f.status == FileStatus.UNREADABLE
     assert f.status_reason.startswith("no text found, probably a scan; ")
-    assert 'pip install ".[ocr]"' in f.status_reason and "Tesseract" in f.status_reason
+    assert 'pip install ".[ocr]"' in f.status_reason and "bard ocr download" in f.status_reason
 
 
 def test_with_no_ocr_given_a_scan_is_exactly_as_in_s2_11(tmp_path):
@@ -624,3 +765,43 @@ def test_with_no_ocr_given_a_mixed_pdf_is_not_listed_as_in_s2_11(fc, archive):
 
     assert not ocr_sync(fc, archive, None).missed
     assert not ocr_sync(fc, archive, None).missed
+
+
+# ---------------------------------------------------------------- blank pages in typed PDFs
+
+
+def blank_page_pdf(*lines: str) -> bytes:
+    """A two-page PDF: page 1 is text_pdf(*lines), page 2 is truly blank (no text, no image)."""
+    import io
+
+    from pypdf import PdfReader, PdfWriter
+
+    writer = PdfWriter(clone_from=PdfReader(io.BytesIO(text_pdf(*lines))))
+    writer.add_blank_page()
+    out = io.BytesIO()
+    writer.write(out)
+    return out.getvalue()
+
+
+def test_a_blank_page_in_a_typed_pdf_is_not_reported_as_not_read(tmp_path):
+    path = tmp_path / "syllabus.pdf"
+    path.write_bytes(blank_page_pdf("Office hours are Tuesdays"))
+    f = CourseFile(item_id=1, title="syllabus.pdf", course_code="FAKE-101")
+
+    assert f.extract_text(path, FakeOcr(text="")) is True
+
+    assert f.status != FileStatus.UNREADABLE and "not read" not in f.status_reason
+    assert "Office hours" in md_beside(path).read_text(encoding="utf-8")
+    assert f.ocr_tried == OCR_NO_TEXT_REASON  # remembered, so the page is not OCR'd every sync
+
+
+def test_a_typed_pdf_with_a_blank_page_is_not_listed_and_not_read_again(fc, archive):
+    fc.course(1).file("syllabus.pdf", blank_page_pdf("Office hours are Tuesdays"))
+    engine = FakeOcr(text="")
+
+    first = ocr_sync(fc, archive, engine)
+    second = ocr_sync(fc, archive, engine)
+
+    assert not first.missed and not second.missed
+    assert len(engine.calls) == 1  # the second sync does not OCR the blank page again
+    assert found(archive, "office hours") == ["FAKE-101 / syllabus.pdf"]

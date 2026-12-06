@@ -323,6 +323,8 @@ class CourseFile(CourseItem):
             reason = SCANNED_REASON
         if blank and not tried and (_can_ocr(ocr) or (reason and isinstance(ocr, MissingOcr))):
             return self.extract_text(path, ocr, on_ocr)
+        if blank and not reason and tried == OCR_NO_TEXT_REASON:
+            return False  # its scanned pages were read and are blank (or a figure): nothing missing
         if blank and not reason and ocr is not None:  # some pages read, some not: say so again
             self.status_reason = _pages_not_read(blank, len(pages), tried or _no_ocr_reason(ocr))
             return False
@@ -369,6 +371,10 @@ class CourseFile(CourseItem):
             self.status, self.status_reason = FileStatus.UNREADABLE, why
             return False
         self._write_md(path, "\n".join(pages))  # the pages that do have text
+        if why == OCR_NO_TEXT_REASON:
+            # OCR read the pages with no text layer and found nothing on them: a blank page or a
+            # figure in a typed PDF. Nothing is missing, so no "pages not read" note.
+            return True
         if ocr is not None:  # with no OCR given at all, exactly as S2-11: no note
             self.status_reason = _pages_not_read(len(blank), len(pages), why)
         return True

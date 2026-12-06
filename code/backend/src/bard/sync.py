@@ -21,8 +21,7 @@ from .canvas_connection import (
     NotAvailable,
     TokenRejected,
 )
-from .models import (Assignment, Course, CourseFile, CourseItem, Discussion, FileStatus,
-                     is_partly_read)
+from .models import Assignment, Course, CourseFile, CourseItem, Discussion, FileStatus, is_partly_read
 from .ocr import MissingOcr
 from .search_index import SearchIndex
 from .sync_progress import SyncProgress

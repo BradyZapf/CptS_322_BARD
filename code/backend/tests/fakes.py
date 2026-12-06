@@ -263,7 +263,7 @@ class FakeOcr:
 
 
 class FakeEngine:
-    """Stands in for one OCR engine (bard.ocr.OcrEngine), for testing BothEngines: reads any
+    """Stands in for one OCR engine (bard.ocr.OcrEngine), for testing OcrReader: reads any
     "image" as `text`, or raises `error`. `calls` counts the reads."""
 
     def __init__(self, name: str, text: str = "", error: Exception | None = None):
