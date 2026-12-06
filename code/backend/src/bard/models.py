@@ -268,9 +268,19 @@ class CourseFile(CourseItem):
         still reported as unreadable, with its reason, instead of silently going quiet. Only
         PDF and Word files are checked; anything else (an image, ...) is left exactly as the
         caller already set it."""
-        _, reason = self._read_text(path)
-        if reason:
-            self.status, self.status_reason = FileStatus.UNREADABLE, reason
+        # Only re-check PDF/Word files that don't have a valid .md file. Files that were
+        # successfully extracted have a non-empty .md, so we skip re-extraction. Files that
+        # were unreadable have no .md, so we re-check.
+        suffix = path.suffix.lower()
+        md_path = path.with_name(path.name + ".md")
+        if suffix == _PDF_SUFFIX or suffix == _WORD_SUFFIX:
+            # Re-check if .md doesn't exist or is empty (file was unreadable before)
+            if not md_path.exists() or md_path.stat().st_size == 0:
+                _, reason = self._read_text(path)
+                if reason:
+                    self.status, self.status_reason = FileStatus.UNREADABLE, reason
+            # If .md exists and is non-empty, file was successfully extracted before,
+            # so skip re-extraction entirely (NFR-03: don't re-check unchanged files)
 
     def _read_text(self, path: Path) -> tuple[str | None, str]:
         """The text at `path`, read but not written. (None, "") if this is not a PDF or Word
