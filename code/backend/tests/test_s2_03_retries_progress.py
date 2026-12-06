@@ -277,8 +277,10 @@ def test_each_part_is_announced_in_the_order_it_is_read():
 
     conn.get_course_items(c)
 
-    # PR 2 reads the modules before the files (the files step needs what the modules point at)
-    assert parts == ["assignments", "pages", "announcements", "modules", "files"]
+    # PR 2 reads the modules before the files (the files step needs what the modules point at).
+    # #73 added discussions and the student's groups, read between modules and files.
+    assert parts == ["assignments", "pages", "announcements", "modules",
+                     "discussions", "groups", "files"]
 
 
 @responses.activate
@@ -295,7 +297,8 @@ def test_parts_become_progress_lines_after_the_course_line():
 
     assert lines[0] == "Course 1 of 1: FAKE-101"
     assert lines[1:] == [f"  reading {p}..." for p in
-                         ("assignments", "pages", "announcements", "modules", "files")]
+                         ("assignments", "pages", "announcements", "modules",
+                          "discussions", "groups", "files")]
 
 
 def test_the_sync_connects_the_connection_to_the_progress(archive):
