@@ -250,19 +250,20 @@ class CanvasConnection:
         response.raise_for_status()
         return True
 
-    def get_courses(self, term: str | None = None) -> list[Course]:
+    def get_courses(self, term: str | None = None, all_terms: bool = False) -> list[Course]:
         """FR-02. The user's courses.
 
         term=None means "the current term": every course where the user's enrollment is
         active. Canvas marks an enrollment completed when the course ends, so this is
         Canvas's own idea of current. A course with no end date stays active, so it is kept.
+        all_terms=True asks Canvas for every course it still exposes.
 
         term="2026 Fall" means every course in that term, active or finished.
         """
         # Step 1: ask Canvas. include=["term"] adds each course's term name.
         # canvasapi's get_courses() returns a lazy list that sends no request until it is read,
         # so list(...) reads every page here, inside _call, where errors are handled.
-        if term is None:
+        if term is None and not all_terms:
             canvas_courses = self._call(
                 lambda: list(self._client().get_courses(enrollment_state="active", include=["term"]))
             )
@@ -300,7 +301,13 @@ class CanvasConnection:
             return ""
         return term.get("name", "")
 
-    def get_course_items(self, course: Course) -> list[CourseItem]:
+    def list_course_files(self, course: Course) -> list[CourseFile]:
+        """S3-14 setup's one Files-list GET. It never asks for a file's contents."""
+        canvas_course = self._client().get_course(course.course_id)
+        files = self._list_or_empty("files", canvas_course.get_files)
+        return [self._course_file(file, course, "files") for file in files]
+
+    def get_course_items(self, course: Course, parts: set[str] | None = None) -> list[CourseItem]:
         """FR-02 / FR-03. Every assignment, announcement, page and file in a course.
 
         Canvas sends long lists 10 at a time. Every list is read in full inside _call, so
@@ -327,23 +334,32 @@ class CanvasConnection:
         )
         course.syllabus = getattr(canvas_course, "syllabus_body", None) or ""
 
+        requested = set(parts) if parts is not None else {
+            "assignments", "pages", "files", "announcements", "submissions",
+        }
+
         # Step 2: assignments, pages and announcements, each turned into one of ours.
-        canvas_assignments = self._list_or_empty("assignments", canvas_course.get_assignments)
+        canvas_assignments = (self._list_or_empty("assignments", canvas_course.get_assignments)
+                              if {"assignments", "submissions"} & requested else [])
         assignments = [self._assignment(a, course) for a in canvas_assignments]
         # The plain page list leaves out each page's body, so ask for it.
-        canvas_pages = self._list_or_empty(
+        canvas_pages = (self._list_or_empty(
             "pages", lambda: canvas_course.get_pages(include=["body"]))
+                        if "pages" in requested else [])
         pages = [self._page(p, course) for p in canvas_pages]
         # Without a date range Canvas returns only the last 14 days of announcements.
-        announcements = [self._announcement(t, course) for t in self._list_or_empty(
+        announcements = ([self._announcement(t, course) for t in self._list_or_empty(
             "announcements", lambda: canvas.get_announcements(context_codes=[f"course_{course.course_id}"],
                                              start_date=ANNOUNCEMENTS_FROM,
                                              end_date=ANNOUNCEMENTS_TO))]
+                         if "announcements" in requested else [])
 
         # Step 3: modules (S2-02). Their Page items may name pages the Pages list did not give.
-        scan = self._modules(canvas_course, course)
+        scan = (self._modules(canvas_course, course) if {"pages", "files"} & requested
+                else ModuleScan([], {}, []))
         page_ids = {p.url: p.page_id for p in canvas_pages}  # url name -> page id
-        pages += self._pages_only_in_modules(canvas_course, course, scan.page_slugs, page_ids)
+        pages += (self._pages_only_in_modules(canvas_course, course, scan.page_slugs, page_ids)
+                  if "pages" in requested else [])
         self._link_module_items(scan.modules, page_ids, canvas_assignments)
 
         # Step 3b: discussions (#73). Course topics, then every group the student is in. Each
@@ -361,10 +377,11 @@ class CanvasConnection:
             *((f"discussion {d.item_id}", self._discussion_html(d)) for d in discussions),
             ("syllabus", course.syllabus),
         ]
-        files = self._files(canvas, canvas_course, course, html, scan.file_links)
+        files = (self._files(canvas, canvas_course, course, html, scan.file_links)
+                 if "files" in requested else [])
 
         # The syllabus is often the only place exam dates are written, so save it like a page.
-        if course.syllabus:
+        if "pages" in requested and course.syllabus:
             pages.append(Page(item_id=course.course_id, title="Syllabus", course_code=course.code,
                               body=course.syllabus))
 

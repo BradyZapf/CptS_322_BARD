@@ -55,6 +55,33 @@ class Course:
         )
 
 
+@dataclass
+class CourseEstimate:
+    """A setup-time storage and rough-duration estimate. Every field has a safe default.
+    rate_measured is True when the duration used a rate measured from one real download
+    (the consented setup probe), False when it used the conservative fallback rate."""
+
+    course: Course | None = None
+    file_count: int = 0
+    total_bytes: int = 0
+    estimated_seconds: float | None = None
+    rate_measured: bool = False
+    reason: str = ""
+
+
+@dataclass
+class StorageTotal:
+    """The combined download size and time for a set of selected courses (S3-14). Additive;
+    every field has a safe default. `complete` is False when any included course's estimate is
+    unknown, so a caller can show the total as a lower bound."""
+
+    course_count: int = 0
+    file_count: int = 0
+    total_bytes: int = 0
+    estimated_seconds: float | None = None
+    complete: bool = True
+
+
 class FileStatus(StrEnum):
     """What happened to one file (S2-01). Prints and compares as its plain text, e.g. "saved". Blocked and locked are the instructor's choice, so the
     report counts them as normal. Failed and unreadable are problems and are listed with a reason."""

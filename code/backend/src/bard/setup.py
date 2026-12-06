@@ -1,0 +1,176 @@
+"""First-run setup: course choices and bounded, read-only storage estimates."""
+
+from __future__ import annotations
+
+from collections.abc import Callable
+from dataclasses import dataclass
+from time import perf_counter
+from typing import Protocol
+
+from .canvas_connection import CanvasUnreachable, NotAvailable
+from .models import Course, CourseEstimate, CourseFile, CourseItem, StorageTotal
+
+SYNC_PARTS = frozenset({"assignments", "pages", "files", "announcements", "discussions", "submissions"})
+# Conservative fallback download rate used when the user declines the setup speed probe or no
+# in-scope file can be measured. measure_rate replaces it with a rate measured from one download.
+DEFAULT_DOWNLOAD_BYTES_PER_SECOND = 1_000_000
+_clock = perf_counter
+
+
+class SetupConnection(Protocol):
+    def get_courses(self, term: str | None = None, all_terms: bool = False) -> list[Course]: ...
+
+    def list_course_files(self, course: Course) -> list[CourseFile]: ...
+
+    def get_course_items(self, course: Course, parts: set[str] | None = None) -> list[CourseItem]: ...
+
+    def fetch_file(self, file_id: int) -> bytes: ...
+
+
+@dataclass
+class SyncChoices:
+    """What a later sync reads. Defaults preserve the original sync behavior."""
+
+    courses: list[int] | None = None
+    parts: set[str] | None = None
+    schedule: str = "off"
+
+    def __post_init__(self) -> None:
+        self.courses = list(self.courses) if self.courses is not None else None
+        self.parts = set(SYNC_PARTS) if self.parts is None else set(self.parts) & SYNC_PARTS
+        if self.schedule not in {"off", "daily", "weekly"}:
+            self.schedule = "off"
+
+
+def available_courses(conn: SetupConnection) -> list[Course]:
+    """All courses Canvas still exposes, including completed terms, grouped by the caller."""
+    return conn.get_courses(all_terms=True)
+
+
+def _course_files(conn: SetupConnection, course: Course) -> list[CourseFile]:
+    """Every file sync would download for this course, found the same way sync finds them:
+    the Files list, File items in modules, and /files/<id> links in assignment, page,
+    announcement and syllabus HTML. All parts are scanned (parts=None), because sync pulls
+    files linked inside assignment and page bodies too, so a files-only scan would undercount.
+    This is why a course that hides its Files tab but posts files through modules or links is
+    counted correctly, where the Files list alone would read zero."""
+    items = conn.get_course_items(course, parts=None)
+    return [item for item in items if isinstance(item, CourseFile)]
+
+
+def estimate(conn: SetupConnection, course: Course,
+             rate: float = DEFAULT_DOWNLOAD_BYTES_PER_SECOND,
+             rate_measured: bool = False) -> CourseEstimate:
+    """Estimate a course by finding its files the way sync does (not the Files list alone), so
+    the count and size match what sync will download.
+
+    `rate` is bytes/second for the duration estimate: the measured rate from measure_rate when
+    the user allowed the probe, otherwise the conservative fallback. `rate_measured` records
+    which, so a caller can label the time as measured or rough. A course with no files has no
+    duration (None), so it is not shown with a misleading non-zero time."""
+    try:
+        files = _course_files(conn, course)
+    except (NotAvailable, CanvasUnreachable) as error:
+        return CourseEstimate(course=course, reason=getattr(error, "reason", str(error)))
+    total_bytes = sum(file.size for file in files)
+    seconds = total_bytes / max(rate, 1.0) if files else None
+    return CourseEstimate(course=course, file_count=len(files), total_bytes=total_bytes,
+                          estimated_seconds=seconds, rate_measured=rate_measured)
+
+
+def _smallest_in_scope_file(conn: SetupConnection, courses: list[Course],
+                            choices: SyncChoices) -> CourseFile | None:
+    """The smallest file the user's choices would actually sync, or None.
+
+    Only courses the user selected and only the files part are considered, so the probe never
+    downloads coursework outside the user's choices. Files are found the way sync finds them
+    (via get_course_items), so a modules-only course is still covered. A course whose scan
+    fails is skipped. Files with no known size are ignored (nothing to time)."""
+    if "files" not in choices.parts:
+        return None
+    chosen = set(choices.courses) if choices.courses is not None else None
+    smallest: CourseFile | None = None
+    for course in courses:
+        if chosen is not None and course.course_id not in chosen:
+            continue
+        try:
+            files = _course_files(conn, course)
+        except (NotAvailable, CanvasUnreachable):
+            continue
+        for file in files:
+            if file.size > 0 and (smallest is None or file.size < smallest.size):
+                smallest = file
+    return smallest
+
+
+def measure_rate(conn: SetupConnection, courses: list[Course],
+                 choices: SyncChoices) -> float | None:
+    """Measure download bytes/second by downloading one real file, or None when it cannot.
+
+    Picks the smallest file the user's choices would sync, downloads it once, and times it. The
+    bytes are discarded; the probe never downloads a file outside the user's chosen courses and
+    parts, so nothing out of scope is fetched. Returns None when there is no in-scope file, the
+    chosen file is blocked or locked, or the download fails, in which case the caller falls back
+    to the conservative rate and the estimate is marked not measured. The caller must get the
+    user's consent before calling this, since it performs one real download."""
+    file = _smallest_in_scope_file(conn, courses, choices)
+    if file is None:
+        return None
+    started = _clock()
+    try:
+        data = conn.fetch_file(file.item_id)
+    except (NotAvailable, CanvasUnreachable):
+        return None
+    elapsed = max(_clock() - started, 0.001)
+    if not data:
+        return None
+    return len(data) / elapsed
+
+
+def estimate_all(conn: SetupConnection, courses: list[Course],
+                 rate: float | None = None,
+                 progress: Callable[[CourseEstimate, int, int], None] | None = None) -> list[CourseEstimate]:
+    """Estimate every course by finding its files the way sync does (no downloads).
+
+    This is one full discovery pass, the same per-course work sync does minus `fetch_file`, so
+    it is as slow as a sync's read phase and is meant to run once at setup. It does not cap or
+    skip courses: a long course history is a long wait, reported live through `progress`.
+
+    `rate` is a measured bytes/second (from measure_rate) when the user allowed the probe; None
+    uses the conservative fallback and marks each estimate's time as not measured. `progress`, if
+    given, is called with each finished estimate and its 1-based position, so a caller can show
+    "Scanning <course>... N files" as the pass runs."""
+    measured = rate is not None
+    effective_rate = rate if measured else DEFAULT_DOWNLOAD_BYTES_PER_SECOND
+    estimates: list[CourseEstimate] = []
+    for number, course in enumerate(courses, start=1):
+        item = estimate(conn, course, rate=effective_rate, rate_measured=measured)
+        estimates.append(item)
+        if progress is not None:
+            progress(item, number, len(courses))
+    return estimates
+
+
+def total_for(estimates: list[CourseEstimate],
+              selected: list[int] | None = None) -> StorageTotal:
+    """Sum the download size and time across the selected courses, for a live running total as
+    the user ticks courses on and off in setup.
+
+    `selected` is the chosen course ids; None means every estimate. A course with an unknown
+    estimate (unavailable, or past the time cap) is counted in but contributes no size or time,
+    and sets `complete` False so the caller can show the total as a lower bound. Durations add
+    only when present, so the time is None until at least one included course has one."""
+    chosen = set(selected) if selected is not None else None
+    total = StorageTotal()
+    for item in estimates:
+        if chosen is not None and (item.course is None or item.course.course_id not in chosen):
+            continue
+        total.course_count += 1
+        if item.reason:
+            total.complete = False
+            continue
+        total.file_count += item.file_count
+        total.total_bytes += item.total_bytes
+        if item.estimated_seconds is not None:
+            total.estimated_seconds = (total.estimated_seconds or 0.0) + item.estimated_seconds
+    return total

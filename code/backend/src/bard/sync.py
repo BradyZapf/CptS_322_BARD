@@ -12,6 +12,7 @@ from __future__ import annotations
 import os
 from collections.abc import Callable
 from pathlib import Path
+from typing import TYPE_CHECKING
 
 from .canvas_connection import (
     LOCKED_REASON,
@@ -25,6 +26,9 @@ from .search_index import SearchIndex
 from .sync_progress import SyncProgress
 from .sync_report import SyncReport
 from .user import secure_dir
+
+if TYPE_CHECKING:
+    from .setup import SyncChoices
 
 # The reason a sync records when Canvas stops accepting the token. The CLI looks for it (S2-17).
 TOKEN_REJECTED = "Canvas rejected the access token"
@@ -57,12 +61,16 @@ GIVE_UP_AFTER = 2  # a Canvas that is down fails every course; stop waiting thro
 
 class SyncCoursework:
     def __init__(self, connection: CanvasConnection, archive_dir: str | os.PathLike,
-                 progress: Callable[[str], None] | None = None):
+                 progress: Callable[[str], None] | None = None, choices: SyncChoices | None = None):
         """`progress` gets one line of text at a time while the sync runs (S2-03)."""
+        from .setup import SYNC_PARTS, SyncChoices
+
         self.progress = SyncProgress(progress)
         self.connection = connection
         self.archive = Path(archive_dir)
         self.index = SearchIndex(self.archive / "index.db")
+        self.choices = choices or SyncChoices()
+        self._all_parts_chosen = self.choices.parts == SYNC_PARTS
 
     def sync(self, term: str | None = None) -> SyncReport:
         report = SyncReport()
@@ -88,6 +96,16 @@ class SyncCoursework:
         except CanvasUnreachable as e:  # still failing after every retry
             report.record_missed("course list", str(e))
             return report
+        selected_ids = self.choices.courses
+        if selected_ids is not None:
+            available_ids = {course.course_id for course in courses}
+            for course_id in selected_ids:
+                if course_id not in available_ids:
+                    report.record_missed(
+                        f"course {course_id}",
+                        "chosen course is not active or is no longer available in Canvas",
+                    )
+            courses = [course for course in courses if course.course_id in selected_ids]
         report.courses = courses
         self.connection.on_part = self.progress.part_started  # "reading pages..." as each part starts
         in_a_row = 0  # courses in a row that Canvas could not answer after every retry
@@ -101,7 +119,8 @@ class SyncCoursework:
                 self.progress.course_started(course, number, len(courses))
                 # getCourseItems(course): every page of results (sequence diagram)
                 try:
-                    items = self.connection.get_course_items(course)
+                    items = (self.connection.get_course_items(course) if self._all_parts_chosen
+                             else self.connection.get_course_items(course, self.choices.parts))
                 except (NotAvailable, CanvasUnreachable) as e:
                     reason = e.reason if isinstance(e, NotAvailable) else str(e)
                     report.record_missed(course.code, reason)
@@ -111,18 +130,24 @@ class SyncCoursework:
                 in_a_row = 0
                 self._note_part_outcomes(course, report)
                 self.progress.items_found(items)
+                selected_parts = self.choices.parts or set()
                 for item in items:
                     if isinstance(item, CourseFile):
                         self._save_file(course, item, report)  # 1.1.3.1.1 createCourseFile
-                    else:
-                        self._save_text(course, item, report)  # an assignment, page or announcement
-                        if isinstance(item, Assignment):
+                        course.items.append(item)
+                    elif isinstance(item, Assignment):
+                        if "assignments" in selected_parts:
+                            self._save_text(course, item, report)
+                            course.items.append(item)
+                        if "submissions" in selected_parts:
                             self._save_submission(course, item, report)  # S2-12
-                        elif isinstance(item, Discussion) and item.blocked:
+                    else:
+                        self._save_text(course, item, report)  # a page, announcement or discussion
+                        if isinstance(item, Discussion) and item.blocked:
                             # #73: the topic message is saved, but its replies could not be read
                             # (hidden until you post, or the tab switched off). Report it honestly.
                             report.record_missed(f"{item.title} (replies)", item.blocked_reason)
-                    course.items.append(item)
+                        course.items.append(item)
                 self.progress.course_finished()
             except TokenRejected:
                 # The token stopped working partway (expired or revoked in Canvas). Every later

@@ -11,6 +11,7 @@ from this table, so add a row when you add either.
 |---|---|---|---|---|---|---|
 | FR-01 | Connecting a Canvas account | Connect Canvas account, Verify token | User, CanvasConnection | connecting_a_canvas_account | test_s1_01_connect | S1-01, S2-17 |
 | FR-02 | Complete download of a course | Sync coursework | SyncCoursework, CanvasConnection, Course, CourseItem | complete_download_of_a_course | test_s1_00_sync, test_s1_02b_course_contents, test_s2_01_shared_format, test_s2_02_modules_files_fallback, test_s2_03_retries_progress | S1-00, S1-02a, S1-02b, S2-01, S2-02 |
+| FR-02, FR-04, NFR-06, NFR-07 | First-run setup and automatic sync | Configure sync | SyncChoices, CourseEstimate, SyncCoursework, CanvasConnection, User | first_run_setup_and_automatic_sync | test_s3_14_setup | S3-14 |
 | FR-03 | Files linked inside a course | Collect linked files | CanvasConnection, CourseFile, Discussion | files_linked_inside_a_course, discussions_sync | test_s1_02a_canvas_plumbing, test_s1_02b_course_contents, test_s2_c_file_work, test_s73_discussions | S1-02a, S1-02b, S2-10, S2-11, S2-12, S73 |
 | FR-04 | Coverage report | Report coverage | SyncReport, coverage_report | coverage_report | test_s1_00_sync (part), test_s2_04_coverage_report, test_s2_c_file_work (part), test_s73_discussions (part) | S1-00, S2-03, S2-04, S2-11, S73 |
 | FR-05 | Deadlines in my own timezone | View upcoming work | Assignment | deadlines_in_my_own_timezone | test_s1_03_upcoming | S1-03 |
@@ -37,5 +38,5 @@ from this table, so add a row when you add either.
 | NFR-04 Search < 1 s | test_s1_04_search::test_search_is_fast |
 | NFR-05 Local interface token | applies to the web page only (stdio MCP has no port) |
 | NFR-06 Token file owner-only | test_s1_01_connect::test_token_file_is_owner_only; the folder around it is owner-only too (test_s2_e_archive_private) |
-| NFR-07 Three systems | CI runs on Ubuntu, Windows and macOS; test_s1_00_sync::test_file_names_are_safe_on_windows |
+| NFR-07 Three systems | CI runs on Ubuntu, Windows and macOS; test_s1_00_sync::test_file_names_are_safe_on_windows; test_s3_14_setup schedules each OS through fakes |
 | NFR-05 (web) | test_s2_b_web_page: secret in every URL, localhost only, CSP header, nosniff header, write methods refused |
