@@ -24,6 +24,7 @@ from .models import Assignment, Course, CourseFile, CourseItem, FileStatus
 from .search_index import SearchIndex
 from .sync_progress import SyncProgress
 from .sync_report import SyncReport
+from .user import secure_dir
 
 # The reason a sync records when Canvas stops accepting the token. The CLI looks for it (S2-17).
 TOKEN_REJECTED = "Canvas rejected the access token"
@@ -65,6 +66,11 @@ class SyncCoursework:
 
     def sync(self, term: str | None = None) -> SyncReport:
         report = SyncReport()
+
+        # #59, NFR-01: the archive folder is owner-only (0700). If an older BARD left it
+        # readable by others, tighten it and say so once before saving anything into it.
+        if secure_dir(self.archive):
+            self.progress.message(f"Tightened {self.archive} so only you can read it.")
 
         # 1.1.2 verifyToken(): a rejected token stops the sync before anything is saved
         try:

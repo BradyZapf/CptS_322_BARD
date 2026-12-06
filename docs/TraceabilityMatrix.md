@@ -24,14 +24,15 @@ from this table, so add a row when you add either.
 | FR-06, NFR-05 | Local web page: course list and item view | Browse/view archive | WebServer, archive, modules | (none) | test_s2_b_web_page | S2-06 |
 | NFR-05 | Basic web security tests for the page | Browse/view archive | WebServer | (none) | test_s2_09_web_security | S2-09 |
 | NFR-01, NFR-05 | Public demo deployment: Docker image with made-up data only (course assignment, no FR) | Browse/view archive | WebServer | (none) | test_deploy | -- |
+| NFR-01, NFR-06 | Archive and config folders are private to the user (#59) | Sync coursework, Connect Canvas account | User, SyncCoursework | the_archive_is_private | test_s2_e_archive_private | S2-E |
 
 | NFR | Checked by |
 |---|---|
-| NFR-01 Privacy | code review against mission.md rule 2; only `CanvasConnection` makes network calls |
+| NFR-01 Privacy | code review against mission.md rule 2; only `CanvasConnection` makes network calls; archive and config folders are owner-only (test_s2_e_archive_private) |
 | NFR-02 Offline | search and upcoming work read only local files; `load_courses()` rebuilds from disk so `bard due` works without re-syncing (test_s1_03a_load_courses) |
 | NFR-03 No re-download | test_s1_00_sync::test_unchanged_file_is_not_downloaded_twice; test_s2_c_file_work::test_a_second_sync_does_not_rewrite_the_md_of_a_file_that_has_not_changed |
 | NFR-04 Search < 1 s | test_s1_04_search::test_search_is_fast |
 | NFR-05 Local interface token | applies to the web page only (stdio MCP has no port) |
-| NFR-06 Token file owner-only | test_s1_01_connect::test_token_file_is_owner_only |
+| NFR-06 Token file owner-only | test_s1_01_connect::test_token_file_is_owner_only; the folder around it is owner-only too (test_s2_e_archive_private) |
 | NFR-07 Three systems | CI runs on Ubuntu, Windows and macOS; test_s1_00_sync::test_file_names_are_safe_on_windows |
 | NFR-05 (web) | test_s2_b_web_page: secret in every URL, localhost only, CSP header, nosniff header, write methods refused |

@@ -45,6 +45,11 @@ class SyncProgress:
         except Exception:
             self._say = None  # stop trying; one broken callback should not fail every file
 
+    def message(self, line: str) -> None:
+        """A one-off progress line that is not tied to a course or file (e.g. #59: the archive
+        folder was tightened to owner-only)."""
+        self._print(line)
+
     def course_started(self, course: Course, number: int, total: int) -> None:
         self.counts.clear()
         self._print(f"Course {number} of {total}: {course.code}")
