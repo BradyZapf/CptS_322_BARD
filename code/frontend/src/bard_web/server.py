@@ -28,8 +28,10 @@ from pathlib import Path
 
 from flask import Flask, Response, abort, redirect, render_template_string, send_file
 
+from bard.exporter import Exporter
 from bard.search_index import SearchIndex
 from bard_web.archive import course_folders, read_course
+from bard_web.export import build_document, course_items
 
 # MIME types that are safe to open inline in the browser.
 _INLINE_TYPES: frozenset[str] = frozenset({
@@ -119,6 +121,15 @@ _CSS = (
     "    .search-results ol { padding-left: 1.5rem; }\n"
     "    .search-results .source { font-size: .85rem; color: #555; }\n"
     "    .search-message { color: #555; font-style: italic; }\n"
+    "    .export-link { font-size: .9rem; }\n"
+    "    .export-list { list-style: none; padding-left: 0; }\n"
+    "    .export-list li { margin: .2rem 0; }\n"
+    "    .export-list .size { color: #555; font-size: .85rem; }\n"
+    "    .export-total { margin: 1rem 0; font-weight: bold; }\n"
+    "    .export-total.over { color: #a00; }\n"
+    "    .export-buttons button { margin-right: .5rem; }\n"
+    "    .export-note { color: #555; font-size: .9rem; }\n"
+    "    #export-status { margin-left: .5rem; color: #070; }\n"
 )
 
 
@@ -169,6 +180,7 @@ _COURSE_LIST_TMPL = """\
 _COURSE_VIEW_TMPL = """\
 <p class="back"><a href="{{ base }}/">&#8592; All courses</a></p>
 <h1>{{ course_code }}</h1>
+<p class="export-link"><a href="{{ base }}/export/course/{{ course_code }}">Export this course &#8594;</a></p>
 {% for mod in modules %}
   <h2>{{ mod.title }}</h2>
   <ul>
@@ -224,6 +236,108 @@ _SEARCH_RESULTS_TMPL = """\
   {% endfor %}
   </ol>
 {% endif %}
+"""
+
+# Export builder (S2-E / FR-08). The form carries the ticked items and the document route reads
+# them back, so Copy/Download work without inline script (CSP blocks inline JS). The buttons call
+# export.js, served from the same origin.
+_EXPORT_TMPL = """\
+<p class="back"><a href="{{ base }}/course/{{ course_code }}">&#8592; {{ course_code }}</a></p>
+<h1>Export {{ course_code }}</h1>
+{% if rows %}
+<p class="export-note">Tick the items to include. Nothing ticked exports the whole course.
+Each item becomes a section with its title, type, Canvas date and link.</p>
+<form id="export-form" action="{{ base }}/export/course/{{ course_code }}/document" method="get"
+      data-base="{{ base }}" data-code="{{ course_code }}">
+  <ul class="export-list">
+  {% for row in rows %}
+    <li>
+      <label>
+        <input type="checkbox" name="item" value="{{ row.local_path }}" data-size="{{ row.size }}">
+        {{ row.title }}
+        <span class="size">({{ row.type }}, {{ row.size }} chars)</span>
+      </label>
+    </li>
+  {% endfor %}
+  </ul>
+  <p class="export-total" id="export-total" data-limit="{{ size_limit }}">
+    Selected: {{ total }} of {{ limit }} characters{% if parts > 1 %} ({{ parts }} parts){% endif %}
+  </p>
+  <div class="export-buttons">
+    <button type="button" id="copy-btn">Copy</button>
+    <button type="submit" id="download-btn" formaction="{{ base }}/export/course/{{ course_code }}/document?download=1">Download .md</button>
+    <span id="export-status" role="status" aria-live="polite"></span>
+  </div>
+</form>
+<script src="{{ base }}/export.js"></script>
+{% else %}
+<p>Nothing in this course can be exported yet.</p>
+{% endif %}
+"""
+
+
+# The export page's script, served from /<secret>/export.js so the CSP (default-src 'self')
+# allows it: inline script is blocked, a same-origin file is not. It keeps the running total in
+# step with the ticked boxes and copies the assembled document to the clipboard.
+_EXPORT_JS = """\
+(function () {
+  var form = document.getElementById('export-form');
+  if (!form) { return; }
+  var totalEl = document.getElementById('export-total');
+  var limit = parseInt(totalEl.getAttribute('data-limit'), 10);
+  var base = form.getAttribute('data-base');
+  var code = form.getAttribute('data-code');
+  var status = document.getElementById('export-status');
+
+  function checked() {
+    return Array.prototype.slice
+      .call(form.querySelectorAll('input[name="item"]:checked'));
+  }
+
+  function updateTotal() {
+    var boxes = checked();
+    var rows = boxes.length
+      ? boxes
+      : Array.prototype.slice.call(form.querySelectorAll('input[name="item"]'));
+    var total = 0;
+    rows.forEach(function (b) { total += parseInt(b.getAttribute('data-size'), 10) || 0; });
+    var parts = Math.max(1, Math.ceil(total / limit));
+    var text = 'Selected: ' + total + ' of ' + limit + ' characters';
+    if (total > limit) { text += ' (' + parts + ' parts)'; }
+    totalEl.textContent = text;
+    if (total > limit) { totalEl.classList.add('over'); }
+    else { totalEl.classList.remove('over'); }
+  }
+
+  function query() {
+    return checked()
+      .map(function (b) { return 'item=' + encodeURIComponent(b.value); })
+      .join('&');
+  }
+
+  form.addEventListener('change', updateTotal);
+
+  var copyBtn = document.getElementById('copy-btn');
+  if (copyBtn) {
+    copyBtn.addEventListener('click', function () {
+      var url = base + '/export/course/' + encodeURIComponent(code) + '/document?' + query();
+      status.textContent = 'Preparing...';
+      fetch(url)
+        .then(function (r) { return r.text(); })
+        .then(function (text) {
+          if (navigator.clipboard && navigator.clipboard.writeText) {
+            return navigator.clipboard.writeText(text).then(function () {
+              status.textContent = 'Copied ' + text.length + ' characters.';
+            });
+          }
+          status.textContent = 'Clipboard not available; use Download.';
+        })
+        .catch(function () { status.textContent = 'Could not copy; use Download.'; });
+    });
+  }
+
+  updateTotal();
+})();
 """
 
 
@@ -424,6 +538,56 @@ class WebServer:
                 results=results,
             )
             return _page("Search", body, base=base, search_query=q)
+
+        @app.route(f"{base}/export.js")
+        def export_js() -> Response:
+            # Served from the same origin so the CSP (default-src 'self') allows it.
+            return Response(_EXPORT_JS, mimetype="application/javascript")
+
+        @app.route(f"{base}/export/course/<course_code>")
+        def export_view(course_code: str) -> str:
+            if not (storage / course_code).is_dir():
+                abort(404)
+            exporter = Exporter()
+            rows = course_items(storage, course_code, exporter)
+            total = sum(row["size"] for row in rows)  # whole course is the default
+            limit = exporter.size_limit
+            parts = max(1, -(-total // limit)) if total else 1  # ceil division
+            view_rows = [
+                {"local_path": r["local_path"], "title": html.escape(r["title"]),
+                 "type": html.escape(r["type"]), "size": r["size"]}
+                for r in rows
+            ]
+            body = render_template_string(
+                _EXPORT_TMPL,
+                base=base,
+                course_code=html.escape(course_code),
+                rows=view_rows,
+                total=total,
+                limit=limit,
+                size_limit=limit,
+                parts=parts,
+            )
+            return _page(f"Export {course_code}", body, base=base)
+
+        @app.route(f"{base}/export/course/<course_code>/document")
+        def export_document(course_code: str) -> Response:
+            from flask import request as flask_request
+            if not (storage / course_code).is_dir():
+                abort(404)
+            chosen = {p for p in flask_request.args.getlist("item") if ".." not in p.split("/")}
+            parts = build_document(storage, course_code, chosen)
+            # One document when it fits; numbered parts joined by a clear divider when it does not.
+            document = parts[0] if len(parts) == 1 else "\n\n---\n\n".join(parts)
+
+            download = flask_request.args.get("download")
+            response = Response(document, mimetype="text/markdown; charset=utf-8")
+            safe_code = re.sub(r'[\\/"\'<>]', "_", course_code)
+            if download:
+                response.headers["Content-Disposition"] = (
+                    f'attachment; filename="{safe_code}-export.md"'
+                )
+            return response
 
         @app.route(f"{base}/file/<path:local_path>")
         def file_view(local_path: str) -> Response:

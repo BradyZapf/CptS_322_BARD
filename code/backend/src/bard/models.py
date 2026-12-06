@@ -155,6 +155,58 @@ class Page(CourseItem):
 
 
 @dataclass
+class DiscussionReply:
+    """One reply in a discussion thread (#73). A classmate's HTML, stored as sent. Its own
+    `replies` are the replies to it, so a thread keeps its shape."""
+
+    author: str  # the display name Canvas sends, or "" when it hid it (an anonymous discussion)
+    posted_at: datetime | None
+    body: str  # the message HTML, kept as Canvas sent it, same as a page or announcement body
+    replies: list[DiscussionReply] = field(default_factory=list)
+
+
+@dataclass
+class Discussion(CourseItem):
+    """A discussion topic and its replies (#73). GET only, like every other item. A course or a
+    group topic: `group_name` says which group when it came from one, "" for a course topic.
+
+    A topic that hides replies until the student posts, or whose Discussions tab is switched off,
+    is `blocked` with a reason; its own message is still kept, and the rest of the course syncs.
+    Classmates' replies are stored as sent (their HTML) so search can find them; leaving them out
+    of an export is #74's job, not this one."""
+
+    posted_at: datetime | None = None
+    body: str = ""  # the topic's own opening message HTML
+    group_name: str = ""  # "" for a course topic; the group's name for a group discussion
+    replies: list[DiscussionReply] = field(default_factory=list)
+    blocked: bool = False  # replies could not be read (hidden until you post, or tab switched off)
+    blocked_reason: str = ""
+
+    def to_text(self) -> str:
+        where = f" (group: {self.group_name})" if self.group_name else ""
+        posted = self.posted_at.isoformat() if self.posted_at else "no date"
+        lines = [f"# {self.title}{where}", "", f"Posted: {posted}", "", self.body]
+        if self.blocked:
+            lines += ["", f"Replies not available: {self.blocked_reason}"]
+        else:
+            lines.append("")
+            lines += _reply_lines(self.replies, depth=0)
+        return "\n".join(lines) + "\n"
+
+
+def _reply_lines(replies: list[DiscussionReply], depth: int) -> list[str]:
+    """One discussion thread as indented markdown, deepest replies nested under their parent."""
+    out: list[str] = []
+    indent = "  " * depth
+    for reply in replies:
+        posted = reply.posted_at.isoformat() if reply.posted_at else "no date"
+        author = reply.author or "unknown"
+        out.append(f"{indent}- **{author}** ({posted}): {reply.body}")
+        out += _reply_lines(reply.replies, depth + 1)
+    return out
+
+
+@dataclass
 class ModuleItem:
     """One entry in a module: a file, page, assignment, link or heading. Not a CourseItem; it is
     saved inside its Module."""

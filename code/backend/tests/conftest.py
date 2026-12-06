@@ -6,12 +6,45 @@ and as each story is built, its tests flip from skipped to passed (or failed).
 `pytest -rs` lists what is still waiting.
 """
 
+import os
 import sys
 from pathlib import Path
 
 import pytest
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
+
+
+# Skip allowlist (issue #97). A test may be skipped only for one of these
+# reasons; the check matches on substring so the exact OS detail after the colon
+# does not matter. Any other skip means a test silently stopped running, which
+# the CI "no unexpected skips" gate must catch. Add a reason here only when the
+# skip is a true platform limit (CI runs Linux, macOS and Windows), never to
+# hide a test that broke.
+ALLOWED_SKIP_REASONS = (
+    "time.tzset is not available on Windows",
+    "file modes differ on Windows",
+    "this OS account cannot make symbolic links",
+    "checks the Windows branch",  # #59: the Windows-only test is skipped on Linux and macOS
+)
+
+# Collected during the run, graded at the end.
+_unexpected_skips: list[str] = []
+
+
+def _skip_reason(rep) -> str:
+    """The human reason text from a skip report, whatever shape pytest used."""
+    longrepr = rep.longrepr
+    # A plain skip is a (path, lineno, "Skipped: reason") tuple.
+    if isinstance(longrepr, tuple) and len(longrepr) == 3:
+        text = str(longrepr[2])
+        return text.split("Skipped: ", 1)[-1]
+    # skipif / marker skips expose the reason on the wrapped keyword.
+    for key in ("Skipped", "reason"):
+        value = getattr(longrepr, key, None)
+        if value:
+            return str(value)
+    return str(longrepr)
 
 
 @pytest.hookimpl(hookwrapper=True)
@@ -22,6 +55,28 @@ def pytest_runtest_makereport(item, call):
         rep.outcome = "skipped"
         rep.longrepr = (str(item.path), item.location[1] or 0,
                         str(call.excinfo.value))
+    if rep.skipped:
+        reason = _skip_reason(rep)
+        if not any(allowed in reason for allowed in ALLOWED_SKIP_REASONS):
+            _unexpected_skips.append(f"{item.nodeid}: {reason}")
+
+
+def pytest_sessionfinish(session, exitstatus):
+    """Fail the session if any test skipped for a reason not on the allowlist."""
+    if not _unexpected_skips:
+        return
+    reporter = session.config.pluginmanager.get_plugin("terminalreporter")
+    if reporter is not None:
+        reporter.write_line("")
+        reporter.write_line("Unexpected skipped test(s) (issue #97 skip allowlist):",
+                            red=True, bold=True)
+        for line in _unexpected_skips:
+            reporter.write_line(f"  {line}", red=True)
+        reporter.write_line("Add the reason to ALLOWED_SKIP_REASONS in "
+                            "conftest.py only if it is a true platform limit.",
+                            red=True)
+    # Turn a green-but-skipping run into a failure.
+    session.exitstatus = 1
 
 
 @pytest.fixture(autouse=True)
@@ -36,7 +91,9 @@ def no_real_ocr(monkeypatch):
 
 @pytest.fixture
 def archive(tmp_path):
-    """An empty archive folder for one test."""
+    """An empty archive folder for one test, owner-only like a real ~/BARD (#59)."""
     d = tmp_path / "BARD"
     d.mkdir()
+    if os.name == "posix":
+        os.chmod(d, 0o700)
     return d

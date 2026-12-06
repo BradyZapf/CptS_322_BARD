@@ -44,6 +44,8 @@ from .models import (
     Course,
     CourseFile,
     CourseItem,
+    Discussion,
+    DiscussionReply,
     Module,
     ModuleItem,
     Page,
@@ -87,6 +89,10 @@ class TokenRejected(Exception):
 
 
 LOCKED_REASON = "locked by the instructor"  # sync.py reads this to give the file the status "locked"
+
+# #73: a discussion topic that hides its replies until the student posts one. Canvas answers the
+# topic's /view with a 403 or a lock flag; the topic's own message is still kept.
+REPLIES_HIDDEN_REASON = "replies are hidden until you post your own"
 
 
 class NotAvailable(Exception):
@@ -340,11 +346,19 @@ class CanvasConnection:
         pages += self._pages_only_in_modules(canvas_course, course, scan.page_slugs, page_ids)
         self._link_module_items(scan.modules, page_ids, canvas_assignments)
 
+        # Step 3b: discussions (#73). Course topics, then every group the student is in. Each
+        # topic keeps its own message and its replies' threading; a topic that hides replies
+        # until you post, or a switched-off Discussions tab, is marked blocked and the rest of
+        # the course still syncs. Announcements are skipped here: they are discussion topics with
+        # is_announcement set, and they already sync as Announcements above.
+        discussions = self._discussions(canvas, canvas_course, course)
+
         # Step 4: files, from the places they can be found.
         html: list[tuple[str, str]] = [
             *((f"assignment {a.item_id}", a.description) for a in assignments),
             *((f"page {p.item_id}", p.body) for p in pages),
             *((f"announcement {t.item_id}", t.body) for t in announcements),
+            *((f"discussion {d.item_id}", self._discussion_html(d)) for d in discussions),
             ("syllabus", course.syllabus),
         ]
         files = self._files(canvas, canvas_course, course, html, scan.file_links)
@@ -357,7 +371,7 @@ class CanvasConnection:
         errors = [r for r in self.part_results.values() if r.startswith("error: ")]
         if errors and len(errors) == len(self.part_results):
             raise CanvasUnreachable(errors[0].removeprefix("error: "))
-        return [*scan.modules, *assignments, *announcements, *pages, *files]
+        return [*scan.modules, *assignments, *announcements, *pages, *discussions, *files]
 
     def _list_or_empty(self, part: str | None, fn: Callable[[], Iterable[T]]) -> list[T]:
         """Read one whole Canvas list (every page) through _call. A part of the course the
@@ -417,6 +431,102 @@ class CanvasConnection:
                 elif kind == "Page" and getattr(item, "page_url", ""):
                     page_slugs.append(item.page_url)
         return ModuleScan(modules, file_links, page_slugs)
+
+    def _discussions(self, canvas: Canvas, canvas_course: CanvasCourse,
+                     course: Course) -> list[Discussion]:
+        """#73. Every course discussion topic with its replies, then every group discussion for
+        each group the student is in. A topic Canvas marks as an announcement is skipped: it is
+        already saved as an Announcement. The Discussions tab switched off answers NotAvailable,
+        recorded as blocked (part "discussions") so the rest of the course still syncs."""
+        topics = self._list_or_empty(
+            "discussions", lambda: canvas_course.get_discussion_topics())
+        discussions = [self._one_discussion(canvas_course, t, course, "") for t in topics
+                       if not getattr(t, "is_announcement", False)]
+        discussions += self._group_discussions(canvas, canvas_course, course)
+        return discussions
+
+    def _group_discussions(self, canvas: Canvas, canvas_course: CanvasCourse,
+                           course: Course) -> list[Discussion]:
+        """#73. Group discussions: list the student's groups in this course, then read each
+        group's topics the same way as a course topic. A group whose topics cannot be read is
+        skipped; the course's own discussions are unaffected."""
+        groups = self._list_or_empty("groups", canvas_course.get_groups)
+        out: list[Discussion] = []
+        for group in groups:
+            name = getattr(group, "name", "") or f"group {group.id}"
+            try:
+                topics = self._call(lambda group=group: list(group.get_discussion_topics()))
+            except NotAvailable:
+                continue
+            except CanvasUnreachable as e:
+                self._part_failed("groups", e)
+                continue
+            out += [self._one_discussion(group, t, course, name) for t in topics
+                    if not getattr(t, "is_announcement", False)]
+        return out
+
+    def _one_discussion(self, context: object, topic: CanvasTopic, course: Course,
+                        group_name: str) -> Discussion:
+        """One topic as a Discussion, with its threaded replies. `context` is the canvasapi
+        Course or Group the topic belongs to, used to fetch the thread view. A topic that hides
+        replies until the student posts (locked_for_user, or a 403 on the view) keeps its own
+        message and is marked blocked, so the rest of the course still syncs."""
+        discussion = Discussion(
+            item_id=topic.id, title=getattr(topic, "title", "") or f"discussion {topic.id}",
+            course_code=course.code, group_name=group_name,
+            posted_at=_utc(getattr(topic, "posted_at", None)),
+            body=getattr(topic, "message", None) or "")
+        if getattr(topic, "locked_for_user", False):
+            discussion.blocked = True
+            discussion.blocked_reason = REPLIES_HIDDEN_REASON
+            return discussion
+        try:
+            view = self._call(lambda: context.get_full_discussion_topic(topic.id))
+        except NotAvailable:
+            discussion.blocked = True
+            discussion.blocked_reason = REPLIES_HIDDEN_REASON
+            return discussion
+        except CanvasUnreachable as e:
+            self._part_failed("discussions", e)
+            discussion.blocked = True
+            discussion.blocked_reason = str(e)
+            return discussion
+        # Canvas names each author in a side `participants` list, keyed by user id
+        names = {p.get("id"): p.get("display_name") or "" for p in view.get("participants") or []}
+        discussion.replies = self._discussion_replies(view.get("view") or [], names)
+        return discussion
+
+    def _discussion_replies(self, entries: list[dict], names: dict) -> list[DiscussionReply]:
+        """The thread view's entries as DiscussionReply objects, keeping their nesting. A deleted
+        entry (no message) is dropped, but its surviving replies are kept so the thread holds.
+        Canvas gives each entry only a user_id; the names are in the view's `participants` list
+        (`names`: user id to display name). An author with no name there (an anonymous
+        discussion) becomes "", never a guess."""
+        replies: list[DiscussionReply] = []
+        for entry in entries:
+            children = self._discussion_replies(entry.get("replies") or [], names)
+            message = entry.get("message")
+            if message is None and entry.get("deleted"):
+                replies += children  # a deleted entry drops out but keeps its surviving replies
+                continue
+            replies.append(DiscussionReply(
+                author=names.get(entry.get("user_id"), ""),
+                posted_at=_utc(entry.get("created_at")),
+                body=message or "",
+                replies=children))
+        return replies
+
+    @staticmethod
+    def _discussion_html(discussion: Discussion) -> str:
+        """All the HTML of a discussion (its own message plus every reply), so the file scan
+        finds files attached inside it, the same way it scans a page or an assignment."""
+        def reply_html(replies: list[DiscussionReply]) -> list[str]:
+            out: list[str] = []
+            for reply in replies:
+                out.append(reply.body)
+                out += reply_html(reply.replies)
+            return out
+        return "\n".join([discussion.body, *reply_html(discussion.replies)])
 
     @staticmethod
     def _link_module_items(modules: list[Module], page_ids: dict[str, int | None],

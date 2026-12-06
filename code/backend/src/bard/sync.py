@@ -21,11 +21,13 @@ from .canvas_connection import (
     NotAvailable,
     TokenRejected,
 )
-from .models import Assignment, Course, CourseFile, CourseItem, FileStatus, is_partly_read
+from .models import (Assignment, Course, CourseFile, CourseItem, Discussion, FileStatus,
+                     is_partly_read)
 from .ocr import MissingOcr
 from .search_index import SearchIndex
 from .sync_progress import SyncProgress
 from .sync_report import SyncReport
+from .user import secure_dir
 
 # The reason a sync records when Canvas stops accepting the token. The CLI looks for it (S2-17).
 TOKEN_REJECTED = "Canvas rejected the access token"
@@ -69,6 +71,11 @@ class SyncCoursework:
 
     def sync(self, term: str | None = None) -> SyncReport:
         report = SyncReport()
+
+        # #59, NFR-01: the archive folder is owner-only (0700). If an older BARD left it
+        # readable by others, tighten it and say so once before saving anything into it.
+        if secure_dir(self.archive):
+            self.progress.message(f"Tightened {self.archive} so only you can read it.")
 
         # 1.1.2 verifyToken(): a rejected token stops the sync before anything is saved
         try:
@@ -116,6 +123,10 @@ class SyncCoursework:
                         self._save_text(course, item, report)  # an assignment, page or announcement
                         if isinstance(item, Assignment):
                             self._save_submission(course, item, report)  # S2-12
+                        elif isinstance(item, Discussion) and item.blocked:
+                            # #73: the topic message is saved, but its replies could not be read
+                            # (hidden until you post, or the tab switched off). Report it honestly.
+                            report.record_missed(f"{item.title} (replies)", item.blocked_reason)
                     course.items.append(item)
                 self.progress.course_finished()
             except TokenRejected:
