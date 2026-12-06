@@ -311,6 +311,9 @@ class Passage:
     item: CourseItem
     snippet: str
     score: float
+    # S3-13: how it matched: "exact words", "similar meaning" or "exact words + meaning".
+    match: str = ""
+    key: str = ""  # the item's search_index.item_key(), so results from two rankings can be merged
 
     def source(self) -> str:
         """'<course> / <title>', so every result names where it came from (FR-06 scenario 1)."""

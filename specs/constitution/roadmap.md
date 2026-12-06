@@ -12,5 +12,8 @@ The order of work, as a product (the team picks what goes into each sprint):
 
 Sprint 3 adds OCR for scanned PDFs and images of text (S3-12), run on the user's computer and optional to install.
 
-Icebox (maybe never): instructor features (several courses and sections), search by meaning,
-text from PowerPoint and Excel.
+Sprint 3 also adds search by meaning (S3-13): a small embedding model, run on the user's computer and
+optional to install, so a search finds passages by meaning as well as by exact words.
+
+Icebox (maybe never): instructor features (several courses and sections), text from PowerPoint and
+Excel.

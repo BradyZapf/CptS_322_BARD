@@ -22,6 +22,7 @@ from .canvas_connection import (
 )
 from .models import Assignment, Course, CourseFile, CourseItem, Discussion, FileStatus
 from .search_index import SearchIndex
+from .semantic import INSTALL_HINT, Embedder, UpdateResult, VectorIndex, load_embedder
 from .sync_progress import SyncProgress
 from .sync_report import SyncReport
 from .user import secure_dir
@@ -52,17 +53,34 @@ def unique_name(name: str, item_id: int) -> str:
     return f"{stem}-{item_id}{dot}{ext}"
 
 
+_NOT_LOADED = object()
+
+
+def describe_meaning_update(result: UpdateResult) -> str:
+    """S3-13c. The report's one line about search by meaning after a sync or a rebuild."""
+    if result.rebuilt:
+        return (f"Search by meaning: rebuilt, {result.items_embedded} items "
+                f"({result.passages_embedded} passages) embedded.")
+    if result.items_embedded:
+        return (f"Search by meaning: embedded {result.items_embedded} new or changed items "
+                f"({result.passages_embedded} passages); {result.items_unchanged} unchanged.")
+    return f"Search by meaning: up to date ({result.items_unchanged} items)."
+
+
 GIVE_UP_AFTER = 2  # a Canvas that is down fails every course; stop waiting through retries for each
 
 
 class SyncCoursework:
     def __init__(self, connection: CanvasConnection, archive_dir: str | os.PathLike,
-                 progress: Callable[[str], None] | None = None):
-        """`progress` gets one line of text at a time while the sync runs (S2-03)."""
+                 progress: Callable[[str], None] | None = None,
+                 embedder: Embedder | None | object = _NOT_LOADED):
+        """`progress` gets one line of text at a time while the sync runs (S2-03). `embedder` is
+        for tests (S3-13); left out, the real model is used if it is installed."""
         self.progress = SyncProgress(progress)
         self.connection = connection
         self.archive = Path(archive_dir)
         self.index = SearchIndex(self.archive / "index.db")
+        self.embedder = embedder
 
     def sync(self, term: str | None = None) -> SyncReport:
         report = SyncReport()
@@ -130,8 +148,30 @@ class SyncCoursework:
                 report.record_missed(course.code, TOKEN_REJECTED)
                 return report
 
+        # S3-13c updateVectors(): embed what is new or changed, so search by meaning finds it
+        self._update_meaning_index(report)
+
         # 1.1.4 summarize() happens in the UI, which calls report.summarize()
         return report
+
+    def _update_meaning_index(self, report: SyncReport) -> None:
+        """S3-13c. Optional: without the model, the sync is exactly as before and the report
+        says how to turn search by meaning on. A failure here never undoes the sync."""
+        if self.embedder is _NOT_LOADED:
+            embedder, reason = load_embedder()
+        else:
+            embedder, reason = self.embedder, INSTALL_HINT  # type: ignore[assignment]
+        if embedder is None:
+            report.meaning_note = reason or INSTALL_HINT
+            return
+        try:
+            result = VectorIndex(self.archive / "index.db").update(
+                embedder, progress=self.progress.message)  # type: ignore[arg-type]
+        except Exception as e:
+            report.meaning_note = (f"Search by meaning was not updated: {e}. Your coursework is "
+                                   "saved, and the next sync tries again.")
+            return
+        report.meaning_note = describe_meaning_update(result)
 
     def _note_part_outcomes(self, course: Course, report: SyncReport) -> None:
         """What each tab answered, for the coverage report. A connection that does not say (the

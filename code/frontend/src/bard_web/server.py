@@ -30,6 +30,7 @@ from flask import Flask, Response, abort, redirect, render_template_string, send
 
 from bard.exporter import Exporter
 from bard.search_index import SearchIndex
+from bard.semantic import Embedder
 from bard_web.archive import course_folders, read_course
 from bard_web.export import build_document, course_items
 
@@ -121,6 +122,10 @@ _CSS = (
     "    .search-results ol { padding-left: 1.5rem; }\n"
     "    .search-results .source { font-size: .85rem; color: #555; }\n"
     "    .search-message { color: #555; font-style: italic; }\n"
+    "    .search-results .match { font-size: .8rem; color: #555; border: 1px solid #ccc;"
+    " border-radius: 3px; padding: 0 .3rem; margin-left: .3rem; }\n"
+    "    .exact-toggle { margin-left: .5rem; font-size: .9rem; }\n"
+    "    .meaning-note { color: #555; font-size: .85rem; }\n"
     "    .export-link { font-size: .9rem; }\n"
     "    .export-list { list-style: none; padding-left: 0; }\n"
     "    .export-list li { margin: .2rem 0; }\n"
@@ -133,15 +138,18 @@ _CSS = (
 )
 
 
-def _page(title: str, body: str, base: str = "", search_query: str = "") -> str:
+def _page(title: str, body: str, base: str = "", search_query: str = "", exact: bool = False) -> str:
     """Wrap body HTML in a minimal HTML5 shell with an optional search form."""
     safe_title = html.escape(title)
     safe_query = html.escape(search_query)
+    checked = " checked" if exact else ""
     search_form = (
         f'<form class="search-form" action="{base}/search" method="get">\n'
         f'  <input type="search" name="q" value="{safe_query}"'
         '   placeholder="Search your archive..." aria-label="Search">\n'
         '  <button type="submit">Search</button>\n'
+        f'  <label class="exact-toggle"><input type="checkbox" name="exact" value="1"{checked}>'
+        ' Exact words only</label>\n'
         '</form>\n'
     ) if base else ""
     return (
@@ -231,10 +239,14 @@ _SEARCH_RESULTS_TMPL = """\
     <li>
       <a href="{{ r.href }}">{{ r.title }}</a>
       <span class="source"> &mdash; {{ r.source }}</span>
+      {% if r.match %}<span class="match">{{ r.match }}</span>{% endif %}
       {% if r.snippet %}<br><small>{{ r.snippet }}</small>{% endif %}
     </li>
   {% endfor %}
   </ol>
+{% endif %}
+{% if note %}
+  <p class="meaning-note">{{ note }}</p>
 {% endif %}
 """
 
@@ -359,12 +371,18 @@ class WebServer:
     """
 
     def __init__(self, storage_path: Path, port: int = 5000, host: str = "127.0.0.1",
-                 secret: str | None = None) -> None:
+                 secret: str | None = None, embedder: Embedder | None = None) -> None:
+        """`embedder` is for tests (S3-13); left out, search loads the real model if installed."""
         self.storage_path = Path(storage_path)
         self.port = port
         self.host = host
         self.secret = secret or secrets.token_hex(32)
+        self.embedder = embedder
         self.app = self._build_app()
+
+    def _search_index(self) -> SearchIndex:
+        path = self.storage_path / "index.db"
+        return SearchIndex(path) if self.embedder is None else SearchIndex(path, embedder=self.embedder)
 
     def url(self) -> str:
         """The base URL including the secret."""
@@ -509,16 +527,23 @@ class WebServer:
         def search() -> str:
             from flask import request as flask_request
             q = flask_request.args.get("q", "").strip()
+            exact = flask_request.args.get("exact", "") == "1"
             message = ""
+            note = ""
             results: list[dict] = []
 
             if not q:
                 message = "Enter a search term."
             else:
+                index = self._search_index()
                 try:
-                    passages = SearchIndex(storage / "index.db").search(q)
+                    passages = index.search(q, mode="exact" if exact else "hybrid")
                 except Exception:
                     passages = []
+                if not exact:
+                    # S3-13: one line when search by meaning is off, so keyword-only results
+                    # are not mistaken for it
+                    note = index.meaning_off_reason() or ""
 
                 if not passages:
                     message = "Nothing in your archive matches that."
@@ -529,6 +554,8 @@ class WebServer:
                             "source": html.escape(p.source()),
                             "snippet": html.escape(p.snippet),
                             "href": f"{base}/item/{p.item.local_path}",
+                            # a label only when both kinds of search ran
+                            "match": "" if exact or note else html.escape(p.match),
                         })
 
             body = render_template_string(
@@ -536,8 +563,9 @@ class WebServer:
                 base=base,
                 message=message,
                 results=results,
+                note=html.escape(note),
             )
-            return _page("Search", body, base=base, search_query=q)
+            return _page("Search", body, base=base, search_query=q, exact=exact)
 
         @app.route(f"{base}/export.js")
         def export_js() -> Response:

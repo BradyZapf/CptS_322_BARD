@@ -1,10 +1,12 @@
-"""SearchIndex: fast search over the archive (FR-06, NFR-04).
+"""SearchIndex: fast search over the archive (FR-06, FR-11, NFR-04).
 
 SearchIndex 1 <>-- 0..* CourseItem (aggregation): the index points at items but does not own
 them. Deleting the index (index.db) never deletes coursework; it can always be rebuilt from
 the .md files.
 
-Uses SQLite FTS5. It is built into Python's sqlite3, so nothing to install.
+Keyword search uses SQLite FTS5. It is built into Python's sqlite3, so nothing to install.
+Search by meaning (S3-13) uses the VectorIndex in the same index.db when the optional model is
+installed; search() merges the two. Without the model, search is keyword only, as before.
 """
 
 from __future__ import annotations
@@ -15,6 +17,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 
 from .models import CourseItem, Page, Passage
+from .semantic import Embedder, MeaningHit, VectorIndex, load_embedder
 
 # body is column 3: snippet() below picks its passage from that column.
 SCHEMA = ("create virtual table if not exists docs using fts5("
@@ -34,9 +37,38 @@ def quote_query(query: str) -> str:
     return " ".join('"' + word.replace('"', '""') + '"' for word in query.split())
 
 
+# S3-13d. How search() ranks: "hybrid" merges keyword and meaning, "exact" is keyword only (the
+# search before S3-13), "meaning" is meaning only.
+MODES = ("hybrid", "exact", "meaning")
+MATCH_EXACT = "exact words"
+MATCH_MEANING = "similar meaning"
+MATCH_BOTH = "exact words + meaning"
+RRF_K = 60  # reciprocal rank fusion: the usual constant; it needs no tuning per archive
+CANDIDATES = 50  # how many results of each kind the fusion looks at
+SNIPPET_CHARS = 300
+_NOT_LOADED = object()
+
+
+def _rrf(rank: int) -> float:
+    """Reciprocal rank fusion: rank 1 is worth 1/61, rank 2 1/62, ... Summed over both lists."""
+    return 1.0 / (RRF_K + rank)
+
+
+def _short(text: str, limit: int = SNIPPET_CHARS) -> str:
+    """A real passage, shortened at a word: the snippet of a match by meaning."""
+    text = " ".join(text.split())
+    if len(text) <= limit:
+        return text
+    return text[:limit].rsplit(" ", 1)[0] + "..."
+
+
 class SearchIndex:
-    def __init__(self, index_path: str | os.PathLike):
+    def __init__(self, index_path: str | os.PathLike, embedder: Embedder | None | object = _NOT_LOADED):
+        """`embedder` is for tests (a fake) and callers that already loaded one. Left out, the
+        real model is loaded on the first search by meaning, if it is installed."""
         self.index_path = Path(index_path)
+        self._embedder = embedder
+        self._embedder_reason = ""
 
     def _connect(self) -> sqlite3.Connection:
         self.index_path.parent.mkdir(parents=True, exist_ok=True)
@@ -74,9 +106,27 @@ class SearchIndex:
             db.close()
         item.first_seen = datetime.fromisoformat(seen_at)
 
-    def search(self, query: str, limit: int = 10) -> list[Passage]:
-        """FR-06. Best matches first. Each Passage names its source. If nothing matches,
-        return an empty list. Never pad it with unrelated passages."""
+    def search(self, query: str, limit: int = 10, mode: str = "hybrid") -> list[Passage]:
+        """FR-06, FR-11. Best matches first. Each Passage names its source and says how it
+        matched. If nothing matches, return an empty list. Never pad it with unrelated passages.
+
+        "hybrid" (the default) merges the keyword and meaning rankings; with no model or no
+        vector index it is keyword search, and meaning_off_reason() says why. "exact" is
+        keyword only. "meaning" is meaning only (empty when search by meaning is off)."""
+        if mode not in MODES:
+            raise ValueError(f"mode must be one of {', '.join(MODES)}, not {mode!r}")
+        if mode == "exact":
+            return self._keyword(query, limit)
+        keyword = [] if mode == "meaning" else self._keyword(query, CANDIDATES)
+        meaning = self._meaning(query)
+        if mode == "meaning":
+            return [self._meaning_passage(hit, MATCH_MEANING, hit.similarity) for hit in meaning[:limit]]
+        if not meaning:
+            return keyword[:limit]
+        return self._fuse(query, keyword, meaning)[:limit]
+
+    def _keyword(self, query: str, limit: int) -> list[Passage]:
+        """The FTS5 search, exactly as before S3-13."""
         match = quote_query(query)
         if not match:
             return []
@@ -84,7 +134,7 @@ class SearchIndex:
         try:
             rows = db.execute(
                 "select course, title, body, item_id, path, "
-                "snippet(docs, 3, '', '', '...', 20), bm25(docs) "
+                "snippet(docs, 3, '', '', '...', 20), bm25(docs), key "
                 "from docs where docs match ? order by bm25(docs) limit ?",
                 (match, limit)).fetchall()
         finally:
@@ -92,5 +142,68 @@ class SearchIndex:
         # CourseItem is abstract; a Page carries everything source() needs.
         return [Passage(item=Page(item_id=int(item_id), title=title, course_code=course,
                                   local_path=path, body=body),
-                        snippet=" ".join(snippet.split()), score=-rank)  # bm25: lower is better, so flip it
-                for course, title, body, item_id, path, snippet, rank in rows]
+                        snippet=" ".join(snippet.split()), score=-rank,  # bm25: lower is better, so flip it
+                        match=MATCH_EXACT, key=key)
+                for course, title, body, item_id, path, snippet, rank, key in rows]
+
+    def embedder(self) -> Embedder | None:
+        if self._embedder is _NOT_LOADED:
+            self._embedder, self._embedder_reason = load_embedder()
+        return self._embedder  # type: ignore[return-value]
+
+    def meaning_off_reason(self) -> str | None:
+        """None when search by meaning is on; otherwise one line saying why it is off and what
+        turns it on. The CLI and the web page show it under keyword results."""
+        embedder = self.embedder()
+        if embedder is None:
+            return self._embedder_reason or "Search by meaning is off."
+        vectors = VectorIndex(self.index_path)
+        if vectors.passage_count() == 0:
+            return ("Search by meaning has no index yet: run  bard sync  "
+                    "(or  bard semantic rebuild ) to build it")
+        if vectors.model() != embedder.model_name:
+            return ("Search by meaning was built with another model: run  bard semantic rebuild ")
+        return None
+
+    def _meaning(self, query: str) -> list[MeaningHit]:
+        if not query.strip() or self.meaning_off_reason() is not None:
+            return []
+        try:
+            return VectorIndex(self.index_path).search(self.embedder(), query, CANDIDATES)  # type: ignore[arg-type]
+        except Exception as e:  # the model failed on this query: keyword results still show
+            self._embedder_reason = f"Search by meaning failed on that search: {e}"
+            self._embedder = None
+            return []
+
+    @staticmethod
+    def _meaning_passage(hit: MeaningHit, match: str, score: float) -> Passage:
+        c = hit.chunk
+        return Passage(item=Page(item_id=int(c.key.rsplit("/", 1)[-1]), title=c.title,
+                                 course_code=c.course, local_path=c.path),
+                       snippet=_short(c.text), score=score, match=match, key=c.key)
+
+    def _fuse(self, query: str, keyword: list[Passage], meaning: list[MeaningHit]) -> list[Passage]:
+        """Reciprocal rank fusion of the two rankings, one result per item. An item that matched
+        the keywords keeps its keyword snippet (it shows the words). Items whose text holds the
+        whole query, as typed, come first, so an exact phrase is never outranked."""
+        scores: dict[str, float] = {}
+        for rank, p in enumerate(keyword, start=1):
+            scores[p.key] = scores.get(p.key, 0.0) + _rrf(rank)
+        for rank, hit in enumerate(meaning, start=1):
+            scores[hit.chunk.key] = scores.get(hit.chunk.key, 0.0) + _rrf(rank)
+        by_meaning = {hit.chunk.key: hit for hit in meaning}
+        phrase = " ".join(query.lower().split())
+        results: list[Passage] = []
+        for p in keyword:
+            p.score = scores[p.key]
+            p.match = MATCH_BOTH if p.key in by_meaning else MATCH_EXACT
+            results.append(p)
+        seen = {p.key for p in keyword}
+        results += [self._meaning_passage(hit, MATCH_MEANING, scores[key])
+                    for key, hit in by_meaning.items() if key not in seen]
+
+        def holds_phrase(p: Passage) -> bool:
+            text = " ".join(f"{p.item.title} {getattr(p.item, 'body', '')}".lower().split())
+            return bool(phrase) and phrase in text
+
+        return sorted(results, key=lambda p: (not holds_phrase(p), -p.score))

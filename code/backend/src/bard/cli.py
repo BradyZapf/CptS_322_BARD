@@ -4,7 +4,8 @@
     python -m bard disconnect       FR-01  (S2-17)
     python -m bard sync [--term T]  FR-02  (S1-00 + S1-02a, S1-02b)
     python -m bard due              FR-07  (S1-03)
-    python -m bard search "late policy"   FR-06  (S1-04)
+    python -m bard search "late policy" [--exact | --meaning]   FR-06, FR-11  (S1-04, S3-13)
+    python -m bard semantic download|rebuild|status           FR-11  (S3-13)
     python -m bard erase            FR-10  (S1-05)
 """
 
@@ -19,7 +20,8 @@ import requests
 
 from .coverage_report import build_coverage, render
 from .search_index import SearchIndex
-from .sync import TOKEN_REJECTED, SyncCoursework
+from .semantic import MODEL_NAME, VectorIndex, download_model, load_embedder, model_dir
+from .sync import TOKEN_REJECTED, SyncCoursework, describe_meaning_update
 from .user import User
 
 REVOKE_HINT = "Also revoke the token in Canvas: Account > Settings > Approved Integrations."
@@ -149,6 +151,68 @@ def erase(user: User) -> int:
     return 1
 
 
+def search(user: User, query: str, mode: str) -> int:
+    """FR-06, FR-11. Hybrid by default; --exact is keyword only, --meaning meaning only."""
+    index = SearchIndex(user.storage_path / "index.db")
+    hits = index.search(query, mode=mode)
+    # The "how it matched" label only means something when both kinds of search ran.
+    reason = index.meaning_off_reason() if mode != "exact" and query.strip() else None
+    if not hits:
+        print("Nothing in your archive matches that.")
+    for h in hits:
+        how = f"  ({h.match})" if mode != "exact" and reason is None and h.match else ""
+        print(f"[{h.source()}]{how}\n  {h.snippet}\n")
+    if reason:
+        print(reason)
+        return 1 if mode == "meaning" else 0
+    return 0
+
+
+def semantic(user: User, action: str) -> int:
+    """S3-13. `download` is the only command that fetches the model (rules 2 and 6: once, on
+    request, never during a sync or a search). `rebuild` embeds the whole archive again.
+    `status` says whether search by meaning is on."""
+    if action == "download":
+        try:
+            import fastembed  # noqa: F401  (only to check the extra is there before saying anything)
+        except ImportError:
+            print("Search by meaning is not installed. Install it with: pip install .[semantic]")
+            return 1
+        print(f"Downloading the search-by-meaning model {MODEL_NAME} (about 67 MB) to {model_dir()}.\n"
+              "This is the only time BARD downloads it; your coursework is not sent anywhere.")
+        try:
+            where = download_model()
+        except ImportError:
+            print("Search by meaning is not installed. Install it with: pip install .[semantic]")
+            return 1
+        except Exception as e:
+            print(f"Could not download the model: {e}")
+            return 1
+        print(f"Done: the model is in {where}. Run  bard semantic rebuild  (or the next  bard sync ) "
+              "to index your archive.")
+        return 0
+    embedder, reason = load_embedder()
+    vectors = VectorIndex(user.storage_path / "index.db")
+    if action == "status":
+        if embedder is None:
+            print(reason)
+            return 0
+        built_with = vectors.model()
+        print(f"Search by meaning is on: model {embedder.model_name}, {vectors.passage_count()} passages "
+              f"indexed{'' if built_with in (None, embedder.model_name) else ' (built with another model: run  bard semantic rebuild )'}.")
+        return 0
+    # rebuild
+    if embedder is None:
+        print(reason)
+        return 1
+    if not (user.storage_path / "index.db").exists():
+        print("Nothing to index yet: run  bard sync  first.")
+        return 1
+    result = vectors.update(embedder, force=True, progress=show_progress)
+    print(describe_meaning_update(result))
+    return 0
+
+
 def main(argv: list[str] | None = None) -> int:
     p = argparse.ArgumentParser(prog="bard", description="Your Canvas coursework, on your computer.")
     sub = p.add_subparsers(dest="cmd", required=True)
@@ -160,6 +224,14 @@ def main(argv: list[str] | None = None) -> int:
     sub.add_parser("due")
     q = sub.add_parser("search")
     q.add_argument("query")
+    how = q.add_mutually_exclusive_group()
+    how.add_argument("--exact", dest="mode", action="store_const", const="exact",
+                     help="exact words only (keyword search)")
+    how.add_argument("--meaning", dest="mode", action="store_const", const="meaning",
+                     help="by meaning only")
+    q.set_defaults(mode="hybrid")
+    m = sub.add_parser("semantic", help="search by meaning: download the model, rebuild, status")
+    m.add_argument("action", choices=["download", "rebuild", "status"])
     sub.add_parser("erase")
     a = p.parse_args(argv)
 
@@ -177,11 +249,9 @@ def main(argv: list[str] | None = None) -> int:
                 when = f"{due:%a %m-%d %H:%M}" if due else "no due date"
                 print(f"{when}  {asg.course_code}  {asg.title}")
         elif a.cmd == "search":
-            hits = SearchIndex(user.storage_path / "index.db").search(a.query)
-            if not hits:
-                print("Nothing in your archive matches that.")
-            for h in hits:
-                print(f"[{h.source()}]\n  {h.snippet}\n")
+            return search(user, a.query, a.mode)
+        elif a.cmd == "semantic":
+            return semantic(user, a.action)
         elif a.cmd == "erase":
             return erase(user)
     except NotImplementedError as e:

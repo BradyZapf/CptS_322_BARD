@@ -20,6 +20,8 @@ class SyncReport:
         # What a tab really answered, {(course code, part): ("blocked" | "empty", reason)}; only
         # what the items cannot show. Filled by the sync, read by the coverage report.
         self.part_outcomes: dict[tuple[str, str], tuple[str, str]] = {}
+        # S3-13c: one line about search by meaning (updated, or off and how to turn it on).
+        self.meaning_note = ""
 
     def record_saved(self, what: str) -> None:
         self.entries.append(what)
@@ -36,4 +38,6 @@ class SyncReport:
             lines.append(f"Could not get {len(self.missed)}:")
             for reason, n in Counter(r for _, r in self.missed).most_common():
                 lines.append(f"  {n} x {reason}")
+        if self.meaning_note:
+            lines.append(self.meaning_note)
         return "\n".join(lines)

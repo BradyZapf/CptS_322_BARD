@@ -53,6 +53,31 @@ jobs:
       # --cov-fail-under=92; conftest.py fails the run on an unexpected skip.
       - run: pytest -q
 
+  # Search by meaning (S3-13) with the real model, on one OS. The other jobs use the
+  # hand-written FakeEmbedder; this one installs the [semantic] extra, downloads the model the
+  # way a user does (bard semantic download), and runs the tests marked real_model plus the
+  # evaluation script, so a model that stops finding paraphrases fails the build.
+  semantic:
+    needs: lint
+    runs-on: ubuntu-latest
+    env:
+      BARD_MODEL_DIR: ${{ github.workspace }}/.bard-models
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+          cache: pip
+          cache-dependency-path: pyproject.toml
+      - uses: actions/cache@v4             # the ~67 MB model, so it is not downloaded every run
+        with:
+          path: .bard-models
+          key: bard-model-bge-small-en-v1.5
+      - run: pip install -e ".[dev,semantic]"
+      - run: bard semantic download
+      - run: pytest -m real_model --no-cov -q
+      - run: python scripts/eval_search.py
+
   # Secret scanning: gitleaks on every pull request and every push to main.
   # Config and the test-fixture allowlist live in .gitleaks.toml (issue #97).
   gitleaks:
