@@ -9,13 +9,13 @@ Every check in `validation.md` has a test; the full suite passes with and withou
 
 ## Next
 
-1. **Run the real model once** (it could not be downloaded where this was built):
-   `pip install -e .[dev,semantic]`, `bard semantic download`, then
-   `python scripts/eval_search.py` and `pytest -m real_model --no-cov`. Record the numbers in
+1. **Real model results** (CI `semantic` job on PR #113): hybrid recall@5 0.89 on paraphrases
+   (keyword 0.00), 1.00 on exact terms, no results for any no-answer query. Recorded in
    `docs/Reports/03_TestPlan.md` (TC-12).
-2. **Check `MIN_SIMILARITY`** for `bge-small-en-v1.5` (0.62 in `semantic.py`). The script prints
-   the highest score of a no-answer query and the lowest score of a right answer; the floor must
-   sit between them. If it does not, change the number (a tuning number: the story owner's call).
+2. **Choose `MIN_SIMILARITY`** for `bge-small-en-v1.5`. It is 0.62 now. On the evaluation set,
+   no-answer queries reach 0.574 and the weakest right answer is 0.601. 0.59 would find those
+   last two paraphrases but leaves a thin margin against unrelated passages on a real archive.
+   This is a tuning number and the story owner's call.
 3. **Try it on a real archive** (read-only, throwaway `BARD_HOME`, see AGENTS.md section 4): the
    first `bard sync` embeds everything, so note how long it takes.
 4. **Redraw the diagrams**: `VectorIndex` and `Embedder` on the class diagram, `updateVectors()`
