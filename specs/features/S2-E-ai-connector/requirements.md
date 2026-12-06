@@ -1,0 +1,82 @@
+# S2-E Read-only stdio MCP connector: requirements
+
+**Covers:** FR-09
+
+**Issue:** #75
+
+**User story.** As a student running my own desktop AI app, I want it to read my BARD archive
+directly over a pipe so that I do not have to paste anything myself, and I want it to be unable
+to change anything in Canvas or on disk.
+
+**Gherkin:** `features/my_own_ai_tool_reading_the_archive.feature`.
+
+## What it is
+
+A read-only stdio MCP server. The user's own AI app starts BARD itself and talks to it over a
+pipe (stdin/stdout). No network port is opened, so there is no token on this path (NFR-05 is
+about the web page only). Every tool reads what is already in the archive folder; none writes
+anything, and none talks to Canvas.
+
+Built on the official MCP Python SDK (the `mcp` package). The new dependency is approved with
+this pull request (tech-stack.md lists it already). The connector works without the #45 guide
+file and uses it once #45 lands; it does not wait on #45.
+
+## The nine tools (all read-only)
+
+- `list_courses` — every course in the archive. Optional `name` filter (case-insensitive
+  substring over the course code).
+- `list_assignments` — assignments across the archive. Optional `course` filter (course code)
+  and optional `due_within_days` ("due in the next N days", from now).
+- `list_announcements` — announcements across the archive. Optional `course` filter.
+- `search` — the same FTS5 search the CLI and web page use (`SearchIndex.search`), each result
+  naming its source. Empty list when nothing matches; never pad with unrelated passages.
+- `read_document` — the text of one archived document named by its archive-relative path. A
+  path outside the archive, or one containing `..`, is refused.
+- `course_materials` — the modules of one course in Canvas order (as `Module.to_text` saved
+  them), so the AI sees the course the way the student does.
+- `get_syllabus` — the syllabus of one course (saved as a page titled "Syllabus"), or a plain
+  "no syllabus saved" message.
+- `list_files` — the files in the archive. Optional `status` filter: `saved`, `blocked`,
+  `failed`, `unreadable`. Only statuses that can be told from disk are reported; see the
+  honest-reporting note below.
+- `archive_status` — last sync (the newest file time in the archive), course/item/file counts,
+  and what is missing, stated honestly.
+
+## Acceptance criteria
+
+- Each of the nine tools returns correct data read from the archive folder.
+- `read_document` refuses any path outside the archive (plain `..`, encoded `..`, an absolute
+  path, a symlink target) and returns no content for it.
+- No tool writes, creates or deletes anything: a test runs every tool and asserts the archive
+  tree is byte-for-byte unchanged, and the connector opens no file for writing.
+- No tool imports or calls `CanvasConnection`: the connector only reads local files and the
+  index.
+- `search` returns the same passages as `SearchIndex.search`, empty when nothing matches.
+- `list_assignments` with `due_within_days=N` returns only assignments due within N days from
+  now, soonest first.
+- `archive_status` reports "unknown", not "zero", for anything disk cannot prove (honest
+  reporting, mission rule 8).
+- The tool methods are plain Python, tested without the MCP SDK installed. `serve()` wires them
+  to an `mcp.server.Server` over stdio; importing `mcp` is lazy so the rest of BARD and the
+  tests do not need it.
+
+## Honest reporting (mission rule 8)
+
+The archive on disk does not record every file's final status. `list_files` and
+`archive_status` report only what disk proves:
+
+- A file present under a course's `files/` folder was `saved`.
+- A PDF or Word file with no `.md` sidecar beside it is reported `unreadable` (its text could
+  not be extracted at sync time).
+- `blocked` and `failed` files leave nothing on disk, so they cannot be listed from disk alone;
+  the tools say this plainly rather than reporting zero. A future sync-manifest (its own story)
+  would let them be listed.
+
+## Depends on / provides
+
+- Reads: the archive folder written by the sync (`<course>/{assignments,pages,announcements,
+  modules,files}/`), and `index.db` via `SearchIndex`. Reuses `bard_web.archive.read_course`
+  and `bard_web.modules.parse_module_md` for reading the archive, and `bard.models` /
+  `bard.search_index` for types and search.
+- Provides: the `AiConnector` class and a `bard-mcp` console entry point.
+- Changes `models.py`: none.

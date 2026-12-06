@@ -26,6 +26,12 @@ venv/
 env/
 *.egg-info/
 
+# Coverage (pytest-cov, issue #97)
+.coverage
+.coverage.*
+coverage.xml
+htmlcov/
+
 # Env / secrets
 .env
 .env.*
