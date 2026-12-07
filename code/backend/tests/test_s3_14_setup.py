@@ -421,7 +421,7 @@ def test_linux_schedule_writes_owner_only_files_without_a_token(scheduled_home, 
     log = home / ".bard/sync.log"
     text = service.read_text() + timer.read_text()
     interpreter = str(schedule.interpreter_path())
-    assert f"{interpreter} -m bard sync --quiet" in text
+    assert f'"{interpreter}" -m bard sync --quiet' in text
     assert TOKEN not in text and TOKEN not in log.read_text()
     if sys.platform != "win32":  # POSIX file modes do not apply on Windows
         assert stat.S_IMODE(log.stat().st_mode) == 0o600
@@ -752,3 +752,43 @@ def test_cli_schedule_off_records_off_when_no_windows_task_exists(tmp_path, monk
 
     assert user.load_choices().schedule == "off"
     assert capsys.readouterr().out == "off\n"
+
+
+def test_systemd_and_cron_are_correct_for_a_path_with_a_space(scheduled_home, monkeypatch):
+    # #111/#6: an interpreter or log path with a space must stay one argument. systemd ExecStart
+    # takes double-quoted args; cron takes shlex.quote. Without quoting, "Program Files" splits
+    # into two tokens and the scheduled sync runs the wrong command.
+    import shlex
+    home, _ = scheduled_home
+    spaced_home = home / "User Name"  # a home dir with a space, so the log path has one too
+    interpreter = Path("/opt/Program Files/bard/python")
+    monkeypatch.setattr(schedule, "interpreter_path", lambda: interpreter)
+    monkeypatch.setattr(schedule, "home_dir", lambda: spaced_home)
+
+    service = schedule._linux_service()
+    cron = schedule._cron_line("daily")
+    log = schedule._log_path()
+
+    assert " " in str(log)  # the log path really does contain a space
+
+    # systemd: the interpreter is one double-quoted token on ExecStart; the log in append:
+    # directives is read to end of line, so a space there is fine unquoted.
+    assert '"/opt/Program Files/bard/python" -m bard sync --quiet' in service
+    assert f"append:{log}" in service
+
+    # cron: the whole command parses back to the exact argv, with the log as one redirect target.
+    command, _, redirect = cron.partition(">>")
+    assert shlex.split(command)[-5:] == [
+        "/opt/Program Files/bard/python", "-m", "bard", "sync", "--quiet",
+    ]
+    assert shlex.split(redirect.replace("2>&1", "").replace(schedule._TAG, ""))[0] == str(log)
+
+
+def test_cron_line_quoting_round_trips_through_the_shell():
+    # The quoted cron command must parse back to the exact argv a shell would run.
+    import shlex
+    line = ("'/opt/Program Files/bard/python' -m bard sync --quiet "
+            ">> '/home/a b/.bard/sync.log' 2>&1")
+    assert shlex.split(line)[:5] == [
+        "/opt/Program Files/bard/python", "-m", "bard", "sync", "--quiet",
+    ]

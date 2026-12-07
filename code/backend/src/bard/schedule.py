@@ -5,9 +5,11 @@ from __future__ import annotations
 import json
 import os
 import platform
+import shlex
 import shutil
 import subprocess
 import sys
+from collections.abc import Callable
 from contextlib import suppress
 from pathlib import Path
 
@@ -104,8 +106,17 @@ def _linux_paths() -> tuple[Path, Path]:
     return folder / _SERVICE, folder / _TIMER
 
 
-def _command() -> str:
-    return f"{interpreter_path()} -m bard sync --quiet"
+def _command(quote: Callable[[str], str]) -> str:
+    """The scheduled command line, with the interpreter path quoted by `quote` so a path
+    containing a space stays one argument. systemd wants double quotes; cron wants shlex.quote."""
+    return f"{quote(str(interpreter_path()))} -m bard sync --quiet"
+
+
+def _systemd_quote(value: str) -> str:
+    """Double-quote a value for a systemd unit so a path with a space is one argument. systemd
+    unquotes C-style escapes, so backslashes and embedded quotes are escaped."""
+    escaped = value.replace("\\", "\\\\").replace('"', '\\"')
+    return f'"{escaped}"'
 
 
 def _linux_service() -> str:
@@ -115,7 +126,7 @@ Description=BARD automatic Canvas sync
 
 [Service]
 Type=oneshot
-ExecStart={_command()}
+ExecStart={_command(_systemd_quote)}
 StandardOutput=append:{log}
 StandardError=append:{log}
 """
@@ -137,7 +148,7 @@ WantedBy=timers.target
 
 def _cron_line(every: str) -> str:
     expression = "0 8 * * *" if every == "daily" else "0 8 * * 1"
-    return f"{expression} {_command()} >> {_log_path()} 2>&1 {_TAG}"
+    return f"{expression} {_command(shlex.quote)} >> {shlex.quote(str(_log_path()))} 2>&1 {_TAG}"
 
 
 def _read_crontab() -> str:
