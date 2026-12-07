@@ -308,7 +308,7 @@ class WebServer:
                                        "due": "", "posted": "", "first_seen": "",
                                        "original": "", "original_name": ""}
             if code and (storage / code).is_dir() and not code.startswith("."):
-                view = read_course_view(storage, code)
+                view = read_course_view(storage, code, check_files=False)
                 crumbs.append((code, f"{base}/course/{_path_url(code)}"))
                 item = next((i for i in view.items
                              if local_path in (i.local_path, i.text_path)), None)
@@ -385,7 +385,7 @@ class WebServer:
 
         @app.route(f"{base}/coverage")
         def coverage() -> str:
-            views = all_course_views(storage)
+            views = all_course_views(storage, check_files=True)
             kinds = [(kind, KIND_LABELS[kind]) for _, kind, _ in KINDS]
             rows = []
             problems = []

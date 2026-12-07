@@ -13,6 +13,7 @@ from __future__ import annotations
 
 import re
 import sqlite3
+import threading
 from dataclasses import dataclass, field
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
@@ -193,22 +194,44 @@ def _sync_times(course_dir: Path) -> tuple[datetime | None, datetime | None]:
     return as_dt(started), as_dt(newest)
 
 
+# _file_status results, so a file is read once per page run, not on every page load. Keyed on
+# the file's size and modification time, so a re-downloaded file is read again. A text copy
+# that appears later is seen before the cache is asked.
+_STATUS_CACHE: dict[tuple[str, int, int], tuple[str, str]] = {}
+_STATUS_CACHE_LOCK = threading.Lock()
+
+
 def _file_status(path: Path, text_path: Path) -> tuple[str, str]:
     """A saved file's status for the page: ("", "") when readable or not a PDF/Word file.
 
     A PDF or Word original with no text copy is checked again, read-only, so the page gives the
-    same reason the sync reported (a scan, a password, a damaged file)."""
+    same reason the sync reported (a scan, a password, a damaged file). That check reads the
+    whole file, so its answer is remembered until the file or its text copy changes."""
     if path.suffix.lower() not in _TEXT_COPY_SUFFIXES or text_path.is_file():
         return "", ""
+    try:
+        info = path.stat()
+    except OSError:
+        return "", ""
+    key = (str(path), info.st_size, info.st_mtime_ns)
+    with _STATUS_CACHE_LOCK:
+        if key in _STATUS_CACHE:
+            return _STATUS_CACHE[key]
     probe = CourseFile(item_id=0, title=path.name, course_code="")
     probe.check_still_readable(path)
-    if probe.status == FileStatus.UNREADABLE:
-        return str(FileStatus.UNREADABLE), probe.status_reason
-    return "", ""
+    status = ((str(FileStatus.UNREADABLE), probe.status_reason)
+              if probe.status == FileStatus.UNREADABLE else ("", ""))
+    with _STATUS_CACHE_LOCK:
+        _STATUS_CACHE[key] = status
+    return status
 
 
-def read_course_view(storage: Path, code: str, seen: dict[str, datetime] | None = None) -> CourseView:
-    """Everything the course page shows for one course folder."""
+def read_course_view(storage: Path, code: str, seen: dict[str, datetime] | None = None,
+                     check_files: bool = True) -> CourseView:
+    """Everything the course page shows for one course folder.
+
+    check_files=False skips the unreadable-file check (it reads PDFs), for pages that do not
+    show a file's status: the course list, Due next, an item's breadcrumb."""
     course_dir = storage / code
     seen = first_seen_times(storage) if seen is None else seen
     started, finished = _sync_times(course_dir)
@@ -232,7 +255,8 @@ def read_course_view(storage: Path, code: str, seen: dict[str, datetime] | None 
                 text_copy = path.with_name(path.name + ".md")
                 if text_copy.is_file():
                     item.text_path = text_copy.relative_to(storage).as_posix()
-                item.status, item.status_reason = _file_status(path, text_copy)
+                if check_files:
+                    item.status, item.status_reason = _file_status(path, text_copy)
             elif kind == "assignment":
                 item.due_date = due_date_of(path)
             elif kind == "discussion":
@@ -283,9 +307,10 @@ def _modules(course_dir: Path, view: CourseView) -> list[ModuleView]:
     return modules
 
 
-def all_course_views(storage: Path) -> list[CourseView]:
+def all_course_views(storage: Path, check_files: bool = False) -> list[CourseView]:
+    """Every course. File status only when asked: the course list and Due next do not show it."""
     seen = first_seen_times(storage)
-    return [read_course_view(storage, code, seen) for code in course_folders(storage)
+    return [read_course_view(storage, code, seen, check_files) for code in course_folders(storage)
             if not code.startswith(".")]
 
 
