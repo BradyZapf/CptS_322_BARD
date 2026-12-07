@@ -52,6 +52,8 @@ jobs:
       # pytest's own config (pyproject.toml) adds -rs, coverage and
       # --cov-fail-under=92; conftest.py fails the run on an unexpected skip.
       - run: pytest -q
+        env:
+          BARD_HANG_TIMEOUT: "45"
 
   # Search by meaning (S3-13) with the real model, on one OS. The other jobs use the
   # hand-written FakeEmbedder; this one installs the [semantic] extra, downloads the model the

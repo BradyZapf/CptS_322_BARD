@@ -14,6 +14,13 @@ import pytest
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
 
+# DIAGNOSTIC (temporary): when BARD_HANG_TIMEOUT is set, arm a faulthandler watchdog that
+# dumps every thread's stack and aborts after that many seconds. Used to locate a Windows-only
+# CI hang. Remove before merge.
+if os.environ.get("BARD_HANG_TIMEOUT"):
+    import faulthandler
+    faulthandler.dump_traceback_later(int(os.environ["BARD_HANG_TIMEOUT"]), exit=True)
+
 
 # Skip allowlist (issue #97). A test may be skipped only for one of these
 # reasons; the check matches on substring so the exact OS detail after the colon
