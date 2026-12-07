@@ -792,3 +792,39 @@ def test_cron_line_quoting_round_trips_through_the_shell():
     assert shlex.split(line)[:5] == [
         "/opt/Program Files/bard/python", "-m", "bard", "sync", "--quiet",
     ]
+
+
+def test_setup_scans_each_course_exactly_once_across_setup_and_report(tmp_path, monkeypatch, capsys):
+    # #111/#7: setup used to scan each course two-to-three times (estimate_all in the listing,
+    # estimate_all again in the time report, plus measure_rate). The single scan must be reused:
+    # _course_files runs once per course across the whole setup+report flow, even with the speed
+    # probe accepted. Without the fix, item_calls has repeated entries and this fails.
+    conn = SetupConnection()
+    user = User(tmp_path / "archive", tmp_path / "config.json")
+    saved = []
+    # all courses, all parts, then "y" to accept the one-file speed probe.
+    answers = iter(["all", "all", "y"])
+    monkeypatch.setattr(user, "load_connection", lambda: conn)
+    monkeypatch.setattr(user, "save_choices", saved.append)
+    monkeypatch.setattr("builtins.input", lambda _: next(answers))
+
+    assert cli.setup_choices(user) == 0
+
+    # Each course's file list is fetched once, not two or three times.
+    assert conn.item_calls == [(1, None), (2, None)]
+    assert conn.fetched == [10]  # the probe still downloads exactly one in-scope file
+    assert "(measured)" in capsys.readouterr().out
+
+
+def test_retime_recomputes_durations_from_a_cached_estimate_without_rescanning():
+    # retime turns the cached rough estimate into a measured one using only arithmetic: same
+    # bytes, new rate, no call back to Canvas.
+    conn = SetupConnection()
+    estimates, _ = setup.scan_courses(conn, conn.courses[:1])  # one scan
+    conn.item_calls.clear()
+
+    measured = setup.retime(estimates, rate=500.0)
+
+    assert conn.item_calls == []  # no rescan
+    assert measured[0].rate_measured is True
+    assert measured[0].estimated_seconds == estimates[0].total_bytes / 500.0
