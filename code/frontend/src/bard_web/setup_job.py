@@ -1,0 +1,174 @@
+"""The course scan for first-run setup, run in the background (S3-10, slice f).
+
+Setup has to look at every course before the user can choose: `setup.scan_courses` finds each
+course's files the way a sync does (several requests per course, no downloads), so it takes as
+long as a sync's reading phase. The page cannot wait for that inside one request, so the Scan
+button starts a SetupJob and returns at once, and the page shows each course as its count
+arrives (S3-14's hand-off: "run it in the background and fill counts in as they arrive").
+
+All Canvas work goes through the S3-14 functions: `available_courses`, `scan_courses` and
+`total_for`. Nothing here reads or keeps the token: `User.load_connection` builds the
+connection, and only CanvasConnection holds the token (NFR-06). The scan only reads: no file
+is downloaded (the optional one-file speed probe is not offered on the page yet).
+"""
+
+from __future__ import annotations
+
+import threading
+from collections.abc import Callable
+from dataclasses import dataclass
+
+from bard import setup
+from bard.canvas_connection import CanvasUnreachable, NotAvailable, TokenRejected
+from bard.cli import SAVED_TOKEN_REJECTED
+from bard.models import CourseEstimate
+from bard.user import User
+
+IDLE, RUNNING, DONE, FAILED = "idle", "running", "done", "failed"
+STARTED, ALREADY_RUNNING = "started", "already running"
+
+NOT_CONNECTED = "Not connected to Canvas yet. Run: python -m bard connect"
+CRASHED = ("The scan stopped because of an unexpected error. Nothing was changed. Try again, or "
+           "run python -m bard setup to see the details.")
+
+
+def size_text(n: int) -> str:
+    """Bytes as a short size a person reads: "0 B", "740 KB", "12.5 MB", "1.2 GB"."""
+    if n < 1000:
+        return f"{n} B"
+    value = float(n)
+    for unit in ("KB", "MB", "GB"):
+        value /= 1000
+        if value < 1000:
+            return f"{value:.0f} {unit}" if value >= 100 else f"{value:.1f} {unit}"
+    value /= 1000
+    return f"{value:.1f} TB"
+
+
+def time_text(seconds: float | None) -> str:
+    """A rough duration: "", "under a minute", "about 4 min", "about 1 h 20 min"."""
+    if seconds is None:
+        return ""
+    if seconds < 60:
+        return "under a minute"
+    minutes = round(seconds / 60)
+    if minutes < 60:
+        return f"about {minutes} min"
+    hours, rest = divmod(minutes, 60)
+    return f"about {hours} h {rest} min" if rest else f"about {hours} h"
+
+
+@dataclass
+class CourseRow:
+    """One scanned course as the page shows it. Plain values only: the template escapes them."""
+
+    course_id: int
+    code: str
+    name: str
+    term: str
+    current: bool  # among the active courses, which "all my current courses" means
+    file_count: int
+    total_bytes: int
+    size: str
+    time: str
+    reason: str  # why the estimate is unknown; "" when it is known
+
+    def as_dict(self) -> dict[str, object]:
+        return dict(self.__dict__)
+
+
+def _row(estimate: CourseEstimate, current: set[int]) -> CourseRow:
+    course = estimate.course
+    assert course is not None  # scan_courses always fills it
+    return CourseRow(course_id=course.course_id, code=course.code, name=course.course_name,
+                     term=course.term or "No term", current=course.course_id in current,
+                     file_count=estimate.file_count, total_bytes=estimate.total_bytes,
+                     size=size_text(estimate.total_bytes), time=time_text(estimate.estimated_seconds),
+                     reason=estimate.reason)
+
+
+class SetupJob:
+    """At most one course scan at a time for this page, and the estimates it found."""
+
+    def __init__(self, user: User,
+                 scan: Callable[..., tuple[list[CourseEstimate], dict]] | None = None) -> None:
+        self.user = user
+        self._scan = scan  # None: bard.setup.scan_courses, looked up when the scan starts
+        self._guard = threading.Lock()
+        self._thread: threading.Thread | None = None
+        self.state = IDLE
+        self.message = ""  # one plain sentence when the scan could not finish
+        self.course_count = 0  # how many courses the scan will look at
+        self.estimates: list[CourseEstimate] = []
+        self.rows: list[CourseRow] = []
+        self._current: set[int] = set()
+
+    def start(self) -> str:
+        """Start a scan unless one is running. Returns STARTED or ALREADY_RUNNING."""
+        with self._guard:
+            if self.state == RUNNING:
+                return ALREADY_RUNNING
+            self.state, self.message, self.course_count = RUNNING, "", 0
+            self.estimates, self.rows, self._current = [], [], set()
+            self._thread = threading.Thread(target=self._work, name="bard-web-setup-scan",
+                                            daemon=True)
+            self._thread.start()
+        return STARTED
+
+    def wait(self, timeout: float | None = None) -> bool:
+        """Block until the running scan ends (for tests). True if it ended."""
+        thread = self._thread
+        if thread is not None:
+            thread.join(timeout)
+        return self.state != RUNNING
+
+    def snapshot(self, since: int = 0) -> dict[str, object]:
+        """The scan as the page shows it: the course rows from `since` on."""
+        with self._guard:
+            return {
+                "state": self.state,
+                "courses": [row.as_dict() for row in self.rows[max(since, 0):]],
+                "next": len(self.rows),
+                "count": self.course_count,
+                "message": self.message,
+            }
+
+    def known_ids(self) -> set[int]:
+        """The ids of the courses the last scan listed: the only ids a saved choice may hold."""
+        with self._guard:
+            return {row.course_id for row in self.rows}
+
+    def total(self, selected: list[int] | None) -> setup.StorageTotal:
+        """S3-14's running total for these course ids; None means all current courses."""
+        with self._guard:
+            chosen = sorted(self._current) if selected is None else selected
+            return setup.total_for(self.estimates, selected=chosen)
+
+    def _progress(self, estimate: CourseEstimate, number: int, count: int) -> None:
+        with self._guard:
+            self.estimates.append(estimate)
+            self.rows.append(_row(estimate, self._current))
+
+    def _work(self) -> None:
+        try:
+            conn = self.user.load_connection()
+            if conn is None:
+                self._finish(FAILED, NOT_CONNECTED)
+                return
+            courses = setup.available_courses(conn)
+            current = {course.course_id for course in conn.get_courses()}
+            with self._guard:
+                self.course_count, self._current = len(courses), current
+            (self._scan or setup.scan_courses)(conn, courses, progress=self._progress)
+        except TokenRejected:
+            self._finish(FAILED, SAVED_TOKEN_REJECTED)
+        except (CanvasUnreachable, NotAvailable) as error:
+            self._finish(FAILED, f"Could not list your courses: {getattr(error, 'reason', error)}")
+        except Exception:  # never let a crash leave the scan "running" forever
+            self._finish(FAILED, CRASHED)
+        else:
+            self._finish(DONE, "")
+
+    def _finish(self, state: str, message: str) -> None:
+        with self._guard:
+            self.state, self.message = state, message

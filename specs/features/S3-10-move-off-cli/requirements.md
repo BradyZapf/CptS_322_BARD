@@ -1,0 +1,124 @@
+# S3-10 Move off the CLI: requirements
+
+**Covers:** NFR-05, FR-01, FR-02, FR-05, FR-06, FR-10
+
+**User story.** As a student who doesn't use a terminal, I need to do everything (connect, sync,
+see what's due, search, erase) from a graphical interface, so that I can use the app without
+typing commands.
+
+**Gherkin:** `features/using_bard_without_a_terminal.feature`.
+
+**Decision.** Extend the local web page (it exists and runs on all three OSes) rather than build
+a desktop window. Actions use POST to their own route, guarded as R1 says.
+
+## The stack
+
+The issue suggests splitting the story. Each slice is one pull request on top of the last:
+
+| Slice | What | Status |
+|---|---|---|
+| (a) | Launch with one command or a double-click, and open the browser | later |
+| (b) | Connect and disconnect from the page | later |
+| (c) | Sync with live progress and the coverage report | done (its own PR) |
+| (d) | Due and search | done by S3-11 (Due next and Search pages) |
+| (e) | Erase with its confirmation and the revoke-the-token reminder | later |
+| (f) | Setup: choose courses and parts with S3-14's estimates, and automatic sync | **this PR** |
+
+(c) also lays the groundwork the later actions reuse: the POST rules, the CSRF token, and the
+"actions only on the user's own page" rule.
+
+## Acceptance criteria
+
+### R1: Actions stay safe (all slices)
+
+- The page still accepts only GET, except POST to an action route. Today the only action route
+  are `/<secret>/sync` and the Setup actions `/<secret>/setup/scan`, `/setup/save` and
+  `/setup/schedule`. PUT, DELETE and PATCH are refused everywhere (405), and so is POST to any
+  other route.
+- An action POST is refused (403) unless it carries this run's CSRF token: a fresh random value
+  each time the page starts, put in every action form as a hidden field and compared in constant
+  time. It is not the secret, and it is not in any address.
+- When the browser sends an `Origin` header, it must be the page's own origin (403 otherwise).
+- The secret in the address is still required: a request without it is refused.
+- Actions exist only on the user's own page: `bard-web` gives the page the `User` only when it
+  listens on 127.0.0.1. The public demo (another address) gets no user and can only browse;
+  its Sync page says syncing is not available, and the action routes answer 404.
+- No response, header or log line from the page contains the Canvas token. The page never
+  reads it: actions call backend functions that load the connection themselves.
+- The S2-09 tests are updated on purpose, not weakened: AC-6 names the one exception, and a new
+  S2-09 test checks the action refuses a POST without the CSRF token.
+
+### R2: Sync from the page (slice c)
+
+- The header links to a Sync page. Its Sync now button starts a sync with the saved connection
+  and the choices from setup (S3-14), and the page shows progress while it runs, then the report
+  and the coverage report.
+- The sync is `bard.cli.run_sync`, the function the `sync` command now also uses, so the page
+  shows exactly the report the CLI prints and no logic is copied.
+- The button returns at once (Post/Redirect/Get) and the sync runs in the background. The page
+  fetches new progress lines once a second with a same-origin script (`static/js/sync.js`) that
+  writes plain text only. Without JavaScript the page still shows the progress so far and the
+  report when it is reloaded.
+- One sync at a time: pressing Sync while one runs does not start another and says so. The
+  scheduler's lock (S3-14) is held for the whole sync, so a web sync and a scheduled sync never
+  run together; if a scheduled sync holds it, the page says to try again when it has finished.
+- Not connected: the button is disabled and the page says how to connect. Canvas rejecting the
+  saved token: the page gives the CLI's message (S2-17) and how many items were kept. An
+  unexpected error ends the job with a plain message, releases the lock, and shows no error
+  text (which might contain anything).
+- Progress lines and reports are escaped like every other value on the page.
+
+### R3: Setup from the page (slice f)
+
+- The header links to a Setup page; the Sync page links to it where it mentions the choices.
+  It does what `bard setup` and `bard schedule` do, through the same S3-14 functions
+  (`available_courses`, `scan_courses`, `total_for`, `User.save_choices`) and, for the
+  schedule, `bard.cli.change_schedule`, which the `schedule` command now also uses. No setup
+  logic is copied into the page.
+- Scan my courses lists every term's courses and counts each one's files and size the way sync
+  finds them (S3-14 R1). The scan runs in the background (Post/Redirect/Get): each course
+  appears as it is counted, once a second with a same-origin script (`static/js/setup.js`)
+  that writes plain text only. Without JavaScript the page shows the courses so far when it is
+  reloaded. A second press while one runs does not start another and says so. The scan never
+  downloads a file.
+- When the scan ends, the page shows the courses grouped by term (current ones marked), with
+  files, size and a rough time, or "Unknown" and the reason when a course could not be counted.
+  The user chooses "all my current courses" (saved as `courses=None`, which follows new terms)
+  or ticks courses, and ticks the parts to download. The running total updates as boxes change;
+  the page asks the server, which uses `total_for`, and it says "at least" when a chosen course
+  could not be counted.
+- Save choices writes them with `User.save_choices`, keeping the URL, the token and the
+  automatic-sync setting. Only ids the last scan listed are saved, so a forged form cannot save
+  another course. Choosing courses before a scan, no course, no part, or no saved connection
+  saves nothing and says why. The next sync, from the page or the scheduler, uses the choices.
+- Automatic sync: off, every day or every week, through `change_schedule`; the page shows the
+  scheduler's status and the same line the CLI prints, including its failure message. An
+  unknown value is refused (400).
+- Not connected: the scan button is disabled and the page says how to connect. A rejected token
+  gives the CLI's message; Canvas out of reach says so; an unexpected error ends the scan with a
+  plain message and shows no error text.
+- The public demo has no Setup: the page says it is not available, and the Setup routes answer
+  404. Course names and codes are escaped like every other value on the page.
+
+## Known limits of this slice
+
+- Connecting is still `python -m bard connect` (slice b), and the token-rejected message still
+  names `bard connect --replace`, until slice (b) gives the page a Connect form.
+- The page does not start on its own or open the browser yet (slice a).
+- Setup's one-file speed probe (S3-14 `measure_rate_from`) is not on the page: it downloads a
+  real file and needs the user's consent, so the page's times use S3-14's rough 1 MB/s rate and
+  say so. `bard setup` still offers the probe.
+- The scan's results are kept in the page's memory: after `bard-web` restarts, scan again before
+  choosing courses one by one. Choosing all current courses needs no scan.
+- The sync runs inside the page's process: closing `bard-web` mid-sync stops it. What was saved
+  stays, as with an interrupted CLI sync.
+
+## Depends on / provides
+
+- Depends on: `SyncCoursework` and the coverage report (through `bard.cli.run_sync`),
+  `User.load_connection` and `load_choices` (S3-14), the scheduler lock (`schedule.acquire_lock`,
+  S3-14), and S3-11's shared layout.
+- Slice (f) depends on S3-14's setup functions, `User.save_choices`/`load_choices`, and the
+  scheduler (`bard.schedule` through `bard.cli.change_schedule`).
+- Provides: the action rules (R1) and `WebServer(user=...)` for slices (a), (b) and (e).
+  `bard.cli.run_sync` and `SyncOutcome` for any other front end.

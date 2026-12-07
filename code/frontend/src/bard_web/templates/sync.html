@@ -1,0 +1,45 @@
+{% extends "base.html" %}
+{# S3-10 (c): start a sync and watch it. The page works without JavaScript (reload to see more
+   progress); sync.js only fetches new progress lines so the page updates by itself. #}
+{% block content %}
+<h1>Sync</h1>
+{% if not available %}
+<p>Syncing is not available on this page. On your own computer, start BARD's page with
+<code>bard-web</code>, or run <code>python -m bard sync</code>.</p>
+{% else %}
+{% if note %}<p class="notice" role="status">{{ note }}</p>{% endif %}
+<p class="muted">Downloads new and changed coursework from Canvas, using the courses and parts
+you chose in <a href="{{ base }}/setup">Setup</a>. BARD only reads from Canvas; it never changes anything there.</p>
+{% if not connected %}
+<p class="status-reason">Not connected to Canvas yet. Run <code>python -m bard connect</code>,
+then reload this page.</p>
+{% endif %}
+<form class="sync-form" method="post" action="{{ base }}/sync">
+  <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+  <button type="submit" id="sync-button"{% if running or not connected %} disabled{% endif %}>Sync now</button>
+</form>
+
+<section id="sync" class="sync-panel" aria-labelledby="sync-progress-h"
+         data-status-url="{{ base }}/sync/status" data-state="{{ snapshot.state }}"
+         data-next="{{ snapshot.next }}" data-connected="{{ 'yes' if connected else 'no' }}">
+  <h2 id="sync-progress-h">Progress</h2>
+  <p id="sync-state" role="status" aria-live="polite">
+    {%- if snapshot.state == "running" %}Syncing&#8230;
+    {%- elif snapshot.state == "done" %}Finished.
+    {%- elif snapshot.state == "failed" %}Stopped.
+    {%- else %}No sync has run since this page started.{% endif -%}
+  </p>
+  <pre id="sync-log" class="sync-log" tabindex="0" aria-label="Sync progress">{{ snapshot.lines | join("\n") }}</pre>
+
+  <div id="sync-result"{% if not snapshot.summary and not snapshot.coverage and not snapshot.message %} hidden{% endif %}>
+    <p id="sync-message" class="status-reason">{{ snapshot.message }}</p>
+    <h2>Report</h2>
+    <pre id="sync-summary" class="sync-report">{{ snapshot.summary }}</pre>
+    <h2>Coverage</h2>
+    <pre id="sync-coverage" class="sync-report">{{ snapshot.coverage }}</pre>
+  </div>
+</section>
+<noscript><p class="muted">Reload this page to see new progress.</p></noscript>
+<script src="{{ url_for('static', filename='js/sync.js') }}"></script>
+{% endif %}
+{% endblock %}

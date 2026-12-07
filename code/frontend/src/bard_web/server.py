@@ -1,4 +1,4 @@
-"""WebServer: read-only local Flask web page for the BARD archive (S2-06, NFR-05).
+"""WebServer: local Flask web page for the BARD archive (S2-06, NFR-05; actions S3-10).
 
 Security model
 --------------
@@ -8,7 +8,14 @@ Security model
 - Every URL carries a secret; a request whose path does not start with /<secret>/ is refused
   with 403. By default the secret is generated at startup. The demo container passes a fixed
   one so its public link survives a redeploy.
-- Only GET requests are accepted; POST/PUT/DELETE -> 405.
+- GET only, with one exception: POST to an action route (S3-10: /<secret>/sync and the three
+  Setup actions, /<secret>/setup/scan, /setup/save and /setup/schedule).
+  PUT/DELETE/PATCH anywhere, and POST anywhere else -> 405. An action POST must also carry this
+  run's CSRF token (a hidden form field, compared in constant time) and, when the browser sends
+  an Origin header, come from this page's own origin; otherwise -> 403. Actions exist only when
+  the page was given a User and listens on 127.0.0.1: the public demo has none.
+- No response contains the Canvas token. The page never reads it: actions call backend
+  functions (bard.cli.run_sync, the S3-14 setup functions) that load the connection themselves.
 - Content-Security-Policy: default-src 'self' blocks inline script on every page;
   form-action, base-uri and frame-ancestors limit forms, <base> and framing (#123).
 - Canvas HTML in an item is cut down to an allowlist of formatting tags (#123).
@@ -21,6 +28,7 @@ Security model
 
 from __future__ import annotations
 
+import hmac
 import html
 import mimetypes
 import re
@@ -30,12 +38,16 @@ from html.parser import HTMLParser
 from pathlib import Path
 from urllib.parse import quote
 
-from flask import Flask, Response, abort, redirect, render_template, send_file
+from flask import Flask, Response, abort, jsonify, redirect, render_template, send_file
 from markupsafe import Markup
+from werkzeug.datastructures import MultiDict
 
+from bard import setup as bard_setup
+from bard.cli import change_schedule
 from bard.exporter import Exporter
 from bard.search_index import SearchIndex
 from bard.semantic import Embedder
+from bard.user import User
 from bard_web.archive import course_folders
 from bard_web.browse import (
     KIND_LABELS,
@@ -50,6 +62,10 @@ from bard_web.browse import (
     upcoming,
 )
 from bard_web.export import build_document, course_items
+from bard_web.setup_job import DONE as SCAN_DONE
+from bard_web.setup_job import RUNNING as SCAN_RUNNING
+from bard_web.setup_job import SetupJob, size_text, time_text
+from bard_web.sync_job import ALREADY_RUNNING, RUNNING, SCHEDULED_RUNNING, STARTED, SyncJob
 
 # MIME types that are safe to open inline in the browser.
 _INLINE_TYPES: frozenset[str] = frozenset({
@@ -202,7 +218,34 @@ APP_NAME = "BARD"
 SEARCH_LIMIT = 100  # results read from the index before the course and type filters apply
 # The main links in the header: (key for aria-current, label, path after the base).
 _NAV = [("courses", "Courses", "/"), ("due", "Due next", "/due"),
-        ("coverage", "Coverage", "/coverage"), ("search", "Search", "/search")]
+        ("coverage", "Coverage", "/coverage"), ("search", "Search", "/search"),
+        ("sync", "Sync", "/sync"), ("setup", "Setup", "/setup")]
+# The only routes that accept POST (S3-10), as paths after the base.
+_ACTION_PATHS = ("/sync", "/setup/scan", "/setup/save", "/setup/schedule")
+LOCAL_HOST = "127.0.0.1"
+# What the sync page says after the button, keyed by ?started=... (Post/Redirect/Get).
+_START_MESSAGES = {
+    STARTED: "Sync started.",
+    ALREADY_RUNNING: "A sync is already running. Its progress is below.",
+    SCHEDULED_RUNNING: "A scheduled sync is running now. Try again when it has finished.",
+}
+# The Setup page (S3-10 f): the parts a sync can download, in the order the page lists them.
+_PART_LABELS = [("assignments", "Assignments"), ("pages", "Pages"), ("files", "Files"),
+                ("announcements", "Announcements"), ("discussions", "Discussions"),
+                ("submissions", "Your submissions")]
+_SCHEDULES = [("off", "Off"), ("daily", "Every day"), ("weekly", "Every week")]
+# What the Setup page says after an action, keyed by ?done=... or ?problem=... (Post/Redirect/Get).
+_SETUP_NOTES = {
+    "scan": "Scan started. Each course appears as BARD finishes looking at it.",
+    "scanning": "A scan is already running. Its progress is below.",
+    "saved": "Choices saved. The next sync, from this page or on its schedule, uses them.",
+}
+_SETUP_PROBLEMS = {
+    "scan-first": "Scan your courses first, so BARD knows which courses there are. Nothing was saved.",
+    "no-courses": "Tick at least one course, or choose all current courses. Nothing was saved.",
+    "no-parts": "Tick at least one kind of coursework to download. Nothing was saved.",
+    "not-connected": "Connect to Canvas before saving choices. Nothing was saved.",
+}
 _MODULES_OPEN_LIMIT = 5  # a course with more modules than this starts with them collapsed
 
 
@@ -224,6 +267,28 @@ def _page(template: str, title: str, base: str, active: str = "",
                            active=active, crumbs=crumbs or [], query=search_query, **context)
 
 
+def _total_line(total: bard_setup.StorageTotal) -> str:
+    """S3-14's running total in words: "2 courses: 14 files, 3.1 MB, about 4 min (rough)"."""
+    if total.course_count == 0:
+        return "No courses chosen."
+    courses = f"{total.course_count} course{'' if total.course_count == 1 else 's'}"
+    files = f"{total.file_count} file{'' if total.file_count == 1 else 's'}"
+    line = f"{courses}: {files}, {size_text(total.total_bytes)}"
+    if total.estimated_seconds is not None:
+        line += f", {time_text(total.estimated_seconds)} (rough)"
+    if not total.complete:
+        line = "At least " + line[0].lower() + line[1:] + ". Some courses could not be counted."
+    return line
+
+
+def _by_term(rows: list[dict[str, object]]) -> list[tuple[str, list[dict[str, object]]]]:
+    """Scanned course rows grouped by term, in the order the scan listed them."""
+    groups: dict[str, list[dict[str, object]]] = {}
+    for row in rows:
+        groups.setdefault(str(row["term"]), []).append(row)
+    return list(groups.items())
+
+
 def _highlight(text: str, query: str) -> Markup:
     """The snippet as plain text with each query word in <mark>. The HTML tags of a saved
     Canvas body are taken out first (#101), then every piece is escaped."""
@@ -238,7 +303,7 @@ def _highlight(text: str, query: str) -> Markup:
 
 
 class WebServer:
-    """A read-only local Flask server for the BARD archive.
+    """A local Flask server for the BARD archive: browsing, plus actions when given a User.
 
     Usage::
 
@@ -249,13 +314,21 @@ class WebServer:
     The Flask app is accessible as server.app for use with app.test_client().
     """
 
-    def __init__(self, storage_path: Path, port: int = 5000, host: str = "127.0.0.1",
-                 secret: str | None = None, embedder: Embedder | None = None) -> None:
+    def __init__(self, storage_path: Path, port: int = 5000, host: str = LOCAL_HOST,
+                 secret: str | None = None, user: User | None = None,
+                 embedder: Embedder | None = None) -> None:
         """`embedder` is for tests (S3-13); left out, search loads the real model if installed."""
         self.storage_path = Path(storage_path)
         self.port = port
         self.host = host
         self.secret = secret or secrets.token_hex(32)
+        # A fresh CSRF token each run, like the secret. It is not the secret: the secret is in
+        # every address (and so in the browser history); this one is only inside forms.
+        self.csrf_token = secrets.token_urlsafe(32)
+        # Actions (S3-10) only for the user's own page on this computer, never the demo.
+        self.sync_job = SyncJob(user) if user is not None and host == LOCAL_HOST else None
+        self.setup_job = SetupJob(user) if user is not None and host == LOCAL_HOST else None
+        self.schedule_result: tuple[bool, str] = (True, "")  # what the last schedule change said
         self.embedder = embedder
         self.app = self._build_app()
 
@@ -291,13 +364,26 @@ class WebServer:
 
         # ---- security guards ----
 
+        action_paths = {f"/{secret}{path}" for path in _ACTION_PATHS}
+
         @app.before_request
         def _check_secret() -> Response | None:
             from flask import request
-            # Reject write methods.
-            if request.method in ("POST", "PUT", "DELETE", "PATCH"):
-                return Response("Method not allowed", status=405)
             path = request.path
+            # Reject write methods, except POST to an action route with the CSRF token.
+            if request.method in ("PUT", "DELETE", "PATCH"):
+                return Response("Method not allowed", status=405)
+            if request.method == "POST":
+                if path not in action_paths:
+                    return Response("Method not allowed", status=405)
+                sent = request.form.get("csrf_token", "")
+                if not hmac.compare_digest(sent.encode(), self.csrf_token.encode()):
+                    return Response("Forbidden: the form is out of date. Reload the page.",
+                                    status=403)
+                origin = request.headers.get("Origin")
+                if origin is not None and origin != request.host_url.rstrip("/"):
+                    return Response("Forbidden", status=403)
+                return None
             # Require the path to start with /<secret>/ or be exactly /<secret>.
             if path == f"/{secret}":
                 return redirect(f"/{secret}/", 301)
@@ -460,6 +546,152 @@ class WebServer:
             crumbs = [("Courses", f"{base}/"), ("Coverage", "")]
             return _page("coverage.html", "Coverage", base, active="coverage", crumbs=crumbs,
                          courses=views, rows=rows, kinds=kinds, problems=problems)
+
+        @app.route(f"{base}/sync", methods=["GET"])
+        def sync_page() -> str:
+            from flask import request as flask_request
+            job = self.sync_job
+            crumbs = [("Courses", f"{base}/"), ("Sync", "")]
+            if job is None:
+                return _page("sync.html", "Sync", base, active="sync", crumbs=crumbs,
+                             available=False, connected=False, snapshot=None, note="")
+            note = _START_MESSAGES.get(flask_request.args.get("started", ""), "")
+            return _page("sync.html", "Sync", base, active="sync", crumbs=crumbs,
+                         available=True, connected=job.user.config_file.exists(),
+                         snapshot=job.snapshot(), running=job.state == RUNNING,
+                         csrf_token=self.csrf_token, note=note)
+
+        @app.route(f"{base}/sync", methods=["POST"])
+        def sync_start() -> Response:
+            # The CSRF and origin checks ran in _check_secret.
+            if self.sync_job is None:
+                abort(404)
+            result = self.sync_job.start()
+            return redirect(f"{base}/sync?started={quote(result)}", 303)
+
+        @app.route(f"{base}/sync/status")
+        def sync_status() -> Response:
+            from flask import request as flask_request
+            if self.sync_job is None:
+                abort(404)
+            try:
+                since = int(flask_request.args.get("since", "0"))
+            except ValueError:
+                since = 0
+            response = jsonify(self.sync_job.snapshot(since))
+            response.headers["Cache-Control"] = "no-store"
+            return response
+
+        # ---- Setup (S3-10 slice f, on S3-14's backend) ----
+
+        def _setup_job() -> SetupJob:
+            if self.setup_job is None:
+                abort(404)  # the public demo: no user, no actions
+            return self.setup_job
+
+        @app.route(f"{base}/setup", methods=["GET"])
+        def setup_page() -> str:
+            from flask import request as flask_request
+            job = self.setup_job
+            crumbs = [("Courses", f"{base}/"), ("Setup", "")]
+            if job is None:
+                return _page("setup.html", "Setup", base, active="setup", crumbs=crumbs,
+                             available=False)
+            choices = job.user.load_choices()
+            snapshot = job.snapshot()
+            done = snapshot["state"] == SCAN_DONE
+            args = flask_request.args
+            schedule_worked, schedule_line = self.schedule_result
+            if args.get("done") != "schedule":
+                schedule_worked, schedule_line = True, ""
+            return _page(
+                "setup.html", "Setup", base, active="setup", crumbs=crumbs, available=True,
+                connected=job.user.config_file.exists(), csrf_token=self.csrf_token,
+                snapshot=snapshot, scanning=snapshot["state"] == SCAN_RUNNING, done=done,
+                terms=_by_term(snapshot["courses"]),
+                scope="all" if choices.courses is None else "chosen",
+                ticked=set(choices.courses or []), parts=_PART_LABELS, chosen_parts=choices.parts,
+                total=_total_line(job.total(choices.courses)) if done else "",
+                schedules=_SCHEDULES, schedule_now=change_schedule(job.user, "status")[1],
+                schedule_saved=choices.schedule, schedule_line=schedule_line,
+                schedule_worked=schedule_worked,
+                note=_SETUP_NOTES.get(args.get("done", ""), ""),
+                problem=_SETUP_PROBLEMS.get(args.get("problem", ""), ""))
+
+        @app.route(f"{base}/setup/scan", methods=["POST"])
+        def setup_scan() -> Response:
+            # The CSRF and origin checks ran in _check_secret.
+            result = _setup_job().start()
+            return redirect(f"{base}/setup?done={'scan' if result == STARTED else 'scanning'}", 303)
+
+        @app.route(f"{base}/setup/status")
+        def setup_status() -> Response:
+            from flask import request as flask_request
+            job = _setup_job()
+            try:
+                since = int(flask_request.args.get("since", "0"))
+            except ValueError:
+                since = 0
+            response = jsonify(job.snapshot(since))
+            response.headers["Cache-Control"] = "no-store"
+            return response
+
+        def _chosen_courses(job: SetupJob, form: MultiDict[str, str]) -> list[int] | None | str:
+            """The course ids a Setup form chose: None for all current courses, or a problem key.
+            Only ids the last scan listed count, so a forged form cannot save anything else."""
+            if form.get("scope", "all") != "chosen":
+                return None
+            known = job.known_ids()
+            if not known:
+                return "scan-first"
+            ids = []
+            for value in form.getlist("course"):
+                if value.isdigit() and int(value) in known and int(value) not in ids:
+                    ids.append(int(value))
+            return ids or "no-courses"
+
+        @app.route(f"{base}/setup/total")
+        def setup_total() -> Response:
+            # The running total as the user ticks courses: S3-14's total_for, never a copy of it.
+            from flask import request as flask_request
+            job = _setup_job()
+            chosen = _chosen_courses(job, flask_request.args)
+            if isinstance(chosen, str):
+                text = _SETUP_PROBLEMS[chosen].split(".")[0] + "."
+            else:
+                text = _total_line(job.total(chosen))
+            response = jsonify({"total": text})
+            response.headers["Cache-Control"] = "no-store"
+            return response
+
+        @app.route(f"{base}/setup/save", methods=["POST"])
+        def setup_save() -> Response:
+            from flask import request as flask_request
+            job = _setup_job()
+            form = flask_request.form
+            chosen = _chosen_courses(job, form)
+            parts = set(form.getlist("part")) & bard_setup.SYNC_PARTS
+            problem = chosen if isinstance(chosen, str) else "" if parts else "no-parts"
+            if not problem:
+                saved = job.user.load_choices()
+                try:
+                    job.user.save_choices(bard_setup.SyncChoices(
+                        courses=chosen, parts=parts, schedule=saved.schedule))
+                except ValueError:
+                    problem = "not-connected"
+            if problem:
+                return redirect(f"{base}/setup?problem={problem}", 303)
+            return redirect(f"{base}/setup?done=saved", 303)
+
+        @app.route(f"{base}/setup/schedule", methods=["POST"])
+        def setup_schedule() -> Response:
+            from flask import request as flask_request
+            job = _setup_job()
+            every = flask_request.form.get("every", "")
+            if every not in {value for value, _ in _SCHEDULES}:
+                abort(400)
+            self.schedule_result = change_schedule(job.user, every)
+            return redirect(f"{base}/setup?done=schedule", 303)
 
         @app.route(f"{base}/export.js")
         def export_js() -> Response:

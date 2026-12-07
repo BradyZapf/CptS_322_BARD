@@ -171,6 +171,16 @@ mark { background: var(--mark); color: var(--mark-text); padding: 0 .1em; border
   th, td { padding: .4rem .35rem; }
 }
 
+/* sync (S3-10) */
+.notice { background: var(--ok-bg); color: var(--ok-text); padding: .5rem .75rem; border-radius: var(--radius); }
+.sync-form { margin: 1rem 0; }
+button[disabled] { opacity: .55; cursor: not-allowed; }
+.sync-log, .sync-report {
+  background: var(--surface); border: 1px solid var(--border); border-radius: var(--radius);
+  padding: .75rem; white-space: pre-wrap; overflow-wrap: anywhere; font-size: .9rem;
+}
+.sync-log { max-height: 20rem; overflow-y: auto; min-height: 3rem; }
+
 /* Loading indicator (static/js/loading.js): a bar across the top while the next page loads. */
 .page-loading {
   position: fixed;
@@ -216,3 +226,10 @@ mark { background: var(--mark); color: var(--mark-text); padding: 0 .1em; border
   color: var(--muted);
   font-size: 0.85rem;
 }
+/* Setup page (S3-10 f) */
+.setup-section { margin: 1.5rem 0 2rem; }
+.setup-scan, .setup-schedule { margin: 1rem 0; }
+.setup-progress { max-height: 20rem; overflow-y: auto; }
+.setup-choices fieldset { border: 1px solid var(--border); border-radius: var(--radius); margin: 1rem 0; padding: .5rem 1rem; }
+.setup-choices fieldset label { display: block; margin: .25rem 0; }
+.setup-total { font-weight: 600; }
