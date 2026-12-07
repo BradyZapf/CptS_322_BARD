@@ -50,9 +50,12 @@ its item list would put classmates' replies in exports (#74's decision, not this
   Coverage run it, and each answer is remembered until the file's size or time changes. On a
   real 6-course archive with 105 PDFs lacking text copies, the course list and Due next went from
   about 7.5 s to 0.02 s; Coverage costs that once per page run, and `run()` pays it in a
-  background thread at start, so a user rarely sees it. A visit that reaches a file the warm-up
-  is reading waits for that answer rather than reading it too (reading both at once doubled the
-  wait: 16.5 s instead of 8 s on the real archive).
+  background process at start, so a user rarely sees it. A process, not a thread: PDF reading is
+  pure Python, so in a thread it held the interpreter lock and slowed every other page from
+  0.02 s to up to 2 s; in a process Courses and Due next stay at 0.02 s throughout. The process
+  is started with "spawn" on every OS and is a daemon, so Ctrl-C still stops `bard-web` at once.
+  A course view or Coverage visit during the check waits for its answers rather than reading the
+  files too (reading both at once doubled the wait: 16.5 s instead of 8 s on the real archive).
 - **Loading indicator.** A same-origin script toggles a hidden `role="status"` element in the
   layout; the text is in the template, so the script writes no markup and the CSP is unchanged.
   A 250 ms delay keeps fast pages from flashing it. The page now has one `<script>` of its own,

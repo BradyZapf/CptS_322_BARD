@@ -11,6 +11,7 @@ plan.md, "Known limits").
 
 from __future__ import annotations
 
+import multiprocessing
 import re
 import sqlite3
 import threading
@@ -220,6 +221,13 @@ def _file_status(path: Path, text_path: Path) -> tuple[str, str]:
     with _STATUS_CACHE_LOCK:
         if key in _STATUS_CACHE:
             return _STATUS_CACHE[key]
+    warm_up = _WARM_UP
+    if warm_up is not None and warm_up.wait(WARM_UP_PATIENCE):
+        # The background check had this file in hand: use its answer, do not read it twice.
+        with _STATUS_CACHE_LOCK:
+            if key in _STATUS_CACHE:
+                return _STATUS_CACHE[key]
+    with _STATUS_CACHE_LOCK:
         reading = _STATUS_IN_FLIGHT.get(key)
         if reading is None:
             _STATUS_IN_FLIGHT[key] = threading.Event()
@@ -331,13 +339,81 @@ def all_course_views(storage: Path, check_files: bool = False) -> list[CourseVie
 
 
 def warm_file_status(storage: Path) -> None:
-    """Check every file once in the background, so the first course view or Coverage visit
-    finds the answers already remembered. Never raises: a failed warm-up only means the first
-    visit does the reading itself."""
+    """Check every file once, so the first course view or Coverage visit finds the answers
+    already remembered. Never raises: a failed warm-up only means the first visit does the
+    reading itself."""
     try:
         all_course_views(storage, check_files=True)
     except Exception:  # noqa: BLE001 - anything at all; the page works without it
         pass
+
+
+# How long a page waits for the background check before reading a file itself. The check takes
+# seconds on a real archive; this only stops a stuck check from holding a page forever.
+WARM_UP_PATIENCE = 120.0
+
+
+def _warm_in_child(storage: str, send: multiprocessing.connection.Connection) -> None:
+    """Runs in the warm-up process: check every file, send the answers back."""
+    try:
+        warm_file_status(Path(storage))
+        with _STATUS_CACHE_LOCK:
+            send.send(dict(_STATUS_CACHE))
+    except Exception:  # noqa: BLE001 - the page works without the answers
+        pass
+    finally:
+        send.close()
+
+
+class WarmUp:
+    """The file check, run in its own process when bard-web starts.
+
+    Reading PDFs is pure Python, so in a thread it held the interpreter lock and made every
+    other page wait (Courses went from 0.02 s to 2 s). A process has its own interpreter: the
+    pages stay fast, and the answers join the cache when the check is done."""
+
+    def __init__(self, storage: Path) -> None:
+        # "spawn" on every OS: the same behaviour as Windows, and no fork of a threaded server.
+        context = multiprocessing.get_context("spawn")
+        self._receive, send = context.Pipe(duplex=False)
+        self._process = context.Process(target=_warm_in_child, args=(str(storage), send),
+                                        name="bard-web-warm-up", daemon=True)
+        self._done = threading.Event()
+        self._process.start()
+        send.close()  # only the child writes; its exit then ends our receive
+        threading.Thread(target=self._collect, name="bard-web-warm-up-results",
+                         daemon=True).start()
+
+    @property
+    def pid(self) -> int | None:
+        return self._process.pid
+
+    def _collect(self) -> None:
+        try:
+            answers = self._receive.recv()
+            with _STATUS_CACHE_LOCK:
+                for key, status in answers.items():
+                    _STATUS_CACHE.setdefault(key, status)
+        except (EOFError, OSError):  # the check failed or was stopped: pages read for themselves
+            pass
+        finally:
+            self._receive.close()
+            self._process.join()
+            self._done.set()
+
+    def wait(self, timeout: float | None = None) -> bool:
+        """True once the check has finished (or failed) and its answers are in the cache."""
+        return self._done.wait(timeout)
+
+
+_WARM_UP: WarmUp | None = None
+
+
+def start_warm_up(storage: Path) -> WarmUp:
+    """Start the background file check; pages that need a file's status wait for it."""
+    global _WARM_UP
+    _WARM_UP = WarmUp(storage)
+    return _WARM_UP
 
 
 def upcoming(storage: Path, now: datetime) -> list[tuple[CourseView, ItemView]]:
