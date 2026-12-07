@@ -169,7 +169,11 @@ def test_script_in_body_is_stripped_not_executed(tmp_path: Path) -> None:
                 b"# Safe title\n\n<p>Text.</p><script>evil()</script>\n")
     resp = _get(client, server, "item/CSCI-101/pages/Inject-4.md")
     assert resp.status_code == 200
-    assert b"<script" not in resp.data
+    # S3-11: the page's one script is its own loading indicator; remove exactly that tag, so
+    # any other <script> (from the coursework) still fails this check.
+    own = f'<script src="/{server.secret}/static/js/loading.js" defer></script>'.encode()
+    assert resp.data.count(own) == 1
+    assert b"<script" not in resp.data.replace(own, b"")
     assert b"Text." in resp.data
 
 

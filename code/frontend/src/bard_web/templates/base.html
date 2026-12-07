@@ -1,0 +1,46 @@
+{# The shared layout (S3-11): skip link, header, breadcrumb, <main>. Every page extends it. #}
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>{{ title }} - {{ app_name }}</title>
+  <link rel="stylesheet" href="{{ url_for('static', filename='css/style.css') }}">
+  <script src="{{ url_for('static', filename='js/loading.js') }}" defer></script>
+</head>
+<body>
+<a class="skip-link" href="#main">Skip to content</a>
+<div id="page-loading" class="page-loading" role="status" aria-live="polite" hidden>Loading…</div>
+<header class="site-header">
+  <div class="bar">
+    <a class="brand" href="{{ base }}/">{{ app_name }}</a>
+    <nav class="site-nav" aria-label="Main">
+      <ul>
+      {% for key, label, href in nav %}
+        <li><a href="{{ href }}"{% if key == active %} aria-current="page"{% endif %}>{{ label }}</a></li>
+      {% endfor %}
+      </ul>
+    </nav>
+    <form class="search-form" role="search" action="{{ base }}/search" method="get">
+      <label class="visually-hidden" for="site-search">Search your archive</label>
+      <input id="site-search" type="search" name="q" value="{{ query }}"
+             placeholder="Search your archive...">
+      <button type="submit">Search</button>
+    </form>
+  </div>
+</header>
+<main id="main" tabindex="-1">
+{% if crumbs %}
+  <nav class="breadcrumb" aria-label="Breadcrumb">
+    <ol>
+    {% for label, href in crumbs %}
+      {% if loop.last %}<li><span aria-current="page">{{ label }}</span></li>
+      {% else %}<li><a href="{{ href }}">{{ label }}</a></li>{% endif %}
+    {% endfor %}
+    </ol>
+  </nav>
+{% endif %}
+{% block content %}{% endblock %}
+</main>
+</body>
+</html>

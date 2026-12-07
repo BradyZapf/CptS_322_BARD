@@ -1,0 +1,22 @@
+{# One item in a list: its type, link(s), dates, status, and whether it is new. #}
+{% macro item_row(item, base) %}
+  <span class="tag">{{ item.label }}</span>
+  {% if item.is_file %}
+    <a href="{{ base }}/file/{{ item.local_path | path_url }}">{{ item.title }}</a>
+    {% if item.text_path %}<a href="{{ base }}/item/{{ item.text_path | path_url }}">text copy</a>{% endif %}
+  {% else %}
+    <a href="{{ base }}/item/{{ item.local_path | path_url }}">{{ item.title }}</a>
+  {% endif %}
+  {% if item.due_date %}<span class="due">Due {{ item.due_date | local_time }}</span>
+  {% elif item.kind == "assignment" %}<span class="due">No due date</span>{% endif %}
+  {% if item.posted %}<span class="due">Posted {{ item.posted }}</span>{% endif %}
+  {% if item.status %}<span class="tag status">{{ item.status }}</span>
+    <span class="status-reason">{{ item.status_reason }}</span>{% endif %}
+  {% if item.is_new %}<span class="tag badge-new">New</span>{% endif %}
+{% endmacro %}
+{% macro missing_row(item) %}
+  <span class="tag">{{ item.label }}</span>
+  <span>{{ item.title }}</span>
+  <span class="tag status">{{ item.status }}</span>
+  <span class="status-reason">{{ item.status_reason }}</span>
+{% endmacro %}

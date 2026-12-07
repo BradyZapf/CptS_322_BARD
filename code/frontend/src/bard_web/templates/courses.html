@@ -1,0 +1,21 @@
+{% extends "base.html" %}
+{% from "_macros.html" import item_row, missing_row %}
+{% block content %}
+<h1>Your courses</h1>
+{% if courses %}
+<p class="muted">{{ courses | length }} course{{ "" if courses | length == 1 else "s" }} in your archive.</p>
+<ul class="course-grid">
+{% for c in courses %}
+  <li class="course-card">
+    <h2><a href="{{ base }}/course/{{ c.code | path_url }}">{{ c.code }}</a></h2>
+    <p>{{ c.items | length }} item{{ "" if c.items | length == 1 else "s" }}
+      {% if c.new_count %}<span class="tag badge-new">{{ c.new_count }} new since last sync</span>{% endif %}</p>
+    <p class="muted">Last synced: {{ c.last_synced | local_time if c.last_synced else "unknown" }}</p>
+  </li>
+{% endfor %}
+</ul>
+{% else %}
+<p>nothing downloaded yet</p>
+<p class="muted">Run <code>python -m bard sync</code>, then reload this page.</p>
+{% endif %}
+{% endblock %}

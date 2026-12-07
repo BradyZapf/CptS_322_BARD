@@ -672,7 +672,8 @@ def test_the_web_page_finds_a_result_by_meaning_with_a_link_and_its_match_kind(t
     body = client.get(f"/{server.secret}/search?q=when+is+the+midterm").data.decode()
 
     assert "Exam 1 date" in body and "BIO-110" in body
-    assert f'href="/{server.secret}/item/BIO-110/pages/Exam 1 date-1.md"' in body
+    # S3-11 quotes each part of a link, so a space is %20 (and a # or ? cannot break it)
+    assert f'href="/{server.secret}/item/BIO-110/pages/Exam%201%20date-1.md"' in body
     assert '<span class="match">similar meaning</span>' in body
     assert 'name="exact"' in body and "Exact words only" in body
     assert '<p class="meaning-note">' not in body
