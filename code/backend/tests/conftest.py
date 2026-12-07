@@ -15,11 +15,16 @@ import pytest
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
 
 # DIAGNOSTIC (temporary): when BARD_HANG_TIMEOUT is set, arm a faulthandler watchdog that
-# dumps every thread's stack and aborts after that many seconds. Used to locate a Windows-only
-# CI hang. Remove before merge.
+# dumps every thread's stack to BARD_HANG_FILE and aborts after that many seconds. The dump is
+# written to a file (PowerShell on CI swallows the native-abort stderr) so a later step can
+# print it. Used to locate a Windows-only CI hang. Remove before merge.
 if os.environ.get("BARD_HANG_TIMEOUT"):
+    import atexit
     import faulthandler
-    faulthandler.dump_traceback_later(int(os.environ["BARD_HANG_TIMEOUT"]), exit=True)
+    _hang_file = open(os.environ.get("BARD_HANG_FILE", "hang.txt"), "w")  # noqa: SIM115
+    atexit.register(_hang_file.close)
+    faulthandler.dump_traceback_later(
+        int(os.environ["BARD_HANG_TIMEOUT"]), exit=True, file=_hang_file)
 
 
 # Skip allowlist (issue #97). A test may be skipped only for one of these

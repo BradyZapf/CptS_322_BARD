@@ -51,9 +51,18 @@ jobs:
       - run: pip install -e ".[dev]"
       # pytest's own config (pyproject.toml) adds -rs, coverage and
       # --cov-fail-under=92; conftest.py fails the run on an unexpected skip.
-      - run: pytest -q
+      - run: pytest -v 2>&1 | tee pytest-out.txt
         env:
-          BARD_HANG_TIMEOUT: "45"
+          BARD_HANG_TIMEOUT: "120"
+          BARD_HANG_FILE: "hang.txt"
+      - name: Show hang diagnostics
+        if: always()
+        shell: bash
+        run: |
+          echo "=== last 25 lines of pytest output (last line = test that was running) ==="
+          tail -n 25 pytest-out.txt || true
+          echo "=== faulthandler stack dump ==="
+          cat hang.txt || echo "(no hang.txt; run did not time out)"
 
   # Search by meaning (S3-13) with the real model, on one OS. The other jobs use the
   # hand-written FakeEmbedder; this one installs the [semantic] extra, downloads the model the
