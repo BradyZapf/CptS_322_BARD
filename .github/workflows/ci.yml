@@ -53,7 +53,8 @@ jobs:
       # (about 2.5 GB), so torch and torchvision come from PyTorch's CPU-only index first.
       - if: runner.os == 'Linux'
         run: pip install torch torchvision --index-url https://download.pytorch.org/whl/cpu
-      - run: pip install -e ".[dev,ocr]"
+      # [semantic] too: a user can have both, so CI proves the two extras install together.
+      - run: pip install -e ".[dev,ocr,semantic]"
       # The OCR model (about 1.7 GB) is kept between runs, so CI downloads it once per OS
       # and model revision, not on every run. Keep the key's revision in step with
       # OCR_MODEL_REVISION in ocr.py.

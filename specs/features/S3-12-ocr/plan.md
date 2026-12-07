@@ -34,8 +34,11 @@ From 2026-12-06, after the round-2 bake-off (most scans students need read are h
   pages), `bakeoff-2/` (round 2, handwriting: notes, scripts, results).
 - `docs/Reports/02_Design.md`: the design-decision bullet.
 - `specs/constitution/roadmap.md`: OCR moves out of the Icebox.
-- `pyproject.toml`: `ocr = ["torch>=2.6", "torchvision>=0.21", "transformers>=5.25",
-  "pillow>=10", "pypdfium2>=4"]`. The model's processor needs torchvision.
+- `pyproject.toml`: `ocr = ["torch>=2.6", "torchvision>=0.21", "transformers>=5.24,<5.25",
+  "pillow>=10", "pypdfium2>=4"]`. The model's processor needs torchvision. transformers 5.25+
+  needs huggingface-hub 2.x, which fastembed (`[semantic]`, S3-13) does not allow, so both
+  extras install together only below 5.25; `[semantic]` needs fastembed 0.8+ for the same
+  reason. CI installs both extras together, so a clash fails the build.
 
 ## S3-12b OCR scanned PDFs into the .md copy
 

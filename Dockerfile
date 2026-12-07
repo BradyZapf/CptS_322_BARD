@@ -28,7 +28,7 @@ COPY code/frontend/src ./code/frontend/src
 # torch and torchvision from PyTorch's CPU index: the default Linux wheels add about 2.5 GB of
 # NVIDIA libraries the demo cannot use. Versions pinned to the ones tested (2026-12-06).
 RUN pip install torch==2.15.0 torchvision==0.29.2 --index-url https://download.pytorch.org/whl/cpu \
-    && pip install ".[ocr]" transformers==5.26.0 pillow==13.0.0 pypdfium2==5.15.2
+    && pip install ".[ocr]" transformers==5.24.0 pillow==13.0.0 pypdfium2==5.15.2
 # The one-time model download, here at build time. It also reads a check image, so a broken
 # model fails the build instead of leaving the handout unread.
 RUN python -m bard ocr download
