@@ -9,7 +9,9 @@ Security model
   with 403. By default the secret is generated at startup. The demo container passes a fixed
   one so its public link survives a redeploy.
 - Only GET requests are accepted; POST/PUT/DELETE -> 405.
-- Content-Security-Policy: default-src 'self' blocks inline script on every page.
+- Content-Security-Policy: default-src 'self' blocks inline script on every page;
+  form-action, base-uri and frame-ancestors limit forms, <base> and framing (#123).
+- Canvas HTML in an item is cut down to an allowlist of formatting tags (#123).
 - X-Content-Type-Options: nosniff on every response.
 - Path traversal is blocked: any local_path containing ".." resolves outside the
   archive and is refused with 404.
@@ -63,56 +65,125 @@ _INLINE_TYPES: frozenset[str] = frozenset({
 # ---------------------------------------------------------------------------
 
 
+# The .md copies keep Canvas's HTML as it came. The item page shows it, next to buttons that
+# change things (sync), so the cleaner is an allowlist (#123): only these formatting tags and
+# attributes are kept; anything else is dropped, so nothing in a Canvas page can add a form, a
+# button, a frame, a <base> or a redirect. A dropped tag keeps its text, except the tags in
+# _DROPPED_WITH_CONTENT, whose contents are code or controls, not reading.
+_ALLOWED_TAGS = frozenset({
+    "a", "abbr", "b", "blockquote", "br", "caption", "cite", "code", "col", "colgroup", "dd",
+    "del", "div", "dl", "dt", "em", "figcaption", "figure", "h1", "h2", "h3", "h4", "h5", "h6",
+    "hr", "i", "img", "ins", "kbd", "li", "mark", "ol", "p", "pre", "q", "s", "samp", "small",
+    "span", "strike", "strong", "sub", "sup", "table", "tbody", "td", "tfoot", "th", "thead",
+    "tr", "u", "ul", "var",
+})
+_VOID_TAGS = frozenset({"br", "col", "hr", "img"})  # no end tag
+_DROPPED_WITH_CONTENT = frozenset({
+    # Never a tag without an end tag (like <embed>), or everything after it would be dropped.
+    "script", "style", "template", "iframe", "object", "svg", "math", "noscript",
+    "textarea", "select", "title", "head", "frameset", "noembed", "noframes", "xmp",
+    "plaintext",
+})
+_NUMBER = re.compile(r"\d{1,4}%?")
+# Each allowed attribute and the values it may have (a pattern, or None for any text).
+_ANY_TAG_ATTRS: dict[str, re.Pattern[str] | None] = {"title": None}
+_TAG_ATTRS: dict[str, dict[str, re.Pattern[str] | None]] = {
+    "a": {"href": None},
+    "img": {"src": None, "alt": None, "width": _NUMBER, "height": _NUMBER},
+    "td": {"colspan": _NUMBER, "rowspan": _NUMBER},
+    "th": {"colspan": _NUMBER, "rowspan": _NUMBER,
+           "scope": re.compile(r"row|col|rowgroup|colgroup")},
+    "col": {"span": _NUMBER},
+    "colgroup": {"span": _NUMBER},
+    "ol": {"start": re.compile(r"-?\d{1,6}"), "type": re.compile(r"[1aAiI]")},
+}
+# default-src does not cover where forms may send, what <base> may set, or who may frame the
+# page, so those are set too (#123).
+CONTENT_SECURITY_POLICY = ("default-src 'self'; form-action 'self'; base-uri 'none'; "
+                           "frame-ancestors 'none'")
+_URL_ATTRS = frozenset({"href", "src"})
+_SAFE_SCHEMES = frozenset({"http", "https", "mailto"})
+
+
+def _safe_url(value: str) -> bool:
+    """True for a relative address or an http, https or mailto one.
+
+    Browsers ignore spaces and control characters inside a scheme ("java\\tscript:"), so they
+    are taken out before the scheme is read. HTMLParser has already decoded entities."""
+    squeezed = re.sub(r"[\x00-\x20\x7f]", "", value).lower()
+    scheme, colon, _ = squeezed.partition(":")
+    if not colon or any(ch in scheme for ch in "/?#"):
+        return True  # no scheme: a relative address on this page's own server
+    return scheme in _SAFE_SCHEMES
+
+
 class _Sanitiser(HTMLParser):
-    """Strip <script> tags (and their content) and on* event attributes from HTML."""
+    """Keep only the allowlisted tags and attributes of an HTML string (#123).
+
+    The output is rebuilt, never copied: every kept attribute is escaped, every piece of text
+    is escaped, and end tags are written only for tags this body opened, so a stray "</div>"
+    or "</main>" cannot close the page around it. Tags left open are closed at the end."""
 
     def __init__(self) -> None:
-        super().__init__(convert_charrefs=False)
+        super().__init__(convert_charrefs=True)
         self._out: list[str] = []
-        self._skip_depth: int = 0  # >0 while inside a <script> element
+        self._open: list[str] = []  # allowed tags opened and not yet closed
+        self._skip_depth = 0  # >0 while inside a tag dropped with its contents
 
     def handle_starttag(self, tag: str, attrs: list[tuple[str, str | None]]) -> None:
-        if tag == "script":
+        if tag in _DROPPED_WITH_CONTENT:
             self._skip_depth += 1
             return
-        if self._skip_depth:
+        if self._skip_depth or tag not in _ALLOWED_TAGS:
             return
-        safe_attrs = " ".join(
-            f'{k}="{html.escape(v or "")}"'
-            for k, v in attrs
-            if not k.lower().startswith("on")
-        )
-        self._out.append(f"<{tag}{' ' + safe_attrs if safe_attrs else ''}>")
+        kept = []
+        allowed = {**_ANY_TAG_ATTRS, **_TAG_ATTRS.get(tag, {})}
+        for name, value in attrs:
+            if name not in allowed or value is None:
+                continue
+            pattern = allowed[name]
+            if pattern is not None and not pattern.fullmatch(value.strip()):
+                continue
+            if name in _URL_ATTRS and not _safe_url(value):
+                continue
+            kept.append(f'{name}="{html.escape(value.strip() if pattern else value)}"')
+        self._out.append(f"<{tag}{''.join(' ' + a for a in kept)}>")
+        if tag not in _VOID_TAGS:
+            self._open.append(tag)
+
+    def handle_startendtag(self, tag: str, attrs: list[tuple[str, str | None]]) -> None:
+        # "<br/>" or "<p/>": a void tag needs nothing more; any other is opened and closed.
+        if tag in _DROPPED_WITH_CONTENT:
+            return
+        self.handle_starttag(tag, attrs)
+        if tag not in _VOID_TAGS:
+            self.handle_endtag(tag)
 
     def handle_endtag(self, tag: str) -> None:
-        if tag == "script":
-            if self._skip_depth > 0:
-                self._skip_depth -= 1
+        if tag in _DROPPED_WITH_CONTENT:
+            self._skip_depth = max(0, self._skip_depth - 1)
             return
-        if self._skip_depth:
+        if self._skip_depth or tag not in self._open:
             return
-        self._out.append(f"</{tag}>")
+        while self._open:
+            last = self._open.pop()
+            self._out.append(f"</{last}>")
+            if last == tag:
+                break
 
     def handle_data(self, data: str) -> None:
         if not self._skip_depth:
-            self._out.append(data)
-
-    def handle_entityref(self, name: str) -> None:
-        if not self._skip_depth:
-            self._out.append(f"&{name};")
-
-    def handle_charref(self, name: str) -> None:
-        if not self._skip_depth:
-            self._out.append(f"&#{name};")
+            self._out.append(html.escape(data, quote=False))
 
     def result(self) -> str:
-        return "".join(self._out)
+        return "".join(self._out) + "".join(f"</{t}>" for t in reversed(self._open))
 
 
 def _sanitise(raw_html: str) -> str:
-    """Remove <script> blocks and on* attributes from an HTML string."""
+    """Keep only known-safe HTML from a Canvas body (see _Sanitiser)."""
     p = _Sanitiser()
     p.feed(raw_html)
+    p.close()
     return p.result()
 
 
@@ -236,7 +307,7 @@ class WebServer:
 
         @app.after_request
         def _security_headers(response: Response) -> Response:
-            response.headers["Content-Security-Policy"] = "default-src 'self'"
+            response.headers["Content-Security-Policy"] = CONTENT_SECURITY_POLICY
             response.headers["X-Content-Type-Options"] = "nosniff"
             return response
 
