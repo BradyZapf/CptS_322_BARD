@@ -11,6 +11,7 @@ plan.md, "Known limits").
 
 from __future__ import annotations
 
+import html
 import multiprocessing
 import re
 import sqlite3
@@ -431,6 +432,43 @@ def kind_of_path(local_path: str) -> str:
         if folder == name:
             return kind
     return "module" if folder == "modules" else "page"
+
+
+# Snippets come from the saved copies, and sync saves Canvas bodies as the HTML Canvas sent
+# (#101). Only these names count as tags, so coursework like "x<y and y>z" or "List<String>"
+# is left alone. Block tags become a space so "<p>a</p><p>b</p>" does not read "ab".
+_BLOCK_TAGS = ("address|article|aside|blockquote|br|dd|div|dl|dt|figcaption|figure|footer|"
+               "h[1-6]|header|hr|li|main|nav|ol|p|pre|section|table|tbody|td|tfoot|th|thead|"
+               "tr|ul")
+_INLINE_TAGS = ("a|abbr|b|bdi|bdo|big|caption|cite|code|col|colgroup|del|dfn|em|font|i|iframe|"
+                "img|ins|kbd|label|link|mark|meta|picture|q|s|samp|small|source|span|strike|"
+                "strong|sub|sup|time|u|var|video|audio|wbr")
+_TAG_NAME = rf"(?:{_BLOCK_TAGS}|{_INLINE_TAGS})"
+_HIDDEN_BLOCK = re.compile(r"<(script|style)\b[^>]*>.*?(?:</\1\s*>|$)", re.IGNORECASE | re.DOTALL)
+_COMMENT = re.compile(r"<!--.*?(?:-->|$)", re.DOTALL)
+_BLOCK_TAG = re.compile(rf"</?(?:{_BLOCK_TAGS})\b(?:\s[^<>]*)?/?>", re.IGNORECASE)
+_INLINE_TAG = re.compile(rf"</?{_TAG_NAME}\b(?:\s[^<>]*)?/?>", re.IGNORECASE)
+# The index cuts a snippet at words, so a tag can be left half there at either end:
+# 'class="intro">This week' at the start, or '<p class="x...' at the end.
+_ATTR = r"""[\w-]+=(?:"[^"<>]*"|'[^'<>]*')"""
+_CUT_TAG_START = re.compile(
+    rf"^(\.\.\.)?(?:/?{_TAG_NAME}/?>|(?:/?{_TAG_NAME})?(?:\s*{_ATTR})+\s*/?>)", re.IGNORECASE)
+_CUT_TAG_END = re.compile(rf"</?{_TAG_NAME}\b[^<>]*$", re.IGNORECASE)
+
+
+def snippet_text(text: str) -> str:
+    """A snippet as the words a reader sees: HTML tags, comments, scripts and styles taken
+    out, entities turned back into characters, and runs of space made one (#101).
+
+    The result is plain text: the template escapes it, so "&lt;script&gt;" in a Canvas body
+    shows as "<script>" and never becomes a tag."""
+    text = _HIDDEN_BLOCK.sub(" ", text)
+    text = _COMMENT.sub(" ", text)
+    text = _CUT_TAG_START.sub(r"\1", text)
+    text = _CUT_TAG_END.sub("", text)
+    text = _BLOCK_TAG.sub(" ", text)
+    text = _INLINE_TAG.sub("", text)
+    return " ".join(html.unescape(text).split())
 
 
 def highlight_parts(text: str, query: str) -> list[tuple[str, bool]]:
