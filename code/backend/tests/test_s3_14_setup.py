@@ -223,6 +223,53 @@ def test_a_part_that_is_not_chosen_is_never_requested_from_canvas():
     assert "/api/v1/courses/1001/files" not in paths
 
 
+def test_a_chosen_part_filter_still_applies_when_sync_shares_its_worker_pool(archive):
+    # The sync hands the connection its worker pool. The pool path reads every part, so a
+    # partial choice must still take the filtered path: removing that guard fails this test.
+    with FakeCanvas() as fc:
+        course = fc.course(1)
+        course.assignment("Homework")
+        course.page("Welcome")
+        course.file("week1.pdf")
+        choices = setup.SyncChoices(courses=[course.course_id], parts={"assignments"})
+
+        report = SyncCoursework(fc.connection(), archive, choices=choices).sync()
+
+    paths = [path for _, path in fc.requests]
+    assert "/api/v1/courses/1001/assignments" in paths
+    assert "/api/v1/courses/1001/pages" not in paths
+    assert "/api/v1/courses/1001/files" not in paths
+    assert [item.title for item in report.courses[0].items] == ["Homework"]
+
+
+def test_list_course_files_reads_the_files_list_without_downloading():
+    # S3-14 setup's Files-list GET: names and sizes for the estimate, never a file's bytes.
+    with FakeCanvas() as fc:
+        course = fc.course(1)
+        course.file("week1.pdf", b"x" * 300)
+        course.file("week2.pdf", b"y" * 700)
+        files = fc.connection().list_course_files(course.as_course())
+
+    paths = [path for _, path in fc.requests]
+    assert [(f.file_name, f.size) for f in files] == [("week1.pdf", 300), ("week2.pdf", 700)]
+    assert "/api/v1/courses/1001/files" in paths
+    assert not [path for path in paths if path.endswith("/download")]
+
+
+def test_list_course_files_on_a_switched_off_files_tab_is_empty_and_marked_blocked():
+    # A hidden Files tab answers 403: no files, and the connection says why, so the estimate
+    # can call the course unknown rather than empty.
+    with FakeCanvas() as fc:
+        course = fc.course(1)
+        course.file("week1.pdf")
+        course.block("files")
+        connection = fc.connection()
+        files = connection.list_course_files(course.as_course())
+
+    assert files == []
+    assert connection.part_results["files"].startswith("blocked: ")
+
+
 def test_submissions_can_be_selected_without_saving_assignment_text(archive):
     # S3-14 treats submissions as a selectable part, not as an assignments-only sub-option.
     with FakeCanvas() as fc:
