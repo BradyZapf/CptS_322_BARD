@@ -26,6 +26,11 @@ ALLOWED_SKIP_REASONS = (
     "file modes differ on Windows",
     "this OS account cannot make symbolic links",
     "checks the Windows branch",  # #59: the Windows-only test is skipped on Linux and macOS
+    # S3-12: OCR is an optional install (torch and a 1.7 GB model), so a teammate's computer
+    # without it may skip these. CI installs it on every OS, and BARD_REQUIRE_OCR=1 there turns
+    # a missing model into a failure, so CI never skips them.
+    "real OCR model: not installed on this computer",
+    "needs the [ocr] extra",
 )
 
 # Collected during the run, graded at the end.
@@ -77,6 +82,16 @@ def pytest_sessionfinish(session, exitstatus):
                             red=True)
     # Turn a green-but-skipping run into a failure.
     session.exitstatus = 1
+
+
+@pytest.fixture(autouse=True)
+def no_real_ocr(monkeypatch):
+    """S3-12. `bard sync` asks bard.ocr.find_engine() what OCR this computer has. Every test
+    sees "none", so a test never depends on whether that machine has the OCR model
+    downloaded. The OCR tests pass a fake engine, or call the real find_engine on purpose."""
+    from bard import ocr
+
+    monkeypatch.setattr(ocr, "find_engine", lambda: ocr.MissingOcr())
 
 
 @pytest.fixture

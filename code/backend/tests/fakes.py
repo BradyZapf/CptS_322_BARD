@@ -269,6 +269,83 @@ def locked_pdf(*lines: str, password: str = "secret") -> bytes:
     return out.getvalue()
 
 
+def mixed_pdf(*lines: str) -> bytes:
+    """A two-page PDF: page 1 is text_pdf(*lines), page 2 is a scan with no text (S3-12: only
+    the page with no text gets OCR'd)."""
+    writer = PdfWriter()
+    for part in (text_pdf(*lines), scanned_pdf()):
+        writer.append(PdfReader(io.BytesIO(part)))
+    out = io.BytesIO()
+    writer.write(out)
+    return out.getvalue()
+
+
+# ---------------------------------------------------------------- OCR fakes (S3-12)
+
+SCAN_TEXT = "Exam 1 is on October 12 in Sloan 175. Bring a pencil and your student ID card."
+
+
+class FakeOcr:
+    """Stands in for bard.ocr.OcrReader, so OCR tests need no OCR install and never draw a page.
+
+    Every page reads as `text` (or `pages[i]` for page i, when given), the same each time.
+    `calls` records every read, so a test can check OCR was not run again. `fail` makes every
+    read return (None, fail), as the real reader does for an engine error or a limit."""
+
+    def __init__(self, text: str = SCAN_TEXT, pages: dict[int, str] | None = None, fail: str = "",
+                 name: str = "fake"):
+        self.text, self.pages, self.fail, self.name = text, pages or {}, fail, name
+        self.calls: list[tuple[str, str, tuple[int, ...]]] = []
+
+    def read_pdf(self, path, pages: list[int]) -> tuple[list[str] | None, str]:
+        self.calls.append(("pdf", path.name, tuple(pages)))
+        if self.fail:
+            return None, self.fail
+        return [self.pages.get(i, self.text) for i in pages], ""
+
+    def read_image_file(self, path) -> tuple[str | None, str]:
+        self.calls.append(("image", path.name, ()))
+        if self.fail:
+            return None, self.fail
+        return self.text, ""
+
+
+class FakeEngine:
+    """Stands in for one OCR engine (bard.ocr.OcrEngine), for testing OcrReader: reads any
+    "image" as `text`, or raises `error`. `calls` counts the reads."""
+
+    def __init__(self, name: str, text: str = "", error: Exception | None = None):
+        self.name, self.text, self.error = name, text, error
+        self.calls = 0
+
+    def read_image(self, image, timeout: float | None = None) -> str:
+        self.calls += 1
+        if self.error:
+            raise self.error
+        return self.text
+
+
+def drawn_text_image(*lines: str):
+    """A Pillow image of `lines` in Pillow's built-in font (no system fonts, so it draws the same
+    on every OS). Only for the tests that run a real OCR engine; needs the [ocr] extra."""
+    from PIL import Image, ImageDraw, ImageFont
+
+    font = ImageFont.load_default(size=40)
+    image = Image.new("RGB", (1700, 160 + 70 * len(lines)), "white")
+    draw = ImageDraw.Draw(image)
+    for n, line in enumerate(lines):
+        draw.text((100, 80 + 70 * n), line, fill="black", font=font)
+    return image
+
+
+def drawn_scan_pdf(*lines: str) -> bytes:
+    """A scanned-looking PDF: drawn_text_image(*lines) as a one-page PDF with no text layer.
+    Only for the real-engine tests; needs the [ocr] extra."""
+    out = io.BytesIO()
+    drawn_text_image(*lines).save(out, format="PDF", resolution=200)
+    return out.getvalue()
+
+
 def word_file(*paragraphs: str) -> bytes:
     """A Word (.docx) file, one paragraph per argument."""
     document = docx.Document()

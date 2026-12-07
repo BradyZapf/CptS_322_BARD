@@ -14,7 +14,7 @@ import os
 from collections.abc import Callable
 from concurrent.futures import Future, ThreadPoolExecutor
 from pathlib import Path
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Any
 
 from .canvas_connection import (
     LOCKED_REASON,
@@ -23,7 +23,17 @@ from .canvas_connection import (
     NotAvailable,
     TokenRejected,
 )
-from .models import Assignment, Course, CourseFile, CourseItem, Discussion, FileStatus, Submission
+from .models import (
+    Assignment,
+    Course,
+    CourseFile,
+    CourseItem,
+    Discussion,
+    FileStatus,
+    Submission,
+    is_partly_read,
+)
+from .ocr import MissingOcr
 from .search_index import SearchIndex
 from .semantic import INSTALL_HINT, Embedder, UpdateResult, VectorIndex, load_embedder
 from .sync_progress import SyncProgress
@@ -81,9 +91,10 @@ class SyncCoursework:
     def __init__(self, connection: CanvasConnection, archive_dir: str | os.PathLike,
                  progress: Callable[[str], None] | None = None, choices: SyncChoices | None = None,
                  max_workers: int = DEFAULT_MAX_WORKERS,
-                 embedder: Embedder | None | object = _NOT_LOADED):
+                 embedder: Embedder | None | object = _NOT_LOADED, ocr: Any = None):
         """`progress` gets one line of text at a time while the sync runs (S2-03). `embedder` is
-        for tests (S3-13); left out, the real model is used if it is installed.
+        for tests (S3-13); left out, the real model is used if it is installed. `ocr` is what
+        bard.ocr.find_engine() returned (S3-12); None means no OCR, as before S3-12.
 
         Downloads use a bounded pool, while all local writes, extraction and report updates stay
         in the calling thread so progress and report ordering remain deterministic.
@@ -93,6 +104,7 @@ class SyncCoursework:
         if max_workers < 1:
             raise ValueError("max_workers must be at least 1")
         self.progress = SyncProgress(progress)
+        self.ocr = ocr
         self.connection = connection
         self.archive = Path(archive_dir)
         self.index = SearchIndex(self.archive / "index.db")
@@ -312,13 +324,19 @@ class SyncCoursework:
             f.local_path = path.relative_to(self.archive).as_posix()
             # S2-11: re-check a saved PDF/Word original without downloading it again, so a file
             # that was unreadable keeps reporting its reason; its .md, if any, is not rewritten.
-            f.check_still_readable(path)
-            # Preserve the existing status (e.g., UNREADABLE) if check_still_readable left it set.
-            # Only mark as SAVED if it wasn't unreadable.
-            if f.status != FileStatus.UNREADABLE:
-                f.status, f.status_reason = FileStatus.SAVED, "unchanged since the last sync"
+            # S3-12: unless it is a scan OCR has not tried yet; then it is OCR'd once, now. Set
+            # "unchanged" first, so the OCR or "pages not read" reason the check sets is kept.
+            f.status, f.status_reason = FileStatus.SAVED, "unchanged since the last sync"
             self.index.stamp_first_seen(f)
-            if f.status == FileStatus.UNREADABLE:
+            mtime = path.stat().st_mtime
+            tried = self.index.ocr_tried_reason(f.local_path, mtime) if self._can_ocr() else ""
+            if f.check_still_readable(path, self.ocr, tried,
+                                      on_ocr=lambda: self.progress.ocr_started(f),
+                                      pages_not_read=self.index.pages_not_read_reason(f.local_path, mtime)):
+                f.text_path = f.local_path + ".md"
+                self.index.add_item(f)
+            self._remember_ocr_results(f, path)
+            if f.status == FileStatus.UNREADABLE or is_partly_read(f):
                 report.record_missed(f.file_name or f.title, f.status_reason)
             self.progress.file_done(f, unchanged=True)
             return
@@ -347,11 +365,27 @@ class SyncCoursework:
         # search index. Anything else is left alone (extract_text() returns False and nothing
         # here runs). S2-11: a PDF or Word file whose text could not be read is saved (the
         # original stays) but marked unreadable, with its reason, in the report.
-        if f.extract_text(path):
+        # S3-12: scanned pages and images are read with OCR, when this computer has it.
+        if f.extract_text(path, self.ocr, on_ocr=lambda: self.progress.ocr_started(f)):
             f.text_path = f.local_path + ".md"
             self.index.add_item(f)
-        elif f.status == FileStatus.UNREADABLE:
+        # S3-12: a PDF saved with some scanned pages unread is listed too, with why
+        if f.status == FileStatus.UNREADABLE or is_partly_read(f):
             report.record_missed(f.file_name or f.title, f.status_reason)
+        self._remember_ocr_results(f, path)
+
+    def _can_ocr(self) -> bool:
+        return self.ocr is not None and not isinstance(self.ocr, MissingOcr)
+
+    def _remember_ocr_results(self, f: CourseFile, path: Path) -> None:
+        """S3-12. If OCR failed on this file, remember it, so the next sync does not try the
+        same unchanged file again. If a PDF was saved with pages not read, remember that too,
+        so the next sync re-checks this PDF and skips the fully read ones (NFR-03)."""
+        mtime = path.stat().st_mtime
+        if f.ocr_tried:
+            self.index.record_ocr_tried(f.local_path, mtime, f.ocr_tried)
+        if is_partly_read(f):
+            self.index.record_pages_not_read(f.local_path, mtime, f.status_reason)
 
     def _fetch_submission(self, course: Course, assignment: Assignment) -> Submission | None | NotAvailable | CanvasUnreachable:
         try:

@@ -18,11 +18,15 @@ dependencies = [
 
 [project.optional-dependencies]
 dev = ["pytest>=8", "pytest-cov>=5", "responses>=0.25", "behave>=1.2", "ruff>=0.5", "pip-audit>=2.7"]
-ocr = ["pytesseract>=0.3.10", "pypdfium2>=4", "rapidocr>=3.10", "onnxruntime>=1.20"]
+# S3-12 OCR (Xiaomi-OCR-0 on the CPU; its processor needs torchvision). On Linux, install torch and torchvision from PyTorch's CPU index first
+# (GETTING_STARTED.md); the default Linux wheel bundles NVIDIA libraries (about 2.5 GB).
+# transformers stays below 5.25: 5.25 needs huggingface-hub 2.x, and fastembed ([semantic]) needs
+# <2.0, so the two extras could not be installed together. 5.24 is tested with the real model.
+ocr = ["torch>=2.6", "torchvision>=0.21", "transformers>=5.24,<5.25", "pillow>=10", "pypdfium2>=4"]
 # S3-13 search by meaning (team decision): fastembed runs BAAI/bge-small-en-v1.5 with ONNX
 # Runtime (no PyTorch) and brings NumPy. The model itself (~67 MB) is fetched only by
 # `bard semantic download`, never during a sync or a search.
-semantic = ["fastembed>=0.7"]
+semantic = ["fastembed>=0.8"]  # 0.8+ accepts huggingface-hub 1.x, which [ocr] needs
 
 [project.scripts]
 bard = "bard.cli:main"
@@ -53,6 +57,8 @@ markers = ["real_model: needs pip install .[semantic] and the model from bard se
 [tool.ruff]
 line-length = 110
 src = ["code/backend/src", "code/backend/tests"]
+# Copied unchanged from ScanPilot's benchmark (MIT) so the bake-off scores match theirs.
+extend-exclude = ["specs/features/S3-12-ocr/bakeoff-2/score_scanpilot.py"]
 
 [tool.ruff.lint]
 # Errors and likely bugs only, plus sorted imports. Style is up to the team.

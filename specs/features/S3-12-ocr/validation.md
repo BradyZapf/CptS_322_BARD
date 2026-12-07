@@ -2,8 +2,8 @@
 
 Done means all of these are true. The pull request template has the checklist to tick.
 
-- `pytest code/backend/tests/test_s3_12_ocr.py` passes, and on the CI job with Tesseract
-  installed the real-engine tests run (not skipped)
+- `pytest code/backend/tests/test_s3_12_ocr.py` passes, and on all three CI systems the
+  real-model tests run (not skipped; `BARD_REQUIRE_OCR=1`)
 - `pytest` (everything) still passes, including every S2-11 test in `test_s2_c_file_work.py`
   unchanged
 - `ruff check .` is clean
@@ -14,9 +14,12 @@ Done means all of these are true. The pull request template has the checklist to
   phrase that is only in the scan
 - With no engine, a scan is still unreadable with the S2-11 reason, and `bard sync` adds how to
   turn OCR on
-- With two fake engines, the page with more words wins, a tie goes to Tesseract, and one engine
-  failing still gives the other's text
-- With only one engine working, a scan is still OCR'd
+- With the extra missing or the model not downloaded, `find_engine()` says which, and loads
+  nothing; with the model on disk it loads the model only when the first page needs it
+- A sync never downloads: the real engine loads and reads with the network blocked
+- `bard ocr download` downloads, reads a check image, and explains each failure in plain words
+- A page the model cannot finish in the time left is a time-limit reason, never half-read text
+- A blank page in a typed PDF is not reported as "not read" and is not OCR'd again
 - A second sync over an unchanged scan that OCR could not read does not call the engine again
 - An image of text gets a .md and is searchable; an image with no text gets none and keeps its
   status
@@ -24,8 +27,10 @@ Done means all of these are true. The pull request template has the checklist to
   and keeps the file `saved`
 - Deleting the OCR call in `extract_text()` makes a test fail
 - No test file or fixture holds a real scan; the test scans are drawn by the test code
-- Tried by hand: install `.[ocr]` and Tesseract (Python 3.11 to 3.13), sync a course with a scanned PDF, open its .md
-  and search for a phrase from it; then uninstall and sync again and read the reason
-- The team approved the dependencies, the UML change and the new feature file (done 2026-11-30)
+- Tried by hand: install `.[ocr]` and run `bard ocr download` (Python 3.11 to 3.13), sync a
+  course with a scanned PDF, open its .md and search for a phrase from it; then uninstall and
+  sync again and read the reason
+- The team approved the UML change and the new feature file (2026-11-30), and the Xiaomi-OCR
+  engine, its dependencies and the one-time download (2026-12-06)
 - Pull request reviewed by one teammate, linked to #79, then merged
 - AI use, if any, written in the pull request

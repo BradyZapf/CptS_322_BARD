@@ -172,6 +172,27 @@ def test_read_document_returns_extracted_text_of_a_pdf(archive: Path) -> None:
     assert _connector(archive).read_document("CPT_S-322/files/notes.pdf") == "extracted lecture text"
 
 
+@pytest.mark.parametrize("name", ["board-photo.png", "handout.jpg", "notes.JPEG"])
+def test_read_document_returns_ocr_text_of_an_image(archive: Path, name: str) -> None:
+    # S3-12: OCR writes a .md sidecar beside an image with text; read_document must use it.
+    files = archive / "CPT_S-322" / "files"
+    files.mkdir(exist_ok=True)
+    (files / name).write_bytes(b"\x89PNG\r\n\x1a\n\x00\x00binary")
+    (files / f"{name}.md").write_text("> Text read from a scan with OCR.\n\nQuiz 4 covers chapter 7",
+                                      encoding="utf-8")
+    assert "Quiz 4 covers chapter 7" in _connector(archive).read_document(f"CPT_S-322/files/{name}")
+
+
+def test_an_image_with_no_ocr_text_is_saved_not_unreadable(archive: Path) -> None:
+    # S3-12: most images have no text, so an image without a sidecar is never "unreadable".
+    files = archive / "CPT_S-322" / "files"
+    (files / "diagram-303.png").write_bytes(b"\x89PNG\r\n\x1a\n\x00\x00binary")
+    by_name = {r["name"]: r["status"] for r in _connector(archive).list_files()}
+    assert by_name["diagram-303.png"] == "saved"
+    with pytest.raises(ValueError, match="binary"):
+        _connector(archive).read_document("CPT_S-322/files/diagram-303.png")
+
+
 def test_read_document_refuses_binary_with_no_text(archive: Path) -> None:
     files = archive / "CPT_S-322" / "files"
     files.mkdir(exist_ok=True)

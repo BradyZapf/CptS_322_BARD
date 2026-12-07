@@ -39,6 +39,9 @@ _DISK_STATUSES = ("saved", "unreadable")
 _OFF_DISK_STATUSES = ("blocked", "failed")
 # A PDF or Word original with no .md sidecar beside it could not be read at sync time (S2-11).
 _TEXT_EXTRACTABLE = (".pdf", ".docx")
+# S3-12: an image whose text OCR read also gets a .md sidecar. Unlike a PDF, an image with no
+# sidecar is not "unreadable" (most images have no text), so it is only in this list.
+_HAS_SIDECAR = _TEXT_EXTRACTABLE + (".png", ".jpg", ".jpeg")
 
 
 class PathOutsideArchive(ValueError):
@@ -178,10 +181,10 @@ class AiConnector:
         full = self._resolve(path)
         if not full.is_file():
             raise FileNotFoundError(f"no such document in the archive: {path}")
-        # A PDF or Word original is read through the text BARD extracted from it (its .md
-        # sidecar), which is what search returns hits from; the raw bytes are not text.
+        # A PDF, Word or OCR'd image original is read through the text BARD extracted from it
+        # (its .md sidecar), which is what search returns hits from; the raw bytes are not text.
         sidecar = full.with_name(full.name + ".md")
-        if full.suffix.lower() in _TEXT_EXTRACTABLE and sidecar.is_file():
+        if full.suffix.lower() in _HAS_SIDECAR and sidecar.is_file():
             return sidecar.read_text(encoding="utf-8", errors="replace")
         if b"\0" in full.read_bytes()[:8192]:
             raise ValueError(f"{path} is a binary file with no extracted text, so it has nothing to read")

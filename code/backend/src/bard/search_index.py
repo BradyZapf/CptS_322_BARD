@@ -27,6 +27,14 @@ SCHEMA = ("create virtual table if not exists docs using fts5("
 # One row per item BARD has ever saved. Kept apart from docs, because add_item deletes and
 # re-inserts a docs row on every sync, and first_seen must survive that.
 FIRST_SEEN_SCHEMA = "create table if not exists first_seen (key text primary key, seen_at text not null)"
+# S3-12. Files OCR could not read, by archive path and file time, so an unchanged file is not
+# OCR'd again on every sync. A changed file has a new time, so it gets one new try.
+OCR_TRIED_SCHEMA = ("create table if not exists ocr_tried "
+                    "(path text primary key, mtime real not null, reason text not null)")
+# S3-12. PDFs saved with some pages not read (scans with no OCR, or OCR failed), so a sync where
+# they are unchanged re-opens only these, not every saved PDF (NFR-03, #110).
+PAGES_NOT_READ_SCHEMA = ("create table if not exists pages_not_read "
+                         "(path text primary key, mtime real not null, reason text not null)")
 
 
 def item_key(item: CourseItem) -> str:
@@ -78,7 +86,48 @@ class SearchIndex:
         db = sqlite3.connect(self.index_path)
         db.execute(SCHEMA)
         db.execute(FIRST_SEEN_SCHEMA)
+        db.execute(OCR_TRIED_SCHEMA)
+        db.execute(PAGES_NOT_READ_SCHEMA)
         return db
+
+    def ocr_tried_reason(self, path: str, mtime: float) -> str:
+        """S3-12. Why OCR failed on the file at archive path `path` with this file time, or ""
+        if it was never tried (or the file has changed since)."""
+        return self._file_note("ocr_tried", path, mtime)
+
+    def record_ocr_tried(self, path: str, mtime: float, reason: str) -> None:
+        """S3-12. Remember that OCR failed on this file, and why."""
+        self._note_file("ocr_tried", path, mtime, reason)
+
+    def pages_not_read_reason(self, path: str, mtime: float) -> str:
+        """S3-12. The "N of M pages not read" reason the file at `path` was last saved with, or
+        "" if every page was read (or the file has changed since)."""
+        return self._file_note("pages_not_read", path, mtime)
+
+    def record_pages_not_read(self, path: str, mtime: float, reason: str) -> None:
+        """S3-12. Remember that this PDF was saved with some pages not read, so an unchanged
+        sync re-checks only these PDFs, not every saved one (NFR-03)."""
+        self._note_file("pages_not_read", path, mtime, reason)
+
+    def _file_note(self, table: str, path: str, mtime: float) -> str:
+        db, owned = self._open()
+        try:
+            row = db.execute(f"select mtime, reason from {table} where path = ?", (path,)).fetchone()
+        finally:
+            if owned:
+                db.close()
+        return row[1] if row and abs(row[0] - mtime) < 2 else ""
+
+    def _note_file(self, table: str, path: str, mtime: float, reason: str) -> None:
+        db, owned = self._open()
+        try:
+            db.execute(f"insert or replace into {table} (path, mtime, reason) values (?, ?, ?)",
+                       (path, mtime, reason))
+            if owned:
+                db.commit()
+        finally:
+            if owned:
+                db.close()
 
     def _open(self) -> tuple[sqlite3.Connection, bool]:
         if self._batch_db is not None:

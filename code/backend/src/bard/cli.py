@@ -7,6 +7,7 @@
     python -m bard search "late policy" [--exact | --meaning]   FR-06, FR-11  (S1-04, S3-13)
     python -m bard semantic download|rebuild|status           FR-11  (S3-13)
     python -m bard erase            FR-10  (S1-05)
+    python -m bard ocr download     S3-12: get the OCR model once (about 1.7 GB)
 """
 
 from __future__ import annotations
@@ -18,7 +19,7 @@ from datetime import datetime, timezone
 
 import requests
 
-from . import schedule, setup
+from . import ocr, schedule, setup
 from .canvas_connection import CanvasUnreachable, NotAvailable
 from .coverage_report import build_coverage, render
 from .search_index import SearchIndex
@@ -50,8 +51,10 @@ class SyncCourseworkUI:
             print("Not connected yet. Run: python -m bard connect")
             return 0
         progress = None if quiet else show_progress
+        # S3-12: what OCR this computer has (the model on disk, or none), checked once per sync
         report = SyncCoursework(conn, self.user.storage_path, progress=progress,
-                                choices=self.user.load_choices()).sync(term)
+                                choices=self.user.load_choices(),
+                                ocr=ocr.find_engine()).sync(term)
         if any(reason == TOKEN_REJECTED for _, reason in report.missed):
             # S2-17: one plain message with the one command that fixes it, not the usual report
             print(SAVED_TOKEN_REJECTED)
@@ -365,7 +368,13 @@ def main(argv: list[str] | None = None) -> int:
     m = sub.add_parser("semantic", help="search by meaning: download the model, rebuild, status")
     m.add_argument("action", choices=["download", "rebuild", "status"])
     sub.add_parser("erase")
+    o = sub.add_parser("ocr", help="OCR for scanned PDFs and images")
+    o.add_argument("action", choices=["download"],
+                   help="download: get the OCR model once (about 1.7 GB); a sync never downloads")
     a = p.parse_args(argv)
+
+    if a.cmd == "ocr":  # needs no Canvas connection or archive
+        return ocr.download_and_check()
 
     user = User()
     try:
