@@ -293,13 +293,57 @@ def status() -> str:
     return state["every"] + missing
 
 
+def _process_alive(pid: int) -> bool:
+    """True if a process with this pid exists. os.kill(pid, 0) sends no signal; it only checks.
+    ESRCH means no such process; EPERM means it exists but is owned by someone else (alive)."""
+    try:
+        os.kill(pid, 0)
+    except ProcessLookupError:
+        return False
+    except PermissionError:
+        return True
+    except OSError:
+        # Unexpected errno (or Windows, where signal 0 is unsupported): assume alive and do not
+        # steal a lock we cannot prove is stale.
+        return True
+    return True
+
+
+def _lock_is_stale(path: Path) -> bool:
+    """True when the lock file names a process that is no longer alive. A missing, empty or
+    non-integer lock file is treated as stale so a corrupt lock cannot disable sync forever."""
+    try:
+        contents = path.read_text(encoding="utf-8").strip()
+    except OSError:
+        return True
+    try:
+        pid = int(contents)
+    except ValueError:
+        return True
+    return not _process_alive(pid)
+
+
 def acquire_lock() -> Path | None:
-    """Create the unattended-sync lock, or return None when another run owns it."""
+    """Create the unattended-sync lock, or return None when another live run owns it.
+
+    A crashed quiet sync can leave the lock behind; left unchecked it would disable every future
+    automatic sync. On a clash we read the stored pid: if that process is gone (or the lock is
+    corrupt), the lock is stale, so we remove it and retake it. A lock held by a live process is
+    still respected and returns None."""
     path = _ensure_state_dir() / "sync.lock"
     try:
         fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
     except FileExistsError:
-        return None
+        if not _lock_is_stale(path):
+            return None
+        # Reclaim a stale lock. Another process could race us here; O_EXCL below still guards
+        # against two runs taking it at once, so a lost race just returns None.
+        with suppress(OSError):
+            path.unlink()
+        try:
+            fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+        except FileExistsError:
+            return None
     with os.fdopen(fd, "w", encoding="utf-8") as lock:
         lock.write(str(os.getpid()))
     return path

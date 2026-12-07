@@ -1,6 +1,7 @@
 """S3-14 setup choices, bounded estimates, selected sync, and unattended scheduling."""
 
 import json
+import os
 import stat
 import sys
 from pathlib import Path
@@ -669,3 +670,49 @@ def test_state_dir_tolerates_a_filesystem_without_chmod(scheduled_home, monkeypa
     monkeypatch.setattr(schedule.os, "chmod", lambda *a, **k: (_ for _ in ()).throw(OSError("no chmod")))
     log = schedule._log_path()  # exercises _ensure_state_dir and _log_path chmod fallbacks
     assert log.exists()
+
+
+def test_stale_lock_with_a_dead_pid_is_reclaimed(tmp_path, monkeypatch):
+    # #111/#4: a crashed quiet sync leaves sync.lock behind. The next run must notice the stored
+    # pid is gone, drop the stale lock and take it, so one crash does not disable auto-sync
+    # forever. Without the staleness check, acquire_lock returns None here and the test fails.
+    monkeypatch.setenv("BARD_CONFIG", str(tmp_path / ".bard" / "config.json"))
+    lock_file = schedule._ensure_state_dir() / "sync.lock"
+    lock_file.write_text("999999")  # a pid that is not running
+
+    def no_such_process(pid, sig):
+        raise ProcessLookupError
+    monkeypatch.setattr(schedule.os, "kill", no_such_process)
+
+    lock = schedule.acquire_lock()
+
+    assert lock is not None
+    assert lock_file.read_text() == str(os.getpid())  # retaken by this process
+    schedule.release_lock(lock)
+
+
+def test_live_pid_lock_is_still_respected(tmp_path, monkeypatch):
+    # The fix must not steal a lock a live process holds: a lock whose pid is alive still blocks
+    # an overlapping run, exactly as before.
+    monkeypatch.setenv("BARD_CONFIG", str(tmp_path / ".bard" / "config.json"))
+    lock_file = schedule._ensure_state_dir() / "sync.lock"
+    lock_file.write_text("4242")
+
+    monkeypatch.setattr(schedule.os, "kill", lambda pid, sig: None)  # signal 0 succeeds: alive
+
+    assert schedule.acquire_lock() is None
+    assert lock_file.read_text() == "4242"  # untouched
+
+
+def test_corrupt_lock_file_is_treated_as_stale(tmp_path, monkeypatch):
+    # An empty or non-integer lock file cannot name a live process, so it must not disable sync
+    # forever: it is reclaimed like a dead-pid lock.
+    monkeypatch.setenv("BARD_CONFIG", str(tmp_path / ".bard" / "config.json"))
+    lock_file = schedule._ensure_state_dir() / "sync.lock"
+    lock_file.write_text("")
+
+    lock = schedule.acquire_lock()
+
+    assert lock is not None
+    assert lock_file.read_text() == str(os.getpid())
+    schedule.release_lock(lock)
