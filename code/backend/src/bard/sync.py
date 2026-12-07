@@ -14,7 +14,7 @@ import os
 from collections.abc import Callable
 from concurrent.futures import Future, ThreadPoolExecutor
 from pathlib import Path
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Any
 
 from .canvas_connection import (
     LOCKED_REASON,
@@ -23,8 +23,19 @@ from .canvas_connection import (
     NotAvailable,
     TokenRejected,
 )
-from .models import Assignment, Course, CourseFile, CourseItem, Discussion, FileStatus, Submission
+from .models import (
+    Assignment,
+    Course,
+    CourseFile,
+    CourseItem,
+    Discussion,
+    FileStatus,
+    Submission,
+    is_partly_read,
+)
+from .ocr import MissingOcr
 from .search_index import SearchIndex
+from .semantic import INSTALL_HINT, Embedder, UpdateResult, VectorIndex, load_embedder
 from .sync_progress import SyncProgress
 from .sync_report import SyncReport
 from .user import secure_dir
@@ -58,6 +69,20 @@ def unique_name(name: str, item_id: int) -> str:
     return f"{stem}-{item_id}{dot}{ext}"
 
 
+_NOT_LOADED = object()
+
+
+def describe_meaning_update(result: UpdateResult) -> str:
+    """S3-13c. The report's one line about search by meaning after a sync or a rebuild."""
+    if result.rebuilt:
+        return (f"Search by meaning: rebuilt, {result.items_embedded} items "
+                f"({result.passages_embedded} passages) embedded.")
+    if result.items_embedded:
+        return (f"Search by meaning: embedded {result.items_embedded} new or changed items "
+                f"({result.passages_embedded} passages); {result.items_unchanged} unchanged.")
+    return f"Search by meaning: up to date ({result.items_unchanged} items)."
+
+
 GIVE_UP_AFTER = 2  # a Canvas that is down fails every course; stop waiting through retries for each
 DEFAULT_MAX_WORKERS = 4
 
@@ -65,8 +90,11 @@ DEFAULT_MAX_WORKERS = 4
 class SyncCoursework:
     def __init__(self, connection: CanvasConnection, archive_dir: str | os.PathLike,
                  progress: Callable[[str], None] | None = None, choices: SyncChoices | None = None,
-                 max_workers: int = DEFAULT_MAX_WORKERS):
-        """`progress` gets one line of text at a time while the sync runs (S2-03).
+                 max_workers: int = DEFAULT_MAX_WORKERS,
+                 embedder: Embedder | None | object = _NOT_LOADED, ocr: Any = None):
+        """`progress` gets one line of text at a time while the sync runs (S2-03). `embedder` is
+        for tests (S3-13); left out, the real model is used if it is installed. `ocr` is what
+        bard.ocr.find_engine() returned (S3-12); None means no OCR, as before S3-12.
 
         Downloads use a bounded pool, while all local writes, extraction and report updates stay
         in the calling thread so progress and report ordering remain deterministic.
@@ -76,9 +104,11 @@ class SyncCoursework:
         if max_workers < 1:
             raise ValueError("max_workers must be at least 1")
         self.progress = SyncProgress(progress)
+        self.ocr = ocr
         self.connection = connection
         self.archive = Path(archive_dir)
         self.index = SearchIndex(self.archive / "index.db")
+        self.embedder = embedder
         self.choices = choices or SyncChoices()
         self._all_parts_chosen = self.choices.parts == SYNC_PARTS
         self.max_workers = max_workers
@@ -178,8 +208,30 @@ class SyncCoursework:
                     report.record_missed(course.code, TOKEN_REJECTED)
                     return report
 
+        # S3-13c updateVectors(): embed what is new or changed, so search by meaning finds it
+        self._update_meaning_index(report)
+
         # 1.1.4 summarize() happens in the UI, which calls report.summarize()
         return report
+
+    def _update_meaning_index(self, report: SyncReport) -> None:
+        """S3-13c. Optional: without the model, the sync is exactly as before and the report
+        says how to turn search by meaning on. A failure here never undoes the sync."""
+        if self.embedder is _NOT_LOADED:
+            embedder, reason = load_embedder()
+        else:
+            embedder, reason = self.embedder, INSTALL_HINT  # type: ignore[assignment]
+        if embedder is None:
+            report.meaning_note = reason or INSTALL_HINT
+            return
+        try:
+            result = VectorIndex(self.archive / "index.db").update(
+                embedder, progress=self.progress.message)  # type: ignore[arg-type]
+        except Exception as e:
+            report.meaning_note = (f"Search by meaning was not updated: {e}. Your coursework is "
+                                   "saved, and the next sync tries again.")
+            return
+        report.meaning_note = describe_meaning_update(result)
 
     def _get_course_items(self, course: Course, pool: ThreadPoolExecutor) -> list[CourseItem]:
         """Pass the chosen parts (S3-14) and the shared pool to the real adapter, while keeping
@@ -272,13 +324,19 @@ class SyncCoursework:
             f.local_path = path.relative_to(self.archive).as_posix()
             # S2-11: re-check a saved PDF/Word original without downloading it again, so a file
             # that was unreadable keeps reporting its reason; its .md, if any, is not rewritten.
-            f.check_still_readable(path)
-            # Preserve the existing status (e.g., UNREADABLE) if check_still_readable left it set.
-            # Only mark as SAVED if it wasn't unreadable.
-            if f.status != FileStatus.UNREADABLE:
-                f.status, f.status_reason = FileStatus.SAVED, "unchanged since the last sync"
+            # S3-12: unless it is a scan OCR has not tried yet; then it is OCR'd once, now. Set
+            # "unchanged" first, so the OCR or "pages not read" reason the check sets is kept.
+            f.status, f.status_reason = FileStatus.SAVED, "unchanged since the last sync"
             self.index.stamp_first_seen(f)
-            if f.status == FileStatus.UNREADABLE:
+            mtime = path.stat().st_mtime
+            tried = self.index.ocr_tried_reason(f.local_path, mtime) if self._can_ocr() else ""
+            if f.check_still_readable(path, self.ocr, tried,
+                                      on_ocr=lambda: self.progress.ocr_started(f),
+                                      pages_not_read=self.index.pages_not_read_reason(f.local_path, mtime)):
+                f.text_path = f.local_path + ".md"
+                self.index.add_item(f)
+            self._remember_ocr_results(f, path)
+            if f.status == FileStatus.UNREADABLE or is_partly_read(f):
                 report.record_missed(f.file_name or f.title, f.status_reason)
             self.progress.file_done(f, unchanged=True)
             return
@@ -307,11 +365,27 @@ class SyncCoursework:
         # search index. Anything else is left alone (extract_text() returns False and nothing
         # here runs). S2-11: a PDF or Word file whose text could not be read is saved (the
         # original stays) but marked unreadable, with its reason, in the report.
-        if f.extract_text(path):
+        # S3-12: scanned pages and images are read with OCR, when this computer has it.
+        if f.extract_text(path, self.ocr, on_ocr=lambda: self.progress.ocr_started(f)):
             f.text_path = f.local_path + ".md"
             self.index.add_item(f)
-        elif f.status == FileStatus.UNREADABLE:
+        # S3-12: a PDF saved with some scanned pages unread is listed too, with why
+        if f.status == FileStatus.UNREADABLE or is_partly_read(f):
             report.record_missed(f.file_name or f.title, f.status_reason)
+        self._remember_ocr_results(f, path)
+
+    def _can_ocr(self) -> bool:
+        return self.ocr is not None and not isinstance(self.ocr, MissingOcr)
+
+    def _remember_ocr_results(self, f: CourseFile, path: Path) -> None:
+        """S3-12. If OCR failed on this file, remember it, so the next sync does not try the
+        same unchanged file again. If a PDF was saved with pages not read, remember that too,
+        so the next sync re-checks this PDF and skips the fully read ones (NFR-03)."""
+        mtime = path.stat().st_mtime
+        if f.ocr_tried:
+            self.index.record_ocr_tried(f.local_path, mtime, f.ocr_tried)
+        if is_partly_read(f):
+            self.index.record_pages_not_read(f.local_path, mtime, f.status_reason)
 
     def _fetch_submission(self, course: Course, assignment: Assignment) -> Submission | None | NotAvailable | CanvasUnreachable:
         try:

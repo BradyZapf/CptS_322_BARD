@@ -198,3 +198,21 @@ mark { background: var(--mark); color: var(--mark-text); padding: 0 .1em; border
 @media (prefers-reduced-motion: reduce) {
   .page-loading { animation: none; background-image: none; }
 }
+
+/* Search by meaning (S3-13): how each result matched, the exact-words box, and the note shown
+   when search by meaning is off. */
+.search-results .match {
+  font-size: 0.8rem;
+  color: var(--muted);
+  border: 1px solid var(--border);
+  border-radius: 3px;
+  padding: 0 0.3rem;
+  margin-left: 0.3rem;
+}
+.exact-toggle {
+  font-size: 0.9rem;
+}
+.meaning-note {
+  color: var(--muted);
+  font-size: 0.85rem;
+}

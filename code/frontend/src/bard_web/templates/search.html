@@ -14,6 +14,7 @@
       <option value="">All types</option>
       {% for value, label in kinds %}<option value="{{ value }}"{% if value == kind %} selected{% endif %}>{{ label }}</option>{% endfor %}
     </select></label>
+  <label class="exact-toggle" for="search-exact"><input id="search-exact" type="checkbox" name="exact" value="1"{% if exact %} checked{% endif %}> Exact words only</label>
   <button type="submit">Search</button>
 </form>
 {% if message %}
@@ -27,9 +28,13 @@
       <span class="tag">{{ r.label }}</span>
       <a href="{{ r.href }}">{{ r.title }}</a>
       <span class="source"> &mdash; {{ r.source }}</span>
+      {% if r.match %}<span class="match">{{ r.match }}</span>{% endif %}
       {% if r.snippet %}<p class="snippet">{{ r.snippet }}</p>{% endif %}
     </li>
   {% endfor %}
   </ol>
+{% endif %}
+{% if note %}
+  <p class="meaning-note">{{ note }}</p>
 {% endif %}
 {% endblock %}

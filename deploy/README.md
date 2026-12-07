@@ -62,5 +62,8 @@ Then open `http://localhost:8080/<the same secret>/`.
 - Never copy a real archive (`~/BARD`) or `~/.bard/config.json` into the image. `.dockerignore`
   keeps them out of the build.
 - Keep the Railway logs to the team: Flask logs each request path, and the path includes the secret.
-- When a feature needs a system package (OCR needs Tesseract, for example), add it to the
-  `Dockerfile` in that feature's pull request.
+- When a feature needs a system package, add it to the `Dockerfile` in that feature's pull
+  request.
+- OCR (S3-12) runs only in the Dockerfile's first stage, while the demo archive is built: it
+  installs torch and downloads the Xiaomi-OCR-0 model there. The image Railway runs has neither,
+  so it stays small and needs no extra memory.

@@ -15,6 +15,7 @@ import io
 import json
 import re
 import threading
+import zlib
 from dataclasses import dataclass, field
 from datetime import datetime, timedelta, timezone
 from urllib.parse import parse_qs, urlparse
@@ -265,6 +266,83 @@ def locked_pdf(*lines: str, password: str = "secret") -> bytes:
     writer.encrypt(user_password=password, owner_password="owner-only", algorithm="RC4-128")
     out = io.BytesIO()
     writer.write(out)
+    return out.getvalue()
+
+
+def mixed_pdf(*lines: str) -> bytes:
+    """A two-page PDF: page 1 is text_pdf(*lines), page 2 is a scan with no text (S3-12: only
+    the page with no text gets OCR'd)."""
+    writer = PdfWriter()
+    for part in (text_pdf(*lines), scanned_pdf()):
+        writer.append(PdfReader(io.BytesIO(part)))
+    out = io.BytesIO()
+    writer.write(out)
+    return out.getvalue()
+
+
+# ---------------------------------------------------------------- OCR fakes (S3-12)
+
+SCAN_TEXT = "Exam 1 is on October 12 in Sloan 175. Bring a pencil and your student ID card."
+
+
+class FakeOcr:
+    """Stands in for bard.ocr.OcrReader, so OCR tests need no OCR install and never draw a page.
+
+    Every page reads as `text` (or `pages[i]` for page i, when given), the same each time.
+    `calls` records every read, so a test can check OCR was not run again. `fail` makes every
+    read return (None, fail), as the real reader does for an engine error or a limit."""
+
+    def __init__(self, text: str = SCAN_TEXT, pages: dict[int, str] | None = None, fail: str = "",
+                 name: str = "fake"):
+        self.text, self.pages, self.fail, self.name = text, pages or {}, fail, name
+        self.calls: list[tuple[str, str, tuple[int, ...]]] = []
+
+    def read_pdf(self, path, pages: list[int]) -> tuple[list[str] | None, str]:
+        self.calls.append(("pdf", path.name, tuple(pages)))
+        if self.fail:
+            return None, self.fail
+        return [self.pages.get(i, self.text) for i in pages], ""
+
+    def read_image_file(self, path) -> tuple[str | None, str]:
+        self.calls.append(("image", path.name, ()))
+        if self.fail:
+            return None, self.fail
+        return self.text, ""
+
+
+class FakeEngine:
+    """Stands in for one OCR engine (bard.ocr.OcrEngine), for testing OcrReader: reads any
+    "image" as `text`, or raises `error`. `calls` counts the reads."""
+
+    def __init__(self, name: str, text: str = "", error: Exception | None = None):
+        self.name, self.text, self.error = name, text, error
+        self.calls = 0
+
+    def read_image(self, image, timeout: float | None = None) -> str:
+        self.calls += 1
+        if self.error:
+            raise self.error
+        return self.text
+
+
+def drawn_text_image(*lines: str):
+    """A Pillow image of `lines` in Pillow's built-in font (no system fonts, so it draws the same
+    on every OS). Only for the tests that run a real OCR engine; needs the [ocr] extra."""
+    from PIL import Image, ImageDraw, ImageFont
+
+    font = ImageFont.load_default(size=40)
+    image = Image.new("RGB", (1700, 160 + 70 * len(lines)), "white")
+    draw = ImageDraw.Draw(image)
+    for n, line in enumerate(lines):
+        draw.text((100, 80 + 70 * n), line, fill="black", font=font)
+    return image
+
+
+def drawn_scan_pdf(*lines: str) -> bytes:
+    """A scanned-looking PDF: drawn_text_image(*lines) as a one-page PDF with no text layer.
+    Only for the real-engine tests; needs the [ocr] extra."""
+    out = io.BytesIO()
+    drawn_text_image(*lines).save(out, format="PDF", resolution=200)
     return out.getvalue()
 
 
@@ -736,3 +814,87 @@ class FakeCanvas:
             a = next((a for a in c.assignments if a.assignment_id == int(m.group(1))), None)
             return a.json() if a else None
         return None
+
+
+# ---------------------------------------------------------------- S3-13 search by meaning
+
+
+class FakeEmbedder:
+    """A hand-written stand-in for the embedding model (S3-13), so no test downloads one.
+
+    Each word is mapped to a "concept": words in one group of CONCEPTS share a number, the way a
+    real model puts "midterm" near "exam". Any other word gets its own number by a stable hash.
+    A text's vector counts its concepts, so "when is the midterm" is close to "Exam 1 is on Oct
+    12" and far from "parking permit". It also counts what it was asked to embed, and can be told
+    to fail, so the tests can check what the sync embeds and what happens when embedding breaks.
+    """
+
+    DIM = 256
+    STOPWORDS = frozenset(
+        "a an and are as at be by can do every for from how i in is it my of on or our should "
+        "that the there this to we what which with".split())
+    CONCEPTS = [
+        "exam midterm quiz",
+        "when date oct day deadline schedule week friday december monday thursday tuesday",
+        "late penalty lose after",
+        "submit submitting handed turn",
+        "professor dr instructor",
+        "where abelson hall room office",
+        "energy atp powerhouse mitochondria",
+        "organelle nucleu ribosome cell",
+        "leave leaf plant light sunlight food glucose chloroplast photosynthesi",
+        "protective eyewear goggle safety",
+        "rule required policy",
+        "inheritance gene allele parent offspring mom dad trait",
+        "book textbook buy copy edition",
+        "version control git branch branching merging",
+        "lecture clas cancelled",
+        "bug check test testing pytest program",
+        "show finished app demo present presentation application",
+        "collapse fall ancient rome roman empire",
+        "format reference citation footnote cite source style",
+        "extension moved accepted until",
+        "paper essay",
+        "rivalry competed america united state russia soviet union",
+        "trade merchant route road asia china silk spice",
+        "help tutor writing draft grammar center",
+    ]
+
+    def __init__(self, model_name: str = "fake-embedder-1", fail_on: str | None = None):
+        self.model_name = model_name
+        self.min_similarity = 0.5  # between the scores scripts/eval_search.py reports for it
+        self.fail_on = fail_on  # embedding a text containing this raises, like a broken model
+        self.embedded: list[str] = []  # every passage text it was asked to embed
+        self.queries: list[str] = []
+        self._concept = {w: i for i, group in enumerate(self.CONCEPTS) for w in group.split()}
+
+    @staticmethod
+    def _words(text: str) -> list[str]:
+        words = []
+        for raw in re.findall(r"[a-z0-9]+", text.lower()):
+            words.append(raw[:-1] if raw.endswith("s") and len(raw) > 3 else raw)
+        return words
+
+    def _vector(self, text: str) -> list[float]:
+        v = [0.0] * self.DIM
+        for w in self._words(text):
+            if w in self.STOPWORDS:
+                continue
+            if w in self._concept:
+                v[self._concept[w]] += 1.0
+            else:
+                v[len(self.CONCEPTS) + zlib.crc32(w.encode()) % (self.DIM - len(self.CONCEPTS))] += 1.0
+        return v
+
+    def embed_passages(self, texts):
+        out = []
+        for t in texts:
+            if self.fail_on and self.fail_on in t:
+                raise RuntimeError("the fake model broke")
+            self.embedded.append(t)
+            out.append(self._vector(t))
+        return out
+
+    def embed_query(self, text):
+        self.queries.append(text)
+        return self._vector(text)

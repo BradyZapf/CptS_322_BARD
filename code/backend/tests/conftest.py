@@ -26,6 +26,11 @@ ALLOWED_SKIP_REASONS = (
     "file modes differ on Windows",
     "this OS account cannot make symbolic links",
     "checks the Windows branch",  # #59: the Windows-only test is skipped on Linux and macOS
+    # S3-12: OCR is an optional install (torch and a 1.7 GB model), so a teammate's computer
+    # without it may skip these. CI installs it on every OS, and BARD_REQUIRE_OCR=1 there turns
+    # a missing model into a failure, so CI never skips them.
+    "real OCR model: not installed on this computer",
+    "needs the [ocr] extra",
 )
 
 # Collected during the run, graded at the end.
@@ -79,6 +84,16 @@ def pytest_sessionfinish(session, exitstatus):
     session.exitstatus = 1
 
 
+@pytest.fixture(autouse=True)
+def no_real_ocr(monkeypatch):
+    """S3-12. `bard sync` asks bard.ocr.find_engine() what OCR this computer has. Every test
+    sees "none", so a test never depends on whether that machine has the OCR model
+    downloaded. The OCR tests pass a fake engine, or call the real find_engine on purpose."""
+    from bard import ocr
+
+    monkeypatch.setattr(ocr, "find_engine", lambda: ocr.MissingOcr())
+
+
 @pytest.fixture
 def archive(tmp_path):
     """An empty archive folder for one test, owner-only like a real ~/BARD (#59)."""
@@ -87,3 +102,23 @@ def archive(tmp_path):
     if os.name == "posix":
         os.chmod(d, 0o700)
     return d
+
+
+# S3-13: no test may use (or download) the real embedding model unless it is marked
+# `real_model`. Every other test sees an empty model folder, so load_embedder() reports search by
+# meaning as off, the same on a laptop with the model downloaded as on CI. Tests that want search
+# by meaning pass a FakeEmbedder (tests/fakes.py).
+@pytest.fixture(scope="session")
+def _empty_model_dir(tmp_path_factory):
+    return tmp_path_factory.mktemp("no-model")
+
+
+@pytest.fixture(autouse=True)
+def _hide_the_real_model(request, monkeypatch, _empty_model_dir):
+    from bard import semantic
+
+    if request.node.get_closest_marker("real_model") is None:
+        monkeypatch.setenv("BARD_MODEL_DIR", str(_empty_model_dir))
+    semantic.forget_loaded_embedder()
+    yield
+    semantic.forget_loaded_embedder()

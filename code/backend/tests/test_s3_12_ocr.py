@@ -1,0 +1,871 @@
+"""S3-12: OCR for scanned PDFs and images of text.
+
+Most tests use the fakes in tests/fakes.py (FakeOcr, FakeEngine), so they need no OCR install.
+The tests under "the real engine" load Xiaomi-OCR-0 and read a page drawn with Pillow. They need
+the [ocr] extra and `bard ocr download`. On a computer without them they skip with a reason; in
+CI (BARD_REQUIRE_OCR=1) a missing model fails them instead, so they always run there.
+"""
+
+from __future__ import annotations
+
+import json
+import os
+import socket
+import subprocess
+import sys
+from pathlib import Path
+
+import pytest
+
+from bard import cli, ocr
+from bard.models import OCR_HEADER, OCR_NO_TEXT_REASON, OCR_REASON, CourseFile, FileStatus
+from bard.ocr import (
+    MODEL_HINT,
+    OCR_HINT,
+    LazyEngine,
+    MissingOcr,
+    OcrReader,
+    PageTooLong,
+    check_finished,
+    count_words,
+    plain_markdown,
+    render_scale,
+)
+from bard.search_index import SearchIndex
+from bard.sync import SyncCoursework
+from bard.user import User
+from fakes import (
+    SCAN_TEXT,
+    TOKEN,
+    URL,
+    FakeCanvas,
+    FakeEngine,
+    FakeOcr,
+    locked_pdf,
+    mixed_pdf,
+    scanned_pdf,
+    text_pdf,
+)
+
+# Kept before conftest's no_real_ocr fixture replaces it, for the tests of find_engine itself.
+REAL_FIND_ENGINE = ocr.find_engine
+
+# The skip reason for the real-engine tests (allowed in conftest.py, never in CI).
+NO_REAL_OCR = "real OCR model: not installed on this computer"
+
+
+# ---------------------------------------------------------------- the model's text
+
+
+def test_count_words_counts_real_words_and_numbers_but_not_stray_marks():
+    assert count_words("Exam 1 is on October 12") == 6
+    assert count_words("o . | - x ~ ' i") == 0  # what OCR makes of a diagram
+    assert count_words("is-on 12.in") == 4  # punctuation splits words, as search does
+
+
+def test_a_table_in_otsl_becomes_rows_of_cells():
+    raw = "<otsl><fcel>Week<fcel>Topic<nl><fcel>1<fcel>Cells<nl></otsl>"
+    assert plain_markdown(raw) == "Week | Topic\n1 | Cells"
+
+
+def test_markdown_and_latex_are_kept_and_other_tags_are_dropped():
+    raw = "# Lab 3\n<div>Due **Friday**</div>\n\\(\\sum_{n=0}^{\\infty} x^n\\)"
+    assert plain_markdown(raw) == "# Lab 3\nDue **Friday**\n\\(\\sum_{n=0}^{\\infty} x^n\\)"
+
+
+def test_a_big_page_is_scaled_down_for_the_model_and_a_small_one_is_left_alone():
+    pytest.importorskip("PIL", reason="needs the [ocr] extra")
+    from PIL import Image
+
+    big = ocr.fit_to_pixels(Image.new("RGB", (4000, 3000)))
+    assert big.size[0] * big.size[1] <= ocr.MODEL_PIXELS
+    assert abs(big.size[0] / big.size[1] - 4 / 3) < 0.01  # same shape
+    small = Image.new("RGB", (800, 600))
+    assert ocr.fit_to_pixels(small) is small
+
+
+# ---------------------------------------------------------------- drawing PDF pages
+
+
+def test_a_letter_page_is_drawn_at_200_dpi():
+    assert render_scale(612, 792) == pytest.approx(200 / 72)
+
+
+def test_a_poster_page_is_drawn_no_bigger_than_3000_pixels():
+    scale = render_scale(2592, 3456)  # 36 x 48 inches
+    assert 3456 * scale == pytest.approx(ocr.MAX_RENDER_SIDE)
+
+
+def _scan_with_pages(tmp_path, n: int, size: tuple[int, int] | None = None, dpi: int = 200):
+    """A real n-page scanned PDF (drawn with Pillow), for the tests that render pages."""
+    pytest.importorskip("pypdfium2", reason="needs the [ocr] extra")
+    pytest.importorskip("PIL", reason="needs the [ocr] extra")
+    from fakes import drawn_text_image
+
+    path = tmp_path / "scan.pdf"
+    pages = [drawn_text_image(f"Page {i + 1} of the handout") for i in range(n)]
+    if size:
+        pages = [p.resize(size) for p in pages]
+    pages[0].save(path, format="PDF", save_all=True, append_images=pages[1:], resolution=dpi)
+    return path
+
+
+class Recorder(FakeEngine):
+    """A fake engine that keeps the timeout and image size of every read."""
+
+    def __init__(self):
+        super().__init__("xiaomi-ocr", "text")
+        self.timeouts: list[float | None] = []
+        self.sizes: list[tuple[int, int]] = []
+
+    def read_image(self, image, timeout=None):
+        self.timeouts.append(timeout)
+        self.sizes.append(image.size)
+        return super().read_image(image, timeout)
+
+
+def test_a_huge_scanned_page_reaches_the_engine_capped_at_3000_pixels(tmp_path):
+    # 3000 x 4000 pixels saved at 72 dpi: a 42 x 56 inch page, 11,000 pixels tall at 200 dpi.
+    path = _scan_with_pages(tmp_path, 1, size=(3000, 4000), dpi=72)
+    engine = Recorder()
+    OcrReader(engine).read_pdf(path, [0])
+    assert max(engine.sizes[0]) <= ocr.MAX_RENDER_SIDE
+
+
+# ---------------------------------------------------------------- limits
+
+
+def test_the_page_limit_is_checked_before_anything_is_opened_or_drawn(tmp_path):
+    engine = FakeEngine("xiaomi-ocr", "text")
+    reader = OcrReader(engine, max_pages=3)
+    text, reason = reader.read_pdf(tmp_path / "does-not-exist.pdf", [0, 1, 2, 3])
+    assert text is None
+    assert reason == "too many pages to read with OCR (4, the limit is 3)"
+    assert engine.calls == 0
+
+
+def test_the_time_limit_stops_between_pages(tmp_path):
+    path = _scan_with_pages(tmp_path, 3)
+    times = iter([0.0, 0.0, 1900.0])  # start, before page 1, before page 2 (past the limit)
+    engine = FakeEngine("xiaomi-ocr", "Page text")
+    reader = OcrReader(engine, clock=lambda: next(times))
+    text, reason = reader.read_pdf(path, [0, 1, 2])
+    assert text is None
+    assert reason == "OCR took longer than the 1800 s limit"
+    assert engine.calls == 1
+
+
+def test_each_page_gets_the_time_that_is_left(tmp_path):
+    path = _scan_with_pages(tmp_path, 2)
+    times = iter([0.0, 0.0, 250.0])
+    engine = Recorder()
+    OcrReader(engine, max_seconds=600, clock=lambda: next(times)).read_pdf(path, [0, 1])
+    assert engine.timeouts == [600.0, 350.0]
+
+
+def test_a_pdf_reads_one_text_per_page_in_order(tmp_path):
+    path = _scan_with_pages(tmp_path, 2)
+    texts, reason = OcrReader(FakeEngine("xiaomi-ocr", "page text")).read_pdf(path, [1, 0])
+    assert (texts, reason) == (["page text", "page text"], "")
+
+
+def test_an_engine_error_is_a_reason_not_a_crash(tmp_path):
+    path = _scan_with_pages(tmp_path, 1)
+    reader = OcrReader(FakeEngine("xiaomi-ocr", error=ValueError("broken")))
+    assert reader.read_pdf(path, [0]) == (None, "OCR failed (ValueError)")
+
+
+def test_a_page_the_engine_could_not_finish_in_time_says_so(tmp_path):
+    path = _scan_with_pages(tmp_path, 1)
+    reader = OcrReader(FakeEngine("xiaomi-ocr", error=TimeoutError("OCR timeout")), max_seconds=30)
+    assert reader.read_pdf(path, [0]) == (None, "OCR took longer than the 30 s limit")
+
+
+def test_a_page_that_ends_with_an_end_token_is_finished():
+    check_finished([5, 6, 2], eos={2}, max_new_tokens=3)  # exactly at the cap, but it ended
+
+
+def test_a_page_cut_off_at_exactly_the_token_cap_is_not_saved_as_whole():
+    # Review of #103: 2048 tokens with no end token passed the old check and was saved cut off.
+    with pytest.raises(PageTooLong):
+        check_finished([5, 6, 7], eos={2}, max_new_tokens=3)
+
+
+def test_a_page_cut_off_before_the_cap_ran_out_of_time():
+    with pytest.raises(TimeoutError):
+        check_finished([5, 6], eos={2}, max_new_tokens=3)
+    with pytest.raises(TimeoutError):
+        check_finished([], eos={2}, max_new_tokens=3)
+
+
+def test_a_page_too_long_to_read_says_so(tmp_path):
+    path = _scan_with_pages(tmp_path, 1)
+    reader = OcrReader(FakeEngine("xiaomi-ocr", error=PageTooLong("2048 tokens")))
+    assert reader.read_pdf(path, [0]) == (
+        None, "OCR stopped: a page has more text than it can read in one go")
+
+
+def test_a_pdf_ocr_cannot_open_is_a_reason(tmp_path):
+    pytest.importorskip("pypdfium2", reason="needs the [ocr] extra")
+    bad = tmp_path / "bad.pdf"
+    bad.write_bytes(b"not a pdf")
+    assert OcrReader(FakeEngine("xiaomi-ocr", "x")).read_pdf(bad, [0]) == (None, "OCR could not open this PDF")
+
+
+# ---------------------------------------------------------------- image files
+
+
+def test_an_image_file_is_read_with_the_whole_time_limit(tmp_path):
+    pytest.importorskip("PIL", reason="needs the [ocr] extra")
+    from fakes import drawn_text_image
+
+    path = tmp_path / "note.png"
+    drawn_text_image("Lab notebook due Monday").save(path)
+    engine = Recorder()
+    assert OcrReader(engine, max_seconds=900).read_image_file(path) == ("text", "")
+    assert engine.timeouts == [900]
+
+
+def test_a_file_that_is_not_an_image_is_a_reason_not_a_crash(tmp_path):
+    pytest.importorskip("PIL", reason="needs the [ocr] extra")
+    path = tmp_path / "photo.png"
+    path.write_bytes(b"not really a png")
+    text, reason = OcrReader(FakeEngine("xiaomi-ocr", "x")).read_image_file(path)
+    assert text is None and reason == "OCR failed (UnidentifiedImageError)"
+
+
+def test_an_image_the_engine_could_not_finish_in_time_says_so(tmp_path):
+    pytest.importorskip("PIL", reason="needs the [ocr] extra")
+    from fakes import drawn_text_image
+
+    path = tmp_path / "note.png"
+    drawn_text_image("Lab notebook due Monday").save(path)
+    reader = OcrReader(FakeEngine("xiaomi-ocr", error=TimeoutError("OCR timeout")), max_seconds=45)
+    assert reader.read_image_file(path) == (None, "OCR took longer than the 45 s limit")
+
+
+# ---------------------------------------------------------------- loading the model once
+
+
+def test_the_model_is_not_loaded_until_a_page_needs_it_and_then_only_once():
+    built = []
+
+    def make():
+        built.append(1)
+        return FakeEngine("xiaomi-ocr", "text")
+
+    lazy = LazyEngine(make, "xiaomi-ocr")
+    assert built == []
+    assert lazy.read_image(object()) == "text"
+    assert lazy.read_image(object()) == "text"
+    assert built == [1]
+
+
+def test_a_model_that_fails_to_load_is_tried_once_per_sync_not_once_per_file():
+    tries = []
+
+    def make():
+        tries.append(1)
+        raise OSError("model files are damaged")
+
+    lazy = LazyEngine(make, "xiaomi-ocr")
+    for _ in range(3):
+        with pytest.raises(OSError, match="damaged"):
+            lazy.read_image(object())
+    assert tries == [1]
+
+
+# ---------------------------------------------------------------- finding the engine
+
+
+def test_without_the_ocr_extra_find_engine_says_how_to_install_it(monkeypatch):
+    monkeypatch.setattr(ocr, "_extra_installed", lambda: False)
+    found = REAL_FIND_ENGINE()
+    assert isinstance(found, MissingOcr) and found.hint == OCR_HINT
+    assert 'pip install ".[ocr]"' in found.hint and "bard ocr download" in found.hint
+
+
+def test_without_the_model_find_engine_says_to_download_it(monkeypatch):
+    monkeypatch.setattr(ocr, "_extra_installed", lambda: True)
+    monkeypatch.setattr(ocr, "model_downloaded", lambda: False)
+    found = REAL_FIND_ENGINE()
+    assert isinstance(found, MissingOcr) and found.hint == MODEL_HINT
+
+
+def test_with_the_model_on_disk_find_engine_gives_a_reader_but_loads_nothing(monkeypatch):
+    monkeypatch.setattr(ocr, "_extra_installed", lambda: True)
+    monkeypatch.setattr(ocr, "model_downloaded", lambda: True)
+
+    def must_not_load(*args, **kwargs):
+        raise AssertionError("find_engine loaded the model")
+    monkeypatch.setattr(ocr, "XiaomiOcrEngine", must_not_load)
+    found = REAL_FIND_ENGINE()
+    assert isinstance(found, OcrReader) and isinstance(found.engine, LazyEngine)
+
+
+def test_model_downloaded_looks_only_on_disk_at_the_pinned_revision(monkeypatch):
+    pytest.importorskip("huggingface_hub", reason="needs the [ocr] extra")
+    import huggingface_hub
+
+    seen = {}
+
+    def fake_snapshot(repo, revision=None, local_files_only=False):
+        seen.update(repo=repo, revision=revision, local=local_files_only)
+        raise FileNotFoundError("not in the cache")
+    monkeypatch.setattr(huggingface_hub, "snapshot_download", fake_snapshot)
+    assert ocr.model_downloaded() is False
+    assert seen == {"repo": ocr.OCR_MODEL, "revision": ocr.OCR_MODEL_REVISION, "local": True}
+
+
+def test_bard_imports_and_syncs_without_any_ocr_package():
+    """OCR is optional: with the OCR packages blocked, BARD's modules still import."""
+    blocked = ["torch", "torchvision", "transformers", "huggingface_hub", "pypdfium2", "PIL"]
+    code = (
+        "import sys\n"
+        f"for name in {blocked!r}:\n"
+        "    sys.modules[name] = None  # importing it now raises ImportError\n"
+        "import bard.ocr, bard.models, bard.sync, bard.cli\n"
+        "print(type(bard.ocr.find_engine()).__name__)\n"
+    )
+    out = subprocess.run([sys.executable, "-c", code], capture_output=True, text=True, timeout=60)
+    assert out.returncode == 0, out.stderr
+    assert out.stdout.strip() == "MissingOcr"
+
+
+# ---------------------------------------------------------------- bard ocr download
+
+
+class FakeModel:
+    """Stands in for XiaomiOcrEngine in the download tests: reads every image as `text`."""
+
+    text = "BARD OCR check 2026"
+    error: Exception | None = None
+
+    def read_image(self, image, timeout=None):
+        if self.error:
+            raise self.error
+        return self.text
+
+
+@pytest.fixture
+def download(monkeypatch):
+    """Run download_and_check with the download and the model faked; returns (code, lines)."""
+    monkeypatch.setattr(ocr, "_extra_installed", lambda: True)
+    monkeypatch.setattr(ocr, "check_image", lambda: object())
+    monkeypatch.setattr(ocr, "download_model", lambda: "/cache/xiaomi")
+
+    def run(model: FakeModel | None = None):
+        monkeypatch.setattr(ocr, "XiaomiOcrEngine", lambda: model or FakeModel())
+        lines: list[str] = []
+        return ocr.download_and_check(lines.append), lines
+    return run
+
+
+def test_download_gets_the_model_and_proves_it_reads(download):
+    code, lines = download()
+    assert code == 0
+    assert "only this once" in lines[0]
+    assert lines[-1] == "OCR is ready. It read the check image as: BARD OCR check 2026"
+
+
+def test_download_without_the_ocr_extra_says_how_to_install_it(download, monkeypatch):
+    monkeypatch.setattr(ocr, "_extra_installed", lambda: False)
+    code, lines = download()
+    assert (code, lines) == (1, [OCR_HINT])
+
+
+def test_a_failed_download_says_to_run_it_again(download, monkeypatch):
+    def offline():
+        raise ConnectionError("no internet")
+    monkeypatch.setattr(ocr, "download_model", offline)
+    code, lines = download()
+    assert code == 1
+    assert "The download failed (ConnectionError: no internet)" in lines[-1]
+    assert "picks up where it stopped" in lines[-1]
+
+
+def test_a_model_that_downloads_but_cannot_read_is_reported(download):
+    broken = FakeModel()
+    broken.error = RuntimeError("bad weights")
+    code, lines = download(broken)
+    assert code == 1 and "could not read the check image (RuntimeError)" in lines[-1]
+
+
+def test_a_model_that_misreads_the_check_image_is_reported(download):
+    wrong = FakeModel()
+    wrong.text = "zzz"
+    code, lines = download(wrong)
+    assert code == 1 and "read the check image as 'zzz'" in lines[-1]
+
+
+def test_bard_ocr_download_runs_the_download(monkeypatch):
+    # The wiring check: drop the "ocr" command from cli.main and this fails.
+    ran = []
+    monkeypatch.setattr(ocr, "download_and_check", lambda: ran.append(1) or 0)
+    assert cli.main(["ocr", "download"]) == 0
+    assert ran == [1]
+
+
+# ---------------------------------------------------------------- the real engine
+
+
+def need_real_ocr() -> None:
+    """Skip (fail in CI) unless the [ocr] extra and the downloaded model are here."""
+    if ocr._extra_installed() and ocr.model_downloaded():
+        return
+    if os.environ.get("BARD_REQUIRE_OCR"):
+        pytest.fail("BARD_REQUIRE_OCR is set but the OCR model is missing: run `bard ocr download`")
+    pytest.skip(NO_REAL_OCR)
+
+
+@pytest.fixture(scope="module")
+def real_engine():
+    """One real Xiaomi-OCR engine for the whole module: it takes about 4 GB to load."""
+    need_real_ocr()
+    return ocr.XiaomiOcrEngine()
+
+
+def test_real_engine_loads_and_reads_without_the_network(monkeypatch):
+    need_real_ocr()
+    from fakes import drawn_text_image
+
+    def no_network(*args, **kwargs):
+        raise AssertionError("OCR tried to use the network during a read")
+    monkeypatch.setattr(socket.socket, "connect", no_network)
+    engine = ocr.XiaomiOcrEngine()  # loaded here on purpose, with the network blocked
+    text = engine.read_image(drawn_text_image("Greenhouse lab moved to Thursday"), timeout=600)
+    assert "Greenhouse" in text and "Thursday" in text
+
+
+def test_real_find_engine_reads_a_drawn_scan(tmp_path, monkeypatch, real_engine):
+    monkeypatch.setattr(ocr, "XiaomiOcrEngine", lambda: real_engine)  # reuse the loaded model
+    found = REAL_FIND_ENGINE()
+    assert isinstance(found, OcrReader)
+    from fakes import drawn_scan_pdf
+
+    path = tmp_path / "scan.pdf"
+    path.write_bytes(drawn_scan_pdf("Exam 1 is on October 12", "Bring a pencil"))
+    texts, reason = found.read_pdf(path, [0])
+    assert reason == ""
+    assert "October" in texts[0] and "pencil" in texts[0]
+
+
+def test_real_engine_reads_an_image_file(tmp_path, real_engine):
+    from fakes import drawn_text_image
+
+    path = tmp_path / "board-photo.png"
+    drawn_text_image("Quiz 4 covers chapters 7 and 8").save(path)
+    text, reason = OcrReader(real_engine).read_image_file(path)
+    assert reason == "" and "Quiz" in text and "chapters" in text
+
+
+def test_real_engine_stops_when_the_time_runs_out(real_engine):
+    from fakes import drawn_text_image
+
+    with pytest.raises(TimeoutError):
+        real_engine.read_image(drawn_text_image("A page that cannot be read in 1 ms"), timeout=0.001)
+
+
+def test_real_engine_refuses_a_page_cut_off_by_the_token_cap(real_engine, monkeypatch):
+    from fakes import drawn_text_image
+
+    monkeypatch.setattr(ocr, "MAX_NEW_TOKENS", 3)  # far fewer than this page needs
+    with pytest.raises(PageTooLong):
+        real_engine.read_image(drawn_text_image("Greenhouse lab moved to Thursday"), timeout=600)
+
+
+# ---------------------------------------------------------------- CourseFile with OCR
+
+
+def md_beside(path: Path) -> Path:
+    return path.with_name(path.name + ".md")
+
+
+def scan_file(tmp_path, name: str = "scan.pdf", data: bytes | None = None) -> tuple[Path, CourseFile]:
+    path = tmp_path / name
+    path.write_bytes(scanned_pdf() if data is None else data)
+    return path, CourseFile(item_id=1, title=name, course_code="FAKE-101")
+
+
+def test_a_scanned_pdf_read_with_ocr_gets_a_md_that_starts_with_the_ocr_line(tmp_path):
+    path, f = scan_file(tmp_path)
+    fake = FakeOcr()
+
+    assert f.extract_text(path, fake) is True
+
+    md = md_beside(path).read_text(encoding="utf-8")
+    assert md.startswith(OCR_HEADER + "\n\n") and SCAN_TEXT in md
+    assert f.text == SCAN_TEXT  # what search indexes: the text, not the header
+    assert (f.status, f.status_reason) == (FileStatus.SAVED, OCR_REASON)
+    assert path.exists()  # the original is always kept
+    assert fake.calls == [("pdf", "scan.pdf", (0,))]
+
+
+def test_only_the_pages_with_no_text_are_read_with_ocr(tmp_path):
+    path, f = scan_file(tmp_path, "mixed.pdf", mixed_pdf("Typed page about photosynthesis"))
+    fake = FakeOcr()
+
+    assert f.extract_text(path, fake) is True
+
+    assert fake.calls == [("pdf", "mixed.pdf", (1,))]  # page 2 only
+    md = md_beside(path).read_text(encoding="utf-8")
+    assert md.startswith(OCR_HEADER)
+    assert md.index("photosynthesis") < md.index(SCAN_TEXT)  # pages stay in order
+
+
+@pytest.mark.parametrize("data, reason", [
+    (locked_pdf("Answer key", password="secret"), "locked with a password BARD does not have"),
+    (b"%PDF-1.4 damaged", "damaged file: could not be read"),
+])
+def test_a_locked_or_damaged_pdf_stays_unreadable_and_is_not_read_with_ocr(tmp_path, data, reason):
+    path, f = scan_file(tmp_path, "exam.pdf", data)
+    fake = FakeOcr()
+
+    assert f.extract_text(path, fake) is False
+
+    assert (f.status, f.status_reason) == (FileStatus.UNREADABLE, reason)
+    assert fake.calls == []
+
+
+def test_a_scan_with_no_real_text_even_with_ocr_stays_unreadable(tmp_path):
+    path, f = scan_file(tmp_path)
+
+    assert f.extract_text(path, FakeOcr(text="| . ~ - o")) is False  # what OCR makes of a diagram
+
+    assert (f.status, f.status_reason) == (FileStatus.UNREADABLE, OCR_NO_TEXT_REASON)
+    assert f.ocr_tried == OCR_NO_TEXT_REASON
+    assert not md_beside(path).exists()
+
+
+@pytest.mark.parametrize("reason", ["too many pages to read with OCR (60, the limit is 50)",
+                                    "OCR took longer than the 600 s limit", "OCR failed (ValueError)"])
+def test_an_ocr_failure_or_a_limit_is_the_unreadable_reason(tmp_path, reason):
+    path, f = scan_file(tmp_path)
+
+    assert f.extract_text(path, FakeOcr(fail=reason)) is False
+
+    assert (f.status, f.status_reason) == (FileStatus.UNREADABLE, reason)
+    assert f.ocr_tried == reason
+    assert not md_beside(path).exists()
+
+
+def test_a_mixed_pdf_whose_scanned_page_fails_still_saves_its_typed_pages(tmp_path):
+    path, f = scan_file(tmp_path, "mixed.pdf", mixed_pdf("Typed page about photosynthesis"))
+
+    assert f.extract_text(path, FakeOcr(fail="OCR failed (ValueError)")) is True
+
+    md = md_beside(path).read_text(encoding="utf-8")
+    assert "photosynthesis" in md and not md.startswith(OCR_HEADER)
+    assert f.status is None and f.ocr_tried == "OCR failed (ValueError)"
+    assert f.status_reason == "1 of 2 pages not read: OCR failed (ValueError)"
+
+
+def test_without_ocr_installed_a_scan_says_how_to_turn_ocr_on(tmp_path):
+    path, f = scan_file(tmp_path)
+
+    assert f.extract_text(path, MissingOcr()) is False
+
+    assert f.status == FileStatus.UNREADABLE
+    assert f.status_reason.startswith("no text found, probably a scan; ")
+    assert 'pip install ".[ocr]"' in f.status_reason and "bard ocr download" in f.status_reason
+
+
+def test_with_no_ocr_given_a_scan_is_exactly_as_in_s2_11(tmp_path):
+    path, f = scan_file(tmp_path)
+
+    assert f.extract_text(path) is False
+
+    assert (f.status, f.status_reason) == (FileStatus.UNREADABLE, "no text found, probably a scan")
+
+
+def test_an_image_of_text_gets_a_md_with_the_ocr_line(tmp_path):
+    path, f = scan_file(tmp_path, "whiteboard.png", b"fake png bytes")
+
+    assert f.extract_text(path, FakeOcr()) is True
+
+    assert md_beside(path).read_text(encoding="utf-8") == f"{OCR_HEADER}\n\n{SCAN_TEXT}"
+    assert (f.status, f.status_reason) == (FileStatus.SAVED, OCR_REASON)
+
+
+@pytest.mark.parametrize("name", ["photo.jpg", "diagram.png", "slide.JPEG"])
+def test_an_image_with_no_text_gets_no_md_and_keeps_its_status(tmp_path, name):
+    path, f = scan_file(tmp_path, name, b"fake image bytes")
+    f.status, f.status_reason = FileStatus.SAVED, "downloaded"
+
+    assert f.extract_text(path, FakeOcr(text="~ . o")) is False
+
+    assert (f.status, f.status_reason) == (FileStatus.SAVED, "downloaded")
+    assert not md_beside(path).exists()
+
+
+def test_without_ocr_an_image_is_left_alone(tmp_path):
+    path, f = scan_file(tmp_path, "whiteboard.png", b"fake png bytes")
+
+    assert f.extract_text(path, MissingOcr()) is False
+
+    assert f.status is None and f.ocr_tried == ""
+    assert not md_beside(path).exists()
+
+
+# ---------------------------------------------------------------- wired into a sync
+
+
+@pytest.fixture
+def fc():
+    with FakeCanvas() as canvas:
+        yield canvas
+
+
+def ocr_sync(fc, archive, engine, lines: list[str] | None = None):
+    say = lines.append if lines is not None else None
+    return SyncCoursework(fc.connection(), archive, progress=say, ocr=engine).sync()
+
+
+def saved(archive, pattern: str) -> Path:
+    (path,) = (archive / "FAKE-101" / "files").glob(pattern)
+    return path
+
+
+def file_item(report, name: str) -> CourseFile:
+    (f,) = (i for c in report.courses for i in c.items if isinstance(i, CourseFile) and i.file_name == name)
+    return f
+
+
+def found(archive, words: str) -> list[str]:
+    return [p.source() for p in SearchIndex(archive / "index.db").search(words)]
+
+
+def test_a_scan_in_a_sync_is_read_with_ocr_and_search_finds_a_phrase_only_in_the_scan(fc, archive):
+    fc.course(1).file("handout.pdf", scanned_pdf())
+    lines: list[str] = []
+
+    report = ocr_sync(fc, archive, FakeOcr(), lines)
+
+    md = md_beside(saved(archive, "handout*.pdf")).read_text(encoding="utf-8")
+    assert md.startswith(OCR_HEADER) and SCAN_TEXT in md
+    assert file_item(report, "handout.pdf").status_reason == OCR_REASON
+    assert not report.missed
+    assert found(archive, "Sloan pencil") == ["FAKE-101 / handout.pdf"]
+    assert "  reading handout.pdf with OCR..." in lines
+
+
+def test_a_second_sync_over_an_ocrd_scan_does_not_run_ocr_again_and_keeps_it_saved(fc, archive):
+    fc.course(1).file("handout.pdf", scanned_pdf())
+    fake = FakeOcr()
+    ocr_sync(fc, archive, fake)
+    md = md_beside(saved(archive, "handout*.pdf"))
+    first = md.read_text(encoding="utf-8")
+
+    report = ocr_sync(fc, archive, fake)
+
+    assert len(fake.calls) == 1
+    assert md.read_text(encoding="utf-8") == first
+    f = file_item(report, "handout.pdf")
+    assert (f.status, f.status_reason) == (FileStatus.SAVED, OCR_REASON)
+    assert not report.missed
+
+
+def test_a_second_sync_over_a_scan_ocr_could_not_read_does_not_try_again(fc, archive):
+    fc.course(1).file("scan.pdf", scanned_pdf())
+    fake = FakeOcr(fail="OCR failed (ValueError)")
+    ocr_sync(fc, archive, fake)
+
+    report = ocr_sync(fc, archive, fake)
+
+    assert len(fake.calls) == 1
+    assert ("scan.pdf", "OCR failed (ValueError)") in report.missed  # still reported, with why
+
+
+def test_turning_ocr_on_later_reads_an_unchanged_scan_once_and_indexes_it(fc, archive):
+    fc.course(1).file("handout.pdf", scanned_pdf())
+    report = ocr_sync(fc, archive, None)
+    assert ("handout.pdf", "no text found, probably a scan") in report.missed
+    fake = FakeOcr()
+
+    report = ocr_sync(fc, archive, fake)
+
+    assert len(fake.calls) == 1
+    assert not report.missed
+    assert found(archive, "Sloan pencil") == ["FAKE-101 / handout.pdf"]
+    ocr_sync(fc, archive, fake)
+    assert len(fake.calls) == 1
+
+
+def test_an_ocr_error_on_one_file_does_not_stop_the_sync(fc, archive):
+    c = fc.course(1)
+    c.file("scan.pdf", scanned_pdf())
+    c.file("notes.pdf", text_pdf("Readable notes about osmosis"))
+
+    report = ocr_sync(fc, archive, FakeOcr(fail="OCR failed (RuntimeError)"))
+
+    assert ("scan.pdf", "OCR failed (RuntimeError)") in report.missed
+    assert md_beside(saved(archive, "notes*.pdf")).exists()
+
+
+def test_a_sync_without_ocr_finishes_and_says_how_to_turn_it_on(fc, archive):
+    fc.course(1).file("scan.pdf", scanned_pdf())
+
+    report = ocr_sync(fc, archive, MissingOcr())
+
+    ((what, reason),) = report.missed
+    assert what == "scan.pdf"
+    assert reason.startswith("no text found, probably a scan") and 'pip install ".[ocr]"' in reason
+    assert saved(archive, "scan*.pdf").exists()
+
+
+def test_an_image_of_text_in_a_sync_is_searchable_and_not_read_again(fc, archive):
+    fc.course(1).file("whiteboard.png", b"fake png bytes")
+    fake = FakeOcr()
+
+    ocr_sync(fc, archive, fake)
+    ocr_sync(fc, archive, fake)
+
+    assert md_beside(saved(archive, "whiteboard*.png")).exists()
+    assert found(archive, "Sloan pencil") == ["FAKE-101 / whiteboard.png"]
+    assert len(fake.calls) == 1
+
+
+def test_an_image_with_no_text_in_a_sync_gets_no_md_is_not_a_problem_and_is_not_read_again(fc, archive):
+    fc.course(1).file("photo.jpg", b"fake jpg bytes")
+    fake = FakeOcr(text="~ . o")
+
+    report = ocr_sync(fc, archive, fake)
+    report2 = ocr_sync(fc, archive, fake)
+
+    assert not md_beside(saved(archive, "photo*.jpg")).exists()
+    assert not report.missed and not report2.missed
+    assert file_item(report, "photo.jpg").status == FileStatus.SAVED
+    assert len(fake.calls) == 1
+
+
+# ---------------------------------------------------------------- the command line
+
+
+@pytest.fixture
+def cli_user(tmp_path, monkeypatch):
+    """A connected user whose `bard sync` reaches a FakeCanvas with one scanned PDF."""
+    with FakeCanvas() as canvas:
+        canvas.course(1).file("handout.pdf", scanned_pdf())
+        user = User(tmp_path / "BARD", tmp_path / "cfg" / "config.json")
+        user.config_file.parent.mkdir()
+        user.config_file.write_text(json.dumps({"url": URL, "token": TOKEN}))
+        monkeypatch.setattr(cli, "User", lambda: user)
+        yield user
+
+
+def test_bard_sync_reads_scans_with_the_engine_find_engine_found(cli_user, monkeypatch, capsys):
+    # The wiring check: drop `ocr=ocr.find_engine()` from the CLI and this fails.
+    fake = FakeOcr()
+    monkeypatch.setattr(ocr, "find_engine", lambda: fake)
+
+    assert cli.main(["sync"]) == 0
+
+    assert [(kind, pages) for kind, _, pages in fake.calls] == [("pdf", (0,))]
+    assert "with OCR..." in capsys.readouterr().err
+    (original,) = (cli_user.storage_path / "FAKE-101" / "files").glob("handout*.pdf")
+    assert md_beside(original).read_text(encoding="utf-8").startswith(OCR_HEADER)
+
+
+def test_erase_removes_the_ocr_md_copies(cli_user, monkeypatch):
+    monkeypatch.setattr(ocr, "find_engine", lambda: FakeOcr())
+    cli.main(["sync"])
+    (original,) = (cli_user.storage_path / "FAKE-101" / "files").glob("handout*.pdf")
+    assert md_beside(original).exists()
+    monkeypatch.setattr("builtins.input", lambda prompt: "yes")
+
+    assert cli.main(["erase"]) == 0
+
+    assert not md_beside(original).exists() and not cli_user.storage_path.exists()
+
+
+@pytest.mark.parametrize("engine, why", [
+    (FakeOcr(fail="OCR failed (ValueError)"), "OCR failed (ValueError)"),
+    (MissingOcr(), "no text found, probably a scan; OCR is not installed"),
+])
+def test_a_mixed_pdf_with_scanned_pages_not_read_is_listed_on_every_sync(fc, archive, engine, why):
+    fc.course(1).file("mixed.pdf", mixed_pdf("Typed page about photosynthesis"))
+
+    first = ocr_sync(fc, archive, engine)
+    second = ocr_sync(fc, archive, engine)
+
+    for report in (first, second):
+        ((what, reason),) = report.missed
+        assert what == "mixed.pdf" and reason.startswith(f"1 of 2 pages not read: {why}")
+    assert found(archive, "photosynthesis") == ["FAKE-101 / mixed.pdf"]  # the typed page is kept
+
+
+def test_turning_ocr_on_later_reads_the_scanned_pages_of_an_unchanged_mixed_pdf(fc, archive):
+    fc.course(1).file("mixed.pdf", mixed_pdf("Typed page about photosynthesis"))
+    assert ocr_sync(fc, archive, MissingOcr()).missed  # saved with the scanned page not read
+    fake = FakeOcr()
+
+    report = ocr_sync(fc, archive, fake)
+
+    assert len(fake.calls) == 1 and not report.missed
+    assert found(archive, "Sloan pencil") == ["FAKE-101 / mixed.pdf"]
+
+
+@pytest.mark.parametrize("engine", [FakeOcr(), MissingOcr()], ids=["ocr", "no-ocr"])
+def test_an_unchanged_typed_pdf_is_not_read_again_with_ocr_wired_in(fc, archive, monkeypatch, engine):
+    # NFR-03 (#110): re-extracting every saved PDF was half of an unchanged sync's time. OCR
+    # must not bring that back: only PDFs saved with pages not read are opened again.
+    from bard import models
+
+    fc.course(1).file("notes.pdf", text_pdf("Readable notes about osmosis"))
+    ocr_sync(fc, archive, engine)
+    opened = []
+    real = models._pdf_pages
+    monkeypatch.setattr(models, "_pdf_pages", lambda path: opened.append(path) or real(path))
+
+    report = ocr_sync(fc, archive, engine)
+
+    assert opened == []
+    assert not report.missed
+    assert file_item(report, "notes.pdf").status_reason == "unchanged since the last sync"
+
+
+def test_with_no_ocr_given_a_mixed_pdf_is_not_listed_as_in_s2_11(fc, archive):
+    fc.course(1).file("mixed.pdf", mixed_pdf("Typed page about photosynthesis"))
+
+    assert not ocr_sync(fc, archive, None).missed
+    assert not ocr_sync(fc, archive, None).missed
+
+
+# ---------------------------------------------------------------- blank pages in typed PDFs
+
+
+def blank_page_pdf(*lines: str) -> bytes:
+    """A two-page PDF: page 1 is text_pdf(*lines), page 2 is truly blank (no text, no image)."""
+    import io
+
+    from pypdf import PdfReader, PdfWriter
+
+    writer = PdfWriter(clone_from=PdfReader(io.BytesIO(text_pdf(*lines))))
+    writer.add_blank_page()
+    out = io.BytesIO()
+    writer.write(out)
+    return out.getvalue()
+
+
+def test_a_blank_page_in_a_typed_pdf_is_not_reported_as_not_read(tmp_path):
+    path = tmp_path / "syllabus.pdf"
+    path.write_bytes(blank_page_pdf("Office hours are Tuesdays"))
+    f = CourseFile(item_id=1, title="syllabus.pdf", course_code="FAKE-101")
+
+    assert f.extract_text(path, FakeOcr(text="")) is True
+
+    assert f.status != FileStatus.UNREADABLE and "not read" not in f.status_reason
+    assert "Office hours" in md_beside(path).read_text(encoding="utf-8")
+    assert f.ocr_tried == OCR_NO_TEXT_REASON  # remembered, so the page is not OCR'd every sync
+
+
+def test_a_typed_pdf_with_a_blank_page_is_not_listed_and_not_read_again(fc, archive):
+    fc.course(1).file("syllabus.pdf", blank_page_pdf("Office hours are Tuesdays"))
+    engine = FakeOcr(text="")
+
+    first = ocr_sync(fc, archive, engine)
+    second = ocr_sync(fc, archive, engine)
+
+    assert not first.missed and not second.missed
+    assert len(engine.calls) == 1  # the second sync does not OCR the blank page again
+    assert found(archive, "office hours") == ["FAKE-101 / syllabus.pdf"]
