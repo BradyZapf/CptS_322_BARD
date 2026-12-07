@@ -13,9 +13,13 @@ import stat
 import tempfile
 from datetime import datetime
 from pathlib import Path
+from typing import TYPE_CHECKING
 
 from .canvas_connection import CanvasConnection, TokenRejected
 from .models import Assignment, Course
+
+if TYPE_CHECKING:
+    from .setup import SyncChoices
 
 DEFAULT_HOME = Path(os.environ.get("BARD_HOME", Path.home() / "BARD"))
 CONFIG_FILE = Path(os.environ.get("BARD_CONFIG", Path.home() / ".bard" / "config.json"))
@@ -87,6 +91,43 @@ class User:
         except BaseException:
             Path(tmp).unlink(missing_ok=True)
             raise
+
+    def load_choices(self) -> SyncChoices:
+        """Read optional S3-14 choices; an old or damaged choice block means the old defaults."""
+        from .setup import SyncChoices
+
+        try:
+            choices = json.loads(self.config_file.read_text()).get("choices", {})
+        except (OSError, ValueError, AttributeError):
+            return SyncChoices()
+        if not isinstance(choices, dict):
+            return SyncChoices()
+        courses = choices.get("courses")
+        if not (courses is None or (isinstance(courses, list)
+                                   and all(isinstance(course, int) and not isinstance(course, bool)
+                                           for course in courses))):
+            courses = None
+        parts = choices.get("parts")
+        if not isinstance(parts, list) or not all(isinstance(part, str) for part in parts):
+            parts = None
+        schedule = choices.get("schedule")
+        return SyncChoices(courses=courses, parts=set(parts) if parts is not None else None,
+                           schedule=schedule if isinstance(schedule, str) else "off")
+
+    def save_choices(self, choices: SyncChoices) -> None:
+        """Save choices alongside the token through the existing atomic owner-only writer."""
+        try:
+            config = json.loads(self.config_file.read_text())
+        except (OSError, ValueError) as error:
+            raise ValueError("Connect to Canvas before saving sync choices.") from error
+        if not isinstance(config, dict) or "url" not in config or "token" not in config:
+            raise ValueError("Connect to Canvas before saving sync choices.")
+        config["choices"] = {
+            "courses": choices.courses,
+            "parts": sorted(choices.parts),
+            "schedule": choices.schedule,
+        }
+        self._save_config(json.dumps(config))
 
     def load_connection(self) -> CanvasConnection | None:
         """The saved connection, or None if the user has not connected yet."""

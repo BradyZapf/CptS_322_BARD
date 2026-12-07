@@ -416,6 +416,13 @@ def test_changed_files_download_in_parallel_but_report_in_canvas_order(archive):
         "file-1-1.bin", "file-2-2.bin", "file-3-3.bin", "file-4-4.bin"]
 
 
+@pytest.mark.parametrize("workers", [0, -1])
+def test_sync_refuses_a_worker_pool_with_no_workers(archive, workers):
+    # A pool with no workers would hang the first download, so the sync refuses it up front.
+    with pytest.raises(ValueError, match="max_workers must be at least 1"):
+        SyncCoursework(FakeConnection({}), archive, max_workers=workers)
+
+
 def test_parallel_workers_share_one_low_quota_backoff(waits):
     response = requests.Response()
     response.status_code = 200

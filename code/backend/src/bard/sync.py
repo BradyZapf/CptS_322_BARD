@@ -14,6 +14,7 @@ import os
 from collections.abc import Callable
 from concurrent.futures import Future, ThreadPoolExecutor
 from pathlib import Path
+from typing import TYPE_CHECKING
 
 from .canvas_connection import (
     LOCKED_REASON,
@@ -27,6 +28,9 @@ from .search_index import SearchIndex
 from .sync_progress import SyncProgress
 from .sync_report import SyncReport
 from .user import secure_dir
+
+if TYPE_CHECKING:
+    from .setup import SyncChoices
 
 # The reason a sync records when Canvas stops accepting the token. The CLI looks for it (S2-17).
 TOKEN_REJECTED = "Canvas rejected the access token"
@@ -60,19 +64,23 @@ DEFAULT_MAX_WORKERS = 4
 
 class SyncCoursework:
     def __init__(self, connection: CanvasConnection, archive_dir: str | os.PathLike,
-                 progress: Callable[[str], None] | None = None,
+                 progress: Callable[[str], None] | None = None, choices: SyncChoices | None = None,
                  max_workers: int = DEFAULT_MAX_WORKERS):
         """`progress` gets one line of text at a time while the sync runs (S2-03).
 
         Downloads use a bounded pool, while all local writes, extraction and report updates stay
         in the calling thread so progress and report ordering remain deterministic.
         """
+        from .setup import SYNC_PARTS, SyncChoices
+
         if max_workers < 1:
             raise ValueError("max_workers must be at least 1")
         self.progress = SyncProgress(progress)
         self.connection = connection
         self.archive = Path(archive_dir)
         self.index = SearchIndex(self.archive / "index.db")
+        self.choices = choices or SyncChoices()
+        self._all_parts_chosen = self.choices.parts == SYNC_PARTS
         self.max_workers = max_workers
 
     def sync(self, term: str | None = None) -> SyncReport:
@@ -99,6 +107,16 @@ class SyncCoursework:
         except CanvasUnreachable as e:  # still failing after every retry
             report.record_missed("course list", str(e))
             return report
+        selected_ids = self.choices.courses
+        if selected_ids is not None:
+            available_ids = {course.course_id for course in courses}
+            for course_id in selected_ids:
+                if course_id not in available_ids:
+                    report.record_missed(
+                        f"course {course_id}",
+                        "chosen course is not active or is no longer available in Canvas",
+                    )
+            courses = [course for course in courses if course.course_id in selected_ids]
         report.courses = courses
         self.connection.on_part = self.progress.part_started  # "reading pages..." as each part starts
         in_a_row = 0  # courses in a row that Canvas could not answer after every retry
@@ -125,27 +143,33 @@ class SyncCoursework:
                     in_a_row = 0
                     self._note_part_outcomes(course, report)
                     self.progress.items_found(items)
+                    selected_parts = self.choices.parts or set()
                     submission_jobs = {
                         item.item_id: pool.submit(self._fetch_submission, course, item)
                         for item in items if isinstance(item, Assignment)
-                    }
+                    } if "submissions" in selected_parts else {}
                     with self.index.batch():
                         files: list[CourseFile] = []
                         for item in items:
                             if isinstance(item, CourseFile):
-                                files.append(item)
-                            else:
-                                self._save_text(course, item, report)  # an assignment, page or announcement
-                                if isinstance(item, Assignment):
-                                    self._save_submission(
+                                files.append(item)  # 1.1.3.1.1 createCourseFile, in _save_files
+                                course.items.append(item)
+                            elif isinstance(item, Assignment):
+                                if "assignments" in selected_parts:
+                                    self._save_text(course, item, report)
+                                    course.items.append(item)
+                                if "submissions" in selected_parts:
+                                    self._save_submission(  # S2-12
                                         course, item, report,
                                         submission_future=submission_jobs[item.item_id], pool=pool)
-                                elif isinstance(item, Discussion) and item.blocked:
+                            else:
+                                self._save_text(course, item, report)  # a page, announcement or discussion
+                                if isinstance(item, Discussion) and item.blocked:
                                     # #73: the topic message is saved, but its replies could not be
                                     # read (hidden until you post, or the tab switched off). Report
                                     # it honestly.
                                     report.record_missed(f"{item.title} (replies)", item.blocked_reason)
-                            course.items.append(item)
+                                course.items.append(item)
                         self._save_files(course, files, report, pool=pool)
                     self.progress.course_finished()
                 except TokenRejected:
@@ -158,11 +182,14 @@ class SyncCoursework:
         return report
 
     def _get_course_items(self, course: Course, pool: ThreadPoolExecutor) -> list[CourseItem]:
-        """Pass the shared pool to the real adapter while keeping old test fakes compatible."""
+        """Pass the chosen parts (S3-14) and the shared pool to the real adapter, while keeping
+        old test fakes that take neither compatible."""
         method = self.connection.get_course_items
-        if "executor" in inspect.signature(method).parameters:
-            return method(course, executor=pool)
-        return method(course)
+        params = inspect.signature(method).parameters
+        args: tuple[object, ...] = () if self._all_parts_chosen else (self.choices.parts,)
+        if "executor" in params:
+            return method(course, *args, executor=pool)
+        return method(course, *args)
 
     def _note_part_outcomes(self, course: Course, report: SyncReport) -> None:
         """What each tab answered, for the coverage report. A connection that does not say (the

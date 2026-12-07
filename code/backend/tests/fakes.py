@@ -103,6 +103,51 @@ class FakeConnection:
         return None
 
 
+class SetupConnection:
+    """In-memory Canvas boundary for S3-14 setup tests; downloads a file only when the setup
+    speed probe asks, and records which file ids it was asked to fetch."""
+
+    def __init__(self) -> None:
+        self.courses = [
+            Course(1, "Current course", "CURRENT", "2026 Fall"),
+            Course(2, "Ended course", "ENDED", "2026 Spring"),
+        ]
+        self.file_calls: list[int] = []
+        self.item_calls: list[tuple[int, set[str] | None]] = []
+        self.fetched: list[int] = []
+
+    def get_courses(self, term: str | None = None, all_terms: bool = False) -> list[Course]:
+        return self.courses if all_terms else self.courses[:1]
+
+    def _files_for(self, c: Course) -> list[CourseFile]:
+        """Course 1 has two files; course 2's content is forbidden (its tabs are off)."""
+        if c.course_id == 2:
+            raise NotAvailable("forbidden by the instructor (403)")
+        return [
+            CourseFile(10, "small.pdf", c.code, file_name="small.pdf", size=100),
+            CourseFile(11, "large.pdf", c.code, file_name="large.pdf", size=900),
+        ]
+
+    def list_course_files(self, c: Course) -> list[CourseFile]:
+        self.file_calls.append(c.course_id)
+        return self._files_for(c)
+
+    def get_course_items(self, c: Course, parts: set[str] | None = None) -> list[CourseItem]:
+        # S3-14: the estimate finds files the way sync does, through get_course_items with the
+        # files part. A sync with files turned off gets no files, as on a real Canvas.
+        self.item_calls.append((c.course_id, parts))
+        if parts is not None and "files" not in parts:
+            return []
+        return list(self._files_for(c))
+
+    def fetch_file(self, file_id: int) -> bytes:
+        self.fetched.append(file_id)
+        return b"x" * 100
+
+    def verify_token(self) -> bool:
+        return True
+
+
 def pdf(i: int, size: int | None = None, status: FileStatus | None = None, reason: str = "",
        name: str | None = None) -> CourseFile:
     """A fake file. Leave status empty for a file the sync has not tried yet. Pass a status and
