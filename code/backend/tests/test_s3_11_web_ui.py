@@ -548,12 +548,23 @@ def test_an_unknown_course_filter_is_ignored_not_trusted(synced):
 
 def test_highlighting_never_lets_html_through(archive):
     # S2-09: snippets stay escaped. Searching for "script" must mark the word, not make a tag.
+    # Real tags are taken out of the snippet (#101), the script's contents with them.
     _seed(archive, "SEC-1", 1, "Trap", "Watch <script>alert(1)</script> and <b>bold</b> script here")
     server, client = _client(archive)
     body = _without_own_script(server, _get(server, client, "search?q=script"))
-    assert "<script" not in body and "<b>bold" not in body
-    assert "&lt;<mark>script</mark>&gt;" in body
-    assert "<mark>script</mark> here" in body
+    assert "<script" not in body and "<b>bold" not in body and "alert(1)" not in body
+    assert "Watch and bold <mark>script</mark> here" in body
+
+
+def test_an_escaped_tag_in_a_snippet_is_shown_as_text_never_run(archive):
+    # Canvas HTML that writes "<script>" as text (&lt;script&gt;) shows those characters,
+    # escaped once by the template, so turning entities back into characters lets no tag in.
+    _seed(archive, "SEC-1", 3, "Lesson", "<p>Never write &lt;script&gt;alert(1)&lt;/script&gt; in a page.</p>")
+    server, client = _client(archive)
+    body = _without_own_script(server, _get(server, client, "search?q=script"))
+    assert "<script" not in body
+    assert "Never write &lt;<mark>script</mark>&gt;alert(1)&lt;/<mark>script</mark>&gt; in a page." in body
+    assert "&amp;lt;" not in body
 
 
 def test_a_query_word_inside_an_html_entity_is_not_highlighted(archive):
@@ -562,6 +573,41 @@ def test_a_query_word_inside_an_html_entity_is_not_highlighted(archive):
     body = _get(server, client, "search?q=amp")
     assert "&amp; chips <mark>amp</mark>" in body
     assert "&<mark>amp</mark>;" not in body
+
+
+def test_a_snippet_shows_the_text_of_an_html_body_not_its_tags(archive):
+    # #101: Canvas bodies are saved as HTML, so the snippet showed "&lt;p&gt;" and "&#x27;".
+    with FakeCanvas() as fc:
+        # Short enough that the index's snippet (about 20 words) holds all of it.
+        fc.course(1).announcement(
+            "Lab moved",
+            "<p>This week's greenhouse lab is on Thursday.</p><p>Bring gloves &amp; boots.</p>")
+        fc.sync(archive)
+    server, client = _client(archive)
+    body = _get(server, client, "search?q=greenhouse")
+    snippet = re.search(r'<p class="snippet">(.*?)</p>', body, re.DOTALL).group(1)
+    # The snippet is escaped by html.escape ("&#x27;"), the rest of the page by Jinja ("&#39;").
+    assert "This week&#x27;s <mark>greenhouse</mark> lab is on Thursday. Bring gloves &amp; boots." in snippet
+    assert "&lt;p&gt;" not in snippet and "&lt;/p&gt;" not in snippet
+    assert "&amp;#" not in snippet and "&amp;amp;" not in snippet
+
+
+def test_an_apostrophe_is_escaped_once_on_the_search_course_and_item_pages(archive):
+    # #101: the page used to escape titles twice ("Bob&amp;#x27;s notes").
+    with FakeCanvas() as fc:
+        fc.course(1).page("Bob's notes", "Plain text, it's simple.")
+        fc.sync(archive)
+    server, client = _client(archive)
+    path = next((archive / "FAKE-101" / "pages").glob("*.md")).relative_to(archive).as_posix()
+    pages = {
+        "search": _get(server, client, "search?q=simple"),
+        "course": _get(server, client, "course/FAKE-101"),
+        "item": _get(server, client, f"item/{path}"),
+    }
+    for name, body in pages.items():
+        assert "Bob&#39;s notes" in body, name
+        assert "&amp;#" not in body, name
+    assert "Plain text, it&#x27;s <mark>simple</mark>." in pages["search"]
 
 
 def test_a_file_result_opens_its_text_copy_not_the_binary(synced):
@@ -581,6 +627,27 @@ def test_highlight_parts_matches_whole_words_case_insensitively():
     assert "".join(p for p, _ in parts) == "Midterm on midterms day, MIDTERM."
     assert browse.highlight_parts("", "x") == []
     assert browse.highlight_parts("text", "  ") == [("text", False)]
+
+
+def test_snippet_text_drops_tags_and_keeps_the_words():
+    assert browse.snippet_text("<p>One</p><p>two&nbsp;&amp; <b>three</b></p>") == "One two & three"
+    assert browse.snippet_text('<div class="x"><style>p {}</style>Hi<br/>there</div>') == "Hi there"
+    assert browse.snippet_text("<!-- note --><P CLASS='a'>Up</P>") == "Up"
+
+
+def test_snippet_text_drops_a_tag_the_search_cut_in_half():
+    # The index cuts the snippet at words, so a tag can be left open at either end.
+    assert browse.snippet_text('...class="intro">This week') == "...This week"
+    assert browse.snippet_text("p>This week") == "This week"
+    assert browse.snippet_text('the frost.</p><p class="x...') == "the frost."
+    assert browse.snippet_text("the frost.</p><p...") == "the frost."
+
+
+def test_snippet_text_leaves_plain_text_alone():
+    # Comparisons and text that only looks a little like HTML are coursework, not tags.
+    for text in ["if x<y and y>z then", "a < b > c", "Fish & chips", "I <3 recursion",
+                 "List<String> names", "", "Bob's notes"]:
+        assert browse.snippet_text(text) == text, text
 
 
 def test_kind_of_path_reads_the_folder():

@@ -43,6 +43,7 @@ from bard_web.browse import (
     highlight_parts,
     kind_of_path,
     read_course_view,
+    snippet_text,
     start_warm_up,
     upcoming,
 )
@@ -153,10 +154,11 @@ def _page(template: str, title: str, base: str, active: str = "",
 
 
 def _highlight(text: str, query: str) -> Markup:
-    """The snippet with each query word in <mark>. Every piece is escaped first."""
+    """The snippet as plain text with each query word in <mark>. The HTML tags of a saved
+    Canvas body are taken out first (#101), then every piece is escaped."""
     return Markup("".join(
         f"<mark>{html.escape(piece)}</mark>" if matched else html.escape(piece)
-        for piece, matched in highlight_parts(text, query)))
+        for piece, matched in highlight_parts(snippet_text(text), query)))
 
 
 # ---------------------------------------------------------------------------

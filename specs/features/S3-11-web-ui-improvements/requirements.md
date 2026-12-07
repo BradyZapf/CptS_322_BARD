@@ -79,6 +79,11 @@ what the archive already holds; the sync is not changed (see "Known limits").
 
 - The query's words are highlighted in each snippet (`<mark>`). Highlighting splits the plain
   snippet first and escapes every piece, so it never lets HTML through (S2-09).
+- A snippet shows the words of the item, not its HTML: sync saves Canvas bodies as HTML, so the
+  page takes out tags (and scripts, styles and comments, and a tag the snippet cut in half) and
+  turns entities back into characters before highlighting (#101). Text that only looks like a
+  tag, such as `x<y` or `List<String>`, stays. The archive is unchanged.
+- Every title and snippet is escaped once: `Bob's notes` never shows as `Bob&#x27;s notes` (#101).
 - Results can be filtered by course and by item type, and the page shows the number of results.
   An unknown filter value is ignored. A filter that removes every result says so.
 - A file's result opens its text copy, or the original if it has none, never the binary as text.
