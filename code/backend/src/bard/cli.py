@@ -187,11 +187,14 @@ def _report_sync_times(conn, estimates: list[setup.CourseEstimate],
           f"{total.file_count} files, {total.total_bytes} bytes{time_text}{lower_bound}")
 
 
-def set_schedule(user: User, every: str) -> int:
-    """Set automatic sync after confirming a saved local token exists."""
+def change_schedule(user: User, every: str) -> tuple[bool, str]:
+    """Turn automatic sync off, daily or weekly, or read its status, and say what happened.
+
+    Returns (worked, the one line to show). The `schedule` command prints the line; the web
+    page's Setup page (S3-10) shows it, so the two cannot drift apart. Turning it on needs a
+    saved token, because the scheduled sync reads it; turning it off never does."""
     if every == "status":
-        print(schedule.status())
-        return 0
+        return True, schedule.status()
     if every == "off":
         try:
             schedule.disable()
@@ -199,24 +202,26 @@ def set_schedule(user: User, every: str) -> int:
                 choices = user.load_choices()
                 choices.schedule = "off"
                 user.save_choices(choices)
-        except OSError as error:
-            print(f"Could not change the sync schedule: {error}")
-            return 1
-        print(schedule.status())
-        return 0
+        except (OSError, ValueError) as error:
+            return False, f"Could not change the sync schedule: {error}"
+        return True, schedule.status()
     if user.load_connection() is None:
-        print("Not connected yet. Run: python -m bard connect")
-        return 1
+        return False, "Not connected yet. Run: python -m bard connect"
     choices = user.load_choices()
     try:
         schedule.enable(every)
         choices.schedule = every
         user.save_choices(choices)
-    except OSError as error:
-        print(f"Could not change the sync schedule: {error}")
-        return 1
-    print(schedule.status())
-    return 0
+    except (OSError, ValueError) as error:
+        return False, f"Could not change the sync schedule: {error}"
+    return True, schedule.status()
+
+
+def set_schedule(user: User, every: str) -> int:
+    """Set automatic sync after confirming a saved local token exists."""
+    worked, line = change_schedule(user, every)
+    print(line)
+    return 0 if worked else 1
 
 
 def connect(user: User, replace: bool) -> int:
