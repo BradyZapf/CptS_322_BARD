@@ -110,6 +110,9 @@ index, which S3-07 export, S3-08 MCP and S3-13 semantic search read like any oth
   the sync goes on with the next files and courses. The sync waits for the scans still being
   read before it updates search by meaning and shows the report, so the report is complete.
   Ctrl+C or a crash does not wait for a page to finish
+- A scan's pages are read a few at a time in one model call (#117), which is faster on the CPU;
+  each page's text is the same as reading it on its own, and the page and time limits still
+  apply to the whole file
 - The live sync progress shows a line when a file is handed to OCR, since it is slow, and a
   line with how each scan came out once it is read
 - The coverage report lists every file that could not be OCR'd, with its reason
