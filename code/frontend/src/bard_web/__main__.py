@@ -48,7 +48,10 @@ def main() -> int:
         print(f"bard-web: {e}", file=sys.stderr)
         return 2
     user = User()
-    server = WebServer(user.storage_path, **settings)
+    # Actions such as Sync (S3-10) only for a page on this computer. The public demo listens on
+    # another address and gets no user, so it can only browse its made-up archive.
+    local = settings["host"] == "127.0.0.1"
+    server = WebServer(user.storage_path, user=user if local else None, **settings)
     if settings["secret"] is None:  # local run: print the link to open
         print(f"BARD web page: {server.url()}")
     else:

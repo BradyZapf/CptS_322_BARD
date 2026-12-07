@@ -15,6 +15,8 @@ from __future__ import annotations
 import argparse
 import getpass
 import sys
+from collections.abc import Callable
+from dataclasses import dataclass
 from datetime import datetime, timezone
 
 import requests
@@ -38,6 +40,34 @@ def show_progress(line: str) -> None:
     print(line, file=sys.stderr, flush=True)
 
 
+@dataclass
+class SyncOutcome:
+    """What one sync produced, ready to show. The CLI prints it; the web page (S3-10) shows it."""
+
+    connected: bool = True
+    token_rejected: bool = False
+    saved: int = 0  # items saved by this sync
+    summary: str = ""  # SyncReport.summarize()
+    coverage: str = ""  # the rendered coverage report
+
+
+def run_sync(user: User, progress: Callable[[str], None] | None = None,
+             term: str | None = None) -> SyncOutcome:
+    """Run one sync with the saved connection and choices, and build its report texts. Shared by
+    the CLI and the web page so neither copies the other's logic (S3-10)."""
+    conn = user.load_connection()
+    if conn is None:
+        return SyncOutcome(connected=False)
+    # S3-12: what OCR this computer has (the model on disk, or none), checked once per sync
+    report = SyncCoursework(conn, user.storage_path, progress=progress,
+                            choices=user.load_choices(), ocr=ocr.find_engine()).sync(term)
+    if any(reason == TOKEN_REJECTED for _, reason in report.missed):
+        return SyncOutcome(token_rejected=True, saved=len(report.entries))
+    coverage = render(build_coverage(report.courses, report.missed, report.sync_date,
+                                     report.part_outcomes))
+    return SyncOutcome(saved=len(report.entries), summary=report.summarize(), coverage=coverage)
+
+
 class SyncCourseworkUI:
     """SyncCourseworkUI: starts a sync (startSync) and shows the report (displayReport)."""
 
@@ -46,26 +76,19 @@ class SyncCourseworkUI:
 
     def start_sync(self, term: str | None, quiet: bool = False) -> int:
         """Run one sync and show its report. 1 if Canvas rejected the saved token, else 0."""
-        conn = self.user.load_connection()
-        if conn is None:
+        outcome = run_sync(self.user, None if quiet else show_progress, term)
+        if not outcome.connected:
             print("Not connected yet. Run: python -m bard connect")
             return 0
-        progress = None if quiet else show_progress
-        # S3-12: what OCR this computer has (the model on disk, or none), checked once per sync
-        report = SyncCoursework(conn, self.user.storage_path, progress=progress,
-                                choices=self.user.load_choices(),
-                                ocr=ocr.find_engine()).sync(term)
-        if any(reason == TOKEN_REJECTED for _, reason in report.missed):
+        if outcome.token_rejected:
             # S2-17: one plain message with the one command that fixes it, not the usual report
             print(SAVED_TOKEN_REJECTED)
-            if report.entries:
-                print(f"The {len(report.entries)} items saved before that are kept.")
+            if outcome.saved:
+                print(f"The {outcome.saved} items saved before that are kept.")
             return 1
         if not quiet:
-            self.display_report(report.summarize())
-        self.display_report(
-            render(build_coverage(report.courses, report.missed, report.sync_date, report.part_outcomes))
-        )
+            self.display_report(outcome.summary)
+        self.display_report(outcome.coverage)
         return 0
 
     def display_report(self, summary: str) -> None:
