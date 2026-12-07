@@ -14,6 +14,7 @@ from __future__ import annotations
 import io
 import json
 import re
+import threading
 import zlib
 from dataclasses import dataclass, field
 from datetime import datetime, timedelta, timezone
@@ -27,6 +28,7 @@ from pypdf import PdfReader, PdfWriter
 from bard import canvas_connection
 from bard.canvas_connection import (
     LOCKED_REASON,
+    QUOTA_HEADER,
     CanvasConnection,
     CanvasUnreachable,
     NotAvailable,
@@ -100,6 +102,51 @@ class FakeConnection:
         """S2-12. FakeConnection predates submissions; every assignment here has none handed
         in. A test that needs an actual submission uses FakeCanvas instead (S2-16)."""
         return None
+
+
+class SetupConnection:
+    """In-memory Canvas boundary for S3-14 setup tests; downloads a file only when the setup
+    speed probe asks, and records which file ids it was asked to fetch."""
+
+    def __init__(self) -> None:
+        self.courses = [
+            Course(1, "Current course", "CURRENT", "2026 Fall"),
+            Course(2, "Ended course", "ENDED", "2026 Spring"),
+        ]
+        self.file_calls: list[int] = []
+        self.item_calls: list[tuple[int, set[str] | None]] = []
+        self.fetched: list[int] = []
+
+    def get_courses(self, term: str | None = None, all_terms: bool = False) -> list[Course]:
+        return self.courses if all_terms else self.courses[:1]
+
+    def _files_for(self, c: Course) -> list[CourseFile]:
+        """Course 1 has two files; course 2's content is forbidden (its tabs are off)."""
+        if c.course_id == 2:
+            raise NotAvailable("forbidden by the instructor (403)")
+        return [
+            CourseFile(10, "small.pdf", c.code, file_name="small.pdf", size=100),
+            CourseFile(11, "large.pdf", c.code, file_name="large.pdf", size=900),
+        ]
+
+    def list_course_files(self, c: Course) -> list[CourseFile]:
+        self.file_calls.append(c.course_id)
+        return self._files_for(c)
+
+    def get_course_items(self, c: Course, parts: set[str] | None = None) -> list[CourseItem]:
+        # S3-14: the estimate finds files the way sync does, through get_course_items with the
+        # files part. A sync with files turned off gets no files, as on a real Canvas.
+        self.item_calls.append((c.course_id, parts))
+        if parts is not None and "files" not in parts:
+            return []
+        return list(self._files_for(c))
+
+    def fetch_file(self, file_id: int) -> bytes:
+        self.fetched.append(file_id)
+        return b"x" * 100
+
+    def verify_token(self) -> bool:
+        return True
 
 
 def pdf(i: int, size: int | None = None, status: FileStatus | None = None, reason: str = "",
@@ -526,6 +573,7 @@ class FakeCanvas:
         self._topics: dict[int, FakeDiscussion] = {}  # #73: topic id -> topic (course or group)
         self._groups: dict[int, FakeGroup] = {}  # #73: group id -> group
         self._last_id = 100
+        self._state_lock = threading.Lock()
         self._mock = responses.RequestsMock(assert_all_requests_are_fired=False)
         self._real_sleep = canvas_connection._sleep
 
@@ -579,13 +627,14 @@ class FakeCanvas:
 
     def _answer(self, request: requests.PreparedRequest) -> tuple[int, dict, bytes | Exception]:
         url = urlparse(request.url or "")
-        self.requests.append((request.method or "", url.path))
+        with self._state_lock:
+            self.requests.append((request.method or "", url.path))
+            fault = self._fault_for(url.path)
         if request.method != "GET":
             raise AssertionError(f"BARD sent {request.method} {url.path}: Canvas may only be read (GET)")
         if f"{url.scheme}://{url.netloc}" != URL:
             raise AssertionError(f"BARD called {url.netloc}, which is not the user's Canvas")
 
-        fault = self._fault_for(url.path)
         if fault is not None:
             return self._error(fault.status)
         if url.path.startswith("/api/") and request.headers.get("Authorization") != f"Bearer {self.token}":
@@ -597,8 +646,8 @@ class FakeCanvas:
         if isinstance(found, int):
             return self._error(found)
         if isinstance(found, bytes):
-            return 200, {"Content-Type": "application/octet-stream"}, found
-        return 200, {"Content-Type": "application/json"}, json.dumps(found).encode()
+            return 200, {"Content-Type": "application/octet-stream", QUOTA_HEADER: "700"}, found
+        return 200, {"Content-Type": "application/json", QUOTA_HEADER: "700"}, json.dumps(found).encode()
 
     def _fault_for(self, path: str) -> _Fault | None:
         for fault in self._faults:

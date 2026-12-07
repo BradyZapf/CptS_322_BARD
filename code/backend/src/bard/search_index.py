@@ -13,6 +13,8 @@ from __future__ import annotations
 
 import os
 import sqlite3
+from collections.abc import Iterator
+from contextlib import contextmanager
 from datetime import datetime, timezone
 from pathlib import Path
 
@@ -69,6 +71,7 @@ class SearchIndex:
         self.index_path = Path(index_path)
         self._embedder = embedder
         self._embedder_reason = ""
+        self._batch_db: sqlite3.Connection | None = None
 
     def _connect(self) -> sqlite3.Connection:
         self.index_path.parent.mkdir(parents=True, exist_ok=True)
@@ -77,33 +80,60 @@ class SearchIndex:
         db.execute(FIRST_SEEN_SCHEMA)
         return db
 
+    def _open(self) -> tuple[sqlite3.Connection, bool]:
+        if self._batch_db is not None:
+            return self._batch_db, False
+        return self._connect(), True
+
+    @contextmanager
+    def batch(self) -> Iterator[None]:
+        """Group index writes so a sync does not commit once per saved item."""
+        if self._batch_db is not None:
+            yield
+            return
+        db = self._connect()
+        self._batch_db = db
+        try:
+            yield
+            db.commit()
+        except BaseException:
+            db.rollback()
+            raise
+        finally:
+            self._batch_db = None
+            db.close()  # an open connection on Windows stops erase from deleting index.db
+
     def add_item(self, item: CourseItem) -> None:
         """Add (or replace) one item's text in the index."""
         key = item_key(item)
-        db = self._connect()
+        db, owned = self._open()
         try:
-            with db:  # commits on success
-                db.execute("delete from docs where key = ?", (key,))
-                db.execute("insert into docs (key, course, title, body, item_id, path) "
-                           "values (?, ?, ?, ?, ?, ?)",
-                           (key, item.course_code, item.title, item.to_text(),
-                            item.item_id, item.local_path))
+            db.execute("delete from docs where key = ?", (key,))
+            db.execute("insert into docs (key, course, title, body, item_id, path) "
+                       "values (?, ?, ?, ?, ?, ?)",
+                       (key, item.course_code, item.title, item.to_text(),
+                        item.item_id, item.local_path))
+            if owned:
+                db.commit()
         finally:
-            db.close()  # an open connection on Windows stops erase from deleting index.db
+            if owned:
+                db.close()
 
     def stamp_first_seen(self, item: CourseItem, now: datetime | None = None) -> None:
         """S2-01. Set item.first_seen. The first call for an item stores `now`; later calls, even
         in a new run, read it back and never change it ("insert or ignore")."""
         now = (now or datetime.now(timezone.utc)).astimezone(timezone.utc)  # always aware UTC
-        db = self._connect()
+        db, owned = self._open()
         try:
-            with db:
-                db.execute("insert or ignore into first_seen (key, seen_at) values (?, ?)",
-                           (item_key(item), now.isoformat()))
-                (seen_at,) = db.execute("select seen_at from first_seen where key = ?",
-                                        (item_key(item),)).fetchone()
+            db.execute("insert or ignore into first_seen (key, seen_at) values (?, ?)",
+                       (item_key(item), now.isoformat()))
+            (seen_at,) = db.execute("select seen_at from first_seen where key = ?",
+                                    (item_key(item),)).fetchone()
+            if owned:
+                db.commit()
         finally:
-            db.close()
+            if owned:
+                db.close()
         item.first_seen = datetime.fromisoformat(seen_at)
 
     def search(self, query: str, limit: int = 10, mode: str = "hybrid") -> list[Passage]:

@@ -55,6 +55,33 @@ class Course:
         )
 
 
+@dataclass
+class CourseEstimate:
+    """A setup-time storage and rough-duration estimate. Every field has a safe default.
+    rate_measured is True when the duration used a rate measured from one real download
+    (the consented setup probe), False when it used the conservative fallback rate."""
+
+    course: Course | None = None
+    file_count: int = 0
+    total_bytes: int = 0
+    estimated_seconds: float | None = None
+    rate_measured: bool = False
+    reason: str = ""
+
+
+@dataclass
+class StorageTotal:
+    """The combined download size and time for a set of selected courses (S3-14). Additive;
+    every field has a safe default. `complete` is False when any included course's estimate is
+    unknown, so a caller can show the total as a lower bound."""
+
+    course_count: int = 0
+    file_count: int = 0
+    total_bytes: int = 0
+    estimated_seconds: float | None = None
+    complete: bool = True
+
+
 class FileStatus(StrEnum):
     """What happened to one file (S2-01). Prints and compares as its plain text, e.g. "saved". Blocked and locked are the instructor's choice, so the
     report counts them as normal. Failed and unreadable are problems and are listed with a reason."""
@@ -268,9 +295,19 @@ class CourseFile(CourseItem):
         still reported as unreadable, with its reason, instead of silently going quiet. Only
         PDF and Word files are checked; anything else (an image, ...) is left exactly as the
         caller already set it."""
-        _, reason = self._read_text(path)
-        if reason:
-            self.status, self.status_reason = FileStatus.UNREADABLE, reason
+        # Only re-check PDF/Word files that don't have a valid .md file. Files that were
+        # successfully extracted have a non-empty .md, so we skip re-extraction. Files that
+        # were unreadable have no .md, so we re-check.
+        suffix = path.suffix.lower()
+        md_path = path.with_name(path.name + ".md")
+        if suffix == _PDF_SUFFIX or suffix == _WORD_SUFFIX:
+            # Re-check if .md doesn't exist or is empty (file was unreadable before)
+            if not md_path.exists() or md_path.stat().st_size == 0:
+                _, reason = self._read_text(path)
+                if reason:
+                    self.status, self.status_reason = FileStatus.UNREADABLE, reason
+            # If .md exists and is non-empty, file was successfully extracted before,
+            # so skip re-extraction entirely (NFR-03: don't re-check unchanged files)
 
     def _read_text(self, path: Path) -> tuple[str | None, str]:
         """The text at `path`, read but not written. (None, "") if this is not a PDF or Word

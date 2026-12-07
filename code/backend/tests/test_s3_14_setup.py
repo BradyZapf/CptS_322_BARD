@@ -1,0 +1,618 @@
+"""S3-14 setup choices, bounded estimates, selected sync, and unattended scheduling."""
+
+import json
+import stat
+import sys
+from pathlib import Path
+
+import pytest
+
+from bard import cli, schedule, setup
+from bard.models import CourseEstimate
+from bard.sync import SyncCoursework
+from bard.user import User
+from fakes import TOKEN, URL, FakeCanvas, SetupConnection
+
+
+def test_available_courses_reads_all_terms_and_estimate_uses_sync_discovery():
+    # S3-14 setup: old and current terms are shown; the estimate finds files the way sync does
+    # (get_course_items), not the Files list alone, so a modules-only course is counted.
+    conn = SetupConnection()
+
+    courses = setup.available_courses(conn)
+    estimate = setup.estimate(conn, courses[0])
+
+    assert [course.term for course in courses] == ["2026 Fall", "2026 Spring"]
+    assert conn.item_calls == [(1, None)]
+    assert conn.file_calls == []  # not the Files-list-only path
+    assert estimate.file_count == 2
+    assert estimate.total_bytes == 1000
+    assert estimate.estimated_seconds is not None
+
+
+def test_course_estimate_has_defaults_for_existing_model_consumers():
+    assert CourseEstimate().course is None
+
+
+def test_total_for_sums_selected_courses_and_flags_unknowns():
+    conn = SetupConnection()
+    estimates = setup.estimate_all(conn, conn.courses)  # course 1 ok, course 2 unknown (403)
+
+    both = setup.total_for(estimates)
+    only_known = setup.total_for(estimates, selected=[1])
+    only_unknown = setup.total_for(estimates, selected=[2])
+
+    assert (both.course_count, both.file_count, both.total_bytes) == (2, 2, 1000)
+    assert both.complete is False  # course 2 is unknown
+    assert (only_known.course_count, only_known.file_count, only_known.total_bytes) == (1, 2, 1000)
+    assert only_known.complete is True and only_known.estimated_seconds is not None
+    assert only_unknown.file_count == 0 and only_unknown.complete is False
+    assert only_unknown.estimated_seconds is None
+
+
+def test_setup_groups_courses_by_term_and_saves_selected_choices(tmp_path, monkeypatch, capsys):
+    conn = SetupConnection()
+    user = User(tmp_path / "archive", tmp_path / "config.json")
+    saved = []
+    # course numbers, parts, then "n" to decline the one-file speed probe.
+    answers = iter(["1", "files,pages", "n"])
+    monkeypatch.setattr(user, "load_connection", lambda: conn)
+    monkeypatch.setattr(user, "save_choices", saved.append)
+    monkeypatch.setattr("builtins.input", lambda _: next(answers))
+
+    assert cli.setup_choices(user) == 0
+
+    output = capsys.readouterr().out.splitlines()
+    assert output[0] == "Scanning 2 courses (this is the slow part; it runs once)..."
+    assert output[1] == "2026 Fall"
+    assert output[2] == "1. CURRENT: 2 files, 1000 bytes"
+    assert output[3] == "2026 Spring"
+    assert output[4] == "2. ENDED: unknown (forbidden by the instructor (403))"
+    assert "Sync choices saved." in output
+    assert conn.fetched == []  # declined: no download
+    assert saved == [setup.SyncChoices(courses=[1], parts={"files", "pages"})]
+
+
+def test_measure_rate_downloads_the_smallest_in_scope_file_only(monkeypatch):
+    # The probe downloads one file, the smallest the choices would sync, and times it.
+    conn = SetupConnection()
+    ticks = iter([0.0, 0.5])  # 100 bytes in 0.5 s -> 200 bytes/s
+    monkeypatch.setattr(setup, "_clock", lambda: next(ticks))
+    choices = setup.SyncChoices(courses=[1], parts={"files"})
+
+    rate = setup.measure_rate(conn, [conn.courses[0]], choices)
+
+    assert conn.fetched == [10]  # only the smallest (size 100), never the 900-byte file
+    assert rate == pytest.approx(200.0)
+
+
+def test_measure_rate_skips_a_course_the_user_did_not_choose():
+    # The probe never downloads from a course outside the user's selection.
+    conn = SetupConnection()
+    choices = setup.SyncChoices(courses=[2], parts={"files"})  # course 2's list is forbidden
+
+    rate = setup.measure_rate(conn, conn.courses, choices)
+
+    assert rate is None
+    assert conn.fetched == []  # nothing in scope was downloadable
+
+
+def test_measure_rate_is_none_when_files_is_not_a_chosen_part():
+    # With files turned off there is nothing to probe, so no download happens.
+    conn = SetupConnection()
+    choices = setup.SyncChoices(courses=[1], parts={"pages"})
+
+    rate = setup.measure_rate(conn, [conn.courses[0]], choices)
+
+    assert rate is None
+    assert conn.fetched == []
+
+
+def test_estimate_all_marks_times_measured_only_with_a_rate():
+    conn = SetupConnection()
+
+    rough = setup.estimate_all(conn, conn.courses[:1])
+    measured = setup.estimate_all(conn, conn.courses[:1], rate=500.0)
+
+    assert rough[0].rate_measured is False
+    assert measured[0].rate_measured is True
+
+
+def test_cli_setup_probe_downloads_one_file_when_accepted(tmp_path, monkeypatch, capsys):
+    conn = SetupConnection()
+    user = User(tmp_path / "archive", tmp_path / "config.json")
+    saved = []
+    # all courses, all parts, then "y" to allow the one-file speed probe.
+    answers = iter(["all", "all", "y"])
+    monkeypatch.setattr(user, "load_connection", lambda: conn)
+    monkeypatch.setattr(user, "save_choices", saved.append)
+    monkeypatch.setattr("builtins.input", lambda _: next(answers))
+
+    assert cli.setup_choices(user) == 0
+
+    assert conn.fetched == [10]  # exactly one file, the smallest in scope
+    output = capsys.readouterr().out
+    assert "(measured)" in output
+    assert saved == [setup.SyncChoices(courses=None, parts=set(setup.SYNC_PARTS))]
+
+
+def test_blocked_file_list_is_unknown_not_zero():
+    # S3-14 setup: a forbidden list cannot be reported as an empty course.
+    conn = SetupConnection()
+
+    estimate = setup.estimate(conn, conn.courses[1])
+
+    assert estimate.file_count == 0
+    assert estimate.total_bytes == 0
+    assert estimate.estimated_seconds is None
+    assert "forbidden" in estimate.reason
+
+
+def test_estimate_all_scans_every_course_and_reports_progress():
+    # No time cap: every course is scanned (one full discovery pass), and progress fires per
+    # course so a caller can show live "Scanning <course>... N files".
+    conn = SetupConnection()
+    seen: list[tuple[str, int, int]] = []
+
+    estimates = setup.estimate_all(
+        conn, conn.courses,
+        progress=lambda est, n, total: seen.append((est.course.code, n, total)))
+
+    assert [e.course.code for e in estimates] == ["CURRENT", "ENDED"]
+    assert estimates[0].file_count == 2  # scanned, not skipped by a cap
+    assert estimates[1].reason  # course 2 is unknown (403), still reported, not a timeout
+    assert seen == [("CURRENT", 1, 2), ("ENDED", 2, 2)]
+    assert conn.item_calls == [(1, None), (2, None)]
+
+
+def test_choices_round_trip_without_changing_the_saved_token(tmp_path):
+    user = User(tmp_path / "archive", tmp_path / "config.json")
+    user.config_file.write_text(json.dumps({"url": "https://canvas.example", "token": TOKEN}))
+    choices = setup.SyncChoices(courses=[1], parts={"pages", "files"}, schedule="weekly")
+
+    user.save_choices(choices)
+
+    saved = json.loads(user.config_file.read_text())
+    assert saved["token"] == TOKEN
+    assert saved["choices"] == {
+        "courses": [1], "parts": ["files", "pages"], "schedule": "weekly",
+    }
+    assert user.load_choices() == choices
+
+
+@pytest.mark.skipif(__import__("sys").platform == "win32", reason="file modes differ on Windows")
+def test_choices_keep_the_config_owner_only(tmp_path):
+    user = User(tmp_path / "archive", tmp_path / "config.json")
+    user.config_file.write_text(json.dumps({"url": "https://canvas.example", "token": TOKEN}))
+    user.save_choices(setup.SyncChoices())
+
+    assert stat.S_IMODE(user.config_file.stat().st_mode) == 0o600
+
+
+def test_an_old_config_without_choices_keeps_todays_sync_defaults(tmp_path):
+    user = User(tmp_path / "archive", tmp_path / "config.json")
+    user.config_file.write_text(json.dumps({"url": "https://canvas.example", "token": TOKEN}))
+
+    assert user.load_choices() == setup.SyncChoices()
+
+
+def test_selected_sync_skips_unchosen_courses_and_reports_a_missing_choice(archive):
+    conn = SetupConnection()
+    choices = setup.SyncChoices(courses=[1, 99], parts=set())
+
+    report = SyncCoursework(conn, archive, choices=choices).sync()
+
+    assert conn.item_calls == [(1, set())]
+    assert [course.course_id for course in report.courses] == [1]
+    assert report.missed == [("course 99", "chosen course is not active or is no longer available in Canvas")]
+
+
+def test_a_part_that_is_not_chosen_is_never_requested_from_canvas():
+    # This exercises the Canvas boundary, so deleting its parts filter makes the test fail.
+    with FakeCanvas() as fc:
+        course = fc.course(1)
+        course.assignment("Homework")
+        course.page("Welcome")
+        course.file("week1.pdf")
+        items = fc.connection().get_course_items(course.as_course(), parts={"assignments"})
+
+    paths = [path for _, path in fc.requests]
+    assert [item.title for item in items] == ["Homework"]
+    assert "/api/v1/courses/1001/assignments" in paths
+    assert "/api/v1/courses/1001/pages" not in paths
+    assert "/api/v1/courses/1001/files" not in paths
+
+
+def test_a_chosen_part_filter_still_applies_when_sync_shares_its_worker_pool(archive):
+    # The sync hands the connection its worker pool. The pool path reads every part, so a
+    # partial choice must still take the filtered path: removing that guard fails this test.
+    with FakeCanvas() as fc:
+        course = fc.course(1)
+        course.assignment("Homework")
+        course.page("Welcome")
+        course.file("week1.pdf")
+        choices = setup.SyncChoices(courses=[course.course_id], parts={"assignments"})
+
+        report = SyncCoursework(fc.connection(), archive, choices=choices).sync()
+
+    paths = [path for _, path in fc.requests]
+    assert "/api/v1/courses/1001/assignments" in paths
+    assert "/api/v1/courses/1001/pages" not in paths
+    assert "/api/v1/courses/1001/files" not in paths
+    assert [item.title for item in report.courses[0].items] == ["Homework"]
+
+
+def test_list_course_files_reads_the_files_list_without_downloading():
+    # S3-14 setup's Files-list GET: names and sizes for the estimate, never a file's bytes.
+    with FakeCanvas() as fc:
+        course = fc.course(1)
+        course.file("week1.pdf", b"x" * 300)
+        course.file("week2.pdf", b"y" * 700)
+        files = fc.connection().list_course_files(course.as_course())
+
+    paths = [path for _, path in fc.requests]
+    assert [(f.file_name, f.size) for f in files] == [("week1.pdf", 300), ("week2.pdf", 700)]
+    assert "/api/v1/courses/1001/files" in paths
+    assert not [path for path in paths if path.endswith("/download")]
+
+
+def test_list_course_files_on_a_switched_off_files_tab_is_empty_and_marked_blocked():
+    # A hidden Files tab answers 403: no files, and the connection says why, so the estimate
+    # can call the course unknown rather than empty.
+    with FakeCanvas() as fc:
+        course = fc.course(1)
+        course.file("week1.pdf")
+        course.block("files")
+        connection = fc.connection()
+        files = connection.list_course_files(course.as_course())
+
+    assert files == []
+    assert connection.part_results["files"].startswith("blocked: ")
+
+
+def test_submissions_can_be_selected_without_saving_assignment_text(archive):
+    # S3-14 treats submissions as a selectable part, not as an assignments-only sub-option.
+    with FakeCanvas() as fc:
+        course = fc.course(1)
+        assignment = course.assignment("Homework")
+        attachment = assignment.submit("answer.pdf", b"my answer")
+        choices = setup.SyncChoices(courses=[course.course_id], parts={"submissions"})
+
+        report = SyncCoursework(fc.connection(), archive, choices=choices).sync()
+
+    assert f"FAKE-101/submissions/Homework-answer-{attachment.file_id}.pdf" in report.entries
+    assert not (archive / "FAKE-101" / "assignments").exists()
+
+
+@pytest.fixture
+def scheduled_home(tmp_path, monkeypatch):
+    commands: list[list[str]] = []
+    monkeypatch.setattr(schedule, "home_dir", lambda: tmp_path)
+    monkeypatch.setattr(schedule, "interpreter_path", lambda: Path("/opt/bard/bin/python"))
+    monkeypatch.setattr(schedule, "_run", lambda args: commands.append(args))
+    return tmp_path, commands
+
+
+def test_quiet_sync_lock_rejects_an_overlapping_run(tmp_path, monkeypatch):
+    monkeypatch.setenv("BARD_CONFIG", str(tmp_path / ".bard" / "config.json"))
+
+    first = schedule.acquire_lock()
+    assert first is not None
+    assert schedule.acquire_lock() is None
+    schedule.release_lock(first)
+    second = schedule.acquire_lock()
+    assert second is not None
+    schedule.release_lock(second)
+
+
+def test_cli_quiet_sync_reports_an_overlap_without_calling_canvas(tmp_path, monkeypatch, capsys):
+    config = tmp_path / ".bard" / "config.json"
+    config.parent.mkdir()
+    config.write_text(json.dumps({"url": URL, "token": TOKEN}))
+    user = User(tmp_path / "archive", config)
+    monkeypatch.setenv("BARD_CONFIG", str(config))
+    monkeypatch.setattr(cli, "User", lambda: user)
+    lock = schedule.acquire_lock()
+    assert lock is not None
+
+    with FakeCanvas() as fc:
+        assert cli.main(["sync", "--quiet"]) == 0
+
+    assert capsys.readouterr().out == "already running\n"
+    assert fc.requests == []
+    schedule.release_lock(lock)
+
+
+def test_cli_quiet_sync_omits_live_progress_but_writes_coverage(tmp_path, monkeypatch, capsys):
+    config = tmp_path / ".bard" / "config.json"
+    config.parent.mkdir()
+    config.write_text(json.dumps({"url": URL, "token": TOKEN}))
+    user = User(tmp_path / "archive", config)
+    monkeypatch.setenv("BARD_CONFIG", str(config))
+    monkeypatch.setattr(cli, "User", lambda: user)
+
+    with FakeCanvas() as fc:
+        fc.course(1).page("Welcome")
+        assert cli.main(["sync", "--quiet"]) == 0
+
+    output = capsys.readouterr().out
+    assert "Course 1 of 1" not in output
+    assert "reading pages" not in output
+    assert "Coverage" in output
+    assert TOKEN not in output
+
+
+def test_schedule_off_removes_an_entry_even_after_disconnect(tmp_path, monkeypatch, capsys):
+    user = User(tmp_path / "archive", tmp_path / ".bard" / "config.json")
+    monkeypatch.setattr(cli, "User", lambda: user)
+    removed: list[bool] = []
+    monkeypatch.setattr(schedule, "disable", lambda: removed.append(True))
+    monkeypatch.setattr(schedule, "status", lambda: "off")
+
+    assert cli.main(["schedule", "off"]) == 0
+
+    assert removed == [True]
+    assert capsys.readouterr().out == "off\n"
+
+
+def test_linux_schedule_writes_owner_only_files_without_a_token(scheduled_home, monkeypatch):
+    home, commands = scheduled_home
+    monkeypatch.setattr(schedule, "system_name", lambda: "Linux")
+    monkeypatch.setattr(schedule, "_has_user_systemd", lambda: True)
+
+    schedule.enable("daily")
+
+    service = home / ".config/systemd/user/bard-sync.service"
+    timer = home / ".config/systemd/user/bard-sync.timer"
+    log = home / ".bard/sync.log"
+    text = service.read_text() + timer.read_text()
+    interpreter = str(schedule.interpreter_path())
+    assert f"{interpreter} -m bard sync --quiet" in text
+    assert TOKEN not in text and TOKEN not in log.read_text()
+    if sys.platform != "win32":  # POSIX file modes do not apply on Windows
+        assert stat.S_IMODE(log.stat().st_mode) == 0o600
+    assert commands == [["systemctl", "--user", "daemon-reload"],
+                        ["systemctl", "--user", "enable", "--now", "bard-sync.timer"]]
+
+
+def test_scheduler_failure_does_not_report_an_enabled_entry(scheduled_home, monkeypatch):
+    _, _ = scheduled_home
+    monkeypatch.setattr(schedule, "system_name", lambda: "Linux")
+    monkeypatch.setattr(schedule, "_has_user_systemd", lambda: True)
+
+    def rejected(_args):
+        raise OSError("scheduler command failed")
+    monkeypatch.setattr(schedule, "_run", rejected)
+
+    with pytest.raises(OSError, match="scheduler command failed"):
+        schedule.enable("daily")
+
+    assert schedule.status() == "off"
+
+
+def test_enable_cleans_up_unit_files_when_systemctl_fails(scheduled_home, monkeypatch):
+    # A failed enable must not leave a half-installed timer or service behind.
+    home, _ = scheduled_home
+    monkeypatch.setattr(schedule, "system_name", lambda: "Linux")
+    monkeypatch.setattr(schedule, "_has_user_systemd", lambda: True)
+
+    def rejected(_args):
+        raise OSError("scheduler command failed")
+    monkeypatch.setattr(schedule, "_run", rejected)
+
+    with pytest.raises(OSError, match="scheduler command failed"):
+        schedule.enable("daily")
+
+    assert not (home / ".config/systemd/user/bard-sync.service").exists()
+    assert not (home / ".config/systemd/user/bard-sync.timer").exists()
+
+
+def test_disable_removes_unit_files_even_when_systemctl_fails(scheduled_home, monkeypatch):
+    # off must remove the files and still surface the command failure to the caller.
+    home, _ = scheduled_home
+    monkeypatch.setattr(schedule, "system_name", lambda: "Linux")
+    monkeypatch.setattr(schedule, "_has_user_systemd", lambda: True)
+    service = home / ".config/systemd/user/bard-sync.service"
+    timer = home / ".config/systemd/user/bard-sync.timer"
+    service.parent.mkdir(parents=True)
+    service.write_text("stale")
+    timer.write_text("stale")
+
+    def rejected(_args):
+        raise OSError("scheduler command failed")
+    monkeypatch.setattr(schedule, "_run", rejected)
+
+    with pytest.raises(OSError, match="scheduler command failed"):
+        schedule.disable()
+
+    assert not service.exists() and not timer.exists()
+
+
+def test_mac_and_windows_schedulers_use_the_absolute_interpreter(scheduled_home, monkeypatch):
+    home, commands = scheduled_home
+    interpreter = str(schedule.interpreter_path())
+    monkeypatch.setattr(schedule, "system_name", lambda: "Darwin")
+    schedule.enable("weekly")
+    assert interpreter in (home / "Library/LaunchAgents/com.bard.sync.plist").read_text()
+
+    monkeypatch.setattr(schedule, "system_name", lambda: "Windows")
+    schedule.enable("daily")
+    assert any(command[:2] == ["schtasks", "/Create"] for command in commands)
+    assert all(TOKEN not in " ".join(command) for command in commands)
+
+    create = next(command for command in commands if command[:2] == ["schtasks", "/Create"])
+    assert "/XML" in create and "/F" in create
+    xml_file = home / ".bard/bard-sync.xml"
+    assert Path(create[create.index("/XML") + 1]) == xml_file
+    xml = xml_file.read_text()
+    assert "<StartWhenAvailable>true</StartWhenAvailable>" in xml
+    assert interpreter in xml
+    assert TOKEN not in xml
+
+
+def test_schedule_status_reports_a_missing_interpreter_and_off_removes_entry(scheduled_home, monkeypatch):
+    home, _ = scheduled_home
+    monkeypatch.setattr(schedule, "system_name", lambda: "Linux")
+    monkeypatch.setattr(schedule, "_has_user_systemd", lambda: False)
+    monkeypatch.setattr(schedule, "_read_crontab", lambda: "")
+    written: list[str] = []
+    monkeypatch.setattr(schedule, "_write_crontab", written.append)
+
+    schedule.enable("weekly")
+    assert "interpreter missing" in schedule.status()
+    schedule.disable()
+
+    assert schedule.status() == "off"
+    assert written[-1] == ""
+
+
+def test_weekly_windows_task_uses_a_weekly_trigger(scheduled_home, monkeypatch):
+    home, _ = scheduled_home
+    monkeypatch.setattr(schedule, "system_name", lambda: "Windows")
+
+    schedule.enable("weekly")
+
+    xml = (home / ".bard/bard-sync.xml").read_text()
+    assert "<ScheduleByWeek>" in xml and "<Monday/>" in xml
+    assert "<StartWhenAvailable>true</StartWhenAvailable>" in xml
+
+
+def test_disable_removes_the_macos_and_windows_entries(scheduled_home, monkeypatch):
+    home, commands = scheduled_home
+    plist = home / "Library/LaunchAgents/com.bard.sync.plist"
+
+    monkeypatch.setattr(schedule, "system_name", lambda: "Darwin")
+    schedule.enable("daily")
+    assert plist.exists()
+    schedule.disable()
+    assert not plist.exists()
+    assert ["launchctl", "unload", str(plist)] in commands
+
+    monkeypatch.setattr(schedule, "system_name", lambda: "Windows")
+    schedule.disable()
+    assert ["schtasks", "/Delete", "/TN", "BARD Sync", "/F"] in commands
+
+
+def test_enable_rejects_a_bad_interval_and_an_unsupported_os(scheduled_home, monkeypatch):
+    with pytest.raises(ValueError, match="daily or weekly"):
+        schedule.enable("hourly")
+
+    monkeypatch.setattr(schedule, "system_name", lambda: "Plan9")
+    with pytest.raises(OSError, match="not supported on Plan9"):
+        schedule.enable("daily")
+
+
+def test_crontab_fallback_writes_and_clears_a_tagged_line(scheduled_home, monkeypatch):
+    # No user systemd: enable writes a tagged crontab line through the real _set_crontab, and
+    # disable removes exactly that line, leaving any other crontab entries alone.
+    home, _ = scheduled_home
+    monkeypatch.setattr(schedule, "system_name", lambda: "Linux")
+    monkeypatch.setattr(schedule, "_has_user_systemd", lambda: False)
+    crontab = {"text": "0 9 * * * other-job\n"}
+    monkeypatch.setattr(schedule, "_read_crontab", lambda: crontab["text"])
+    monkeypatch.setattr(schedule, "_write_crontab", lambda content: crontab.update(text=content))
+
+    schedule.enable("daily")
+    assert "# bard-sync" in crontab["text"]
+    assert "0 8 * * *" in crontab["text"]
+    assert "other-job" in crontab["text"]  # untouched
+
+    schedule.disable()
+    assert "# bard-sync" not in crontab["text"]
+    assert "other-job" in crontab["text"]
+
+
+def test_small_helpers_read_the_environment(monkeypatch):
+    monkeypatch.setenv("HOME", "/home/someone")
+    assert schedule.home_dir() == Path("/home/someone")
+    assert schedule.interpreter_path().is_absolute()
+    assert isinstance(schedule.system_name(), str) and schedule.system_name()
+
+
+def test_run_helper_raises_on_a_failing_command(monkeypatch):
+    class Result:
+        def __init__(self, code): self.returncode = code
+    calls = []
+    monkeypatch.setattr(schedule.subprocess, "run", lambda *a, **k: calls.append(a) or Result(0))
+    schedule._run(["true"])  # returncode 0: no raise
+    monkeypatch.setattr(schedule.subprocess, "run", lambda *a, **k: Result(1))
+    with pytest.raises(OSError, match="scheduler command failed"):
+        schedule._run(["false"])
+
+
+def test_has_user_systemd_checks_systemctl(monkeypatch):
+    class Result:
+        def __init__(self, code): self.returncode = code
+    monkeypatch.setattr(schedule.shutil, "which", lambda _: None)
+    assert schedule._has_user_systemd() is False
+    monkeypatch.setattr(schedule.shutil, "which", lambda _: "/usr/bin/systemctl")
+    monkeypatch.setattr(schedule.subprocess, "run", lambda *a, **k: Result(0))
+    assert schedule._has_user_systemd() is True
+    monkeypatch.setattr(schedule.subprocess, "run", lambda *a, **k: Result(4))
+    assert schedule._has_user_systemd() is False
+
+
+def test_crontab_read_and_write_go_through_subprocess(monkeypatch):
+    class Result:
+        def __init__(self, code, out=""): self.returncode, self.stdout = code, out
+    monkeypatch.setattr(schedule.subprocess, "run", lambda *a, **k: Result(0, "0 9 * * * job\n"))
+    assert "job" in schedule._read_crontab()
+    monkeypatch.setattr(schedule.subprocess, "run", lambda *a, **k: Result(1))
+    assert schedule._read_crontab() == ""  # no crontab yet
+    captured = {}
+    def fake_write(*a, **k):
+        captured["input"] = k.get("input")
+        return Result(0)
+    monkeypatch.setattr(schedule.subprocess, "run", fake_write)
+    schedule._write_crontab("line\n")
+    assert captured["input"] == "line\n"
+    monkeypatch.setattr(schedule.subprocess, "run", lambda *a, **k: Result(1))
+    with pytest.raises(OSError, match="crontab"):
+        schedule._write_crontab("line\n")
+
+
+def test_macos_enable_cleans_up_plist_on_failure(scheduled_home, monkeypatch):
+    home, _ = scheduled_home
+    monkeypatch.setattr(schedule, "system_name", lambda: "Darwin")
+    monkeypatch.setattr(schedule, "_run", lambda _args: (_ for _ in ()).throw(OSError("launchctl failed")))
+
+    with pytest.raises(OSError, match="launchctl failed"):
+        schedule.enable("daily")
+
+    assert not (home / "Library/LaunchAgents/com.bard.sync.plist").exists()
+
+
+def test_disable_runs_the_systemd_teardown_when_it_succeeds(scheduled_home, monkeypatch):
+    home, commands = scheduled_home
+    monkeypatch.setattr(schedule, "system_name", lambda: "Linux")
+    monkeypatch.setattr(schedule, "_has_user_systemd", lambda: True)
+    schedule.enable("daily")
+
+    schedule.disable()
+
+    assert ["systemctl", "--user", "disable", "--now", "bard-sync.timer"] in commands
+    assert ["systemctl", "--user", "daemon-reload"] in commands
+    assert not (home / ".config/systemd/user/bard-sync.timer").exists()
+
+
+def test_windows_disable_surfaces_a_failure(scheduled_home, monkeypatch):
+    monkeypatch.setattr(schedule, "system_name", lambda: "Windows")
+    monkeypatch.setattr(schedule, "_run", lambda _args: (_ for _ in ()).throw(OSError("schtasks failed")))
+
+    with pytest.raises(OSError, match="schtasks failed"):
+        schedule.disable()
+
+
+def test_read_state_rejects_a_bad_value(scheduled_home, monkeypatch):
+    # A schedule.json with an invalid interval reads as off, not as a broken schedule.
+    schedule._state_path().parent.mkdir(parents=True, exist_ok=True)
+    schedule._state_path().write_text('{"every": "hourly", "interpreter": "/x"}')
+    assert schedule.status() == "off"
+
+
+def test_state_dir_tolerates_a_filesystem_without_chmod(scheduled_home, monkeypatch):
+    # On a filesystem that cannot set POSIX modes, chmod raises OSError; the state dir and log
+    # are still created rather than the call failing.
+    monkeypatch.setattr(schedule.os, "chmod", lambda *a, **k: (_ for _ in ()).throw(OSError("no chmod")))
+    log = schedule._log_path()  # exercises _ensure_state_dir and _log_path chmod fallbacks
+    assert log.exists()

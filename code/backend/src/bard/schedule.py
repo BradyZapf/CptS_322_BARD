@@ -1,0 +1,306 @@
+"""Per-user automatic sync entries. Entries contain an interpreter path, never a token."""
+
+from __future__ import annotations
+
+import json
+import os
+import platform
+import shutil
+import subprocess
+import sys
+from contextlib import suppress
+from pathlib import Path
+
+_TAG = "# bard-sync"
+_SERVICE = "bard-sync.service"
+_TIMER = "bard-sync.timer"
+_PLIST = "com.bard.sync.plist"
+
+
+def home_dir() -> Path:
+    return Path(os.environ.get("HOME", str(Path.home())))
+
+
+def interpreter_path() -> Path:
+    return Path(sys.executable).resolve()
+
+
+def system_name() -> str:
+    return platform.system()
+
+
+def _state_dir() -> Path:
+    configured = os.environ.get("BARD_CONFIG")
+    return Path(configured).parent if configured else home_dir() / ".bard"
+
+
+def _ensure_state_dir() -> Path:
+    folder = _state_dir()
+    folder.mkdir(parents=True, exist_ok=True)
+    try:
+        os.chmod(folder, 0o700)
+    except OSError:
+        pass
+    return folder
+
+
+def _log_path() -> Path:
+    log = _ensure_state_dir() / "sync.log"
+    log.touch(exist_ok=True)
+    try:
+        os.chmod(log, 0o600)
+    except OSError:
+        pass
+    return log
+
+
+def _state_path() -> Path:
+    return _ensure_state_dir() / "schedule.json"
+
+
+def _write_state(every: str) -> None:
+    _state_path().write_text(json.dumps({"every": every, "interpreter": str(interpreter_path())}),
+                             encoding="utf-8")
+
+
+def _read_state() -> dict[str, str] | None:
+    try:
+        state = json.loads(_state_path().read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return None
+    if state.get("every") not in {"daily", "weekly"} or not isinstance(state.get("interpreter"), str):
+        return None
+    return state
+
+
+def _run(args: list[str]) -> None:
+    result = subprocess.run(args, check=False, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    if result.returncode:
+        raise OSError(f"scheduler command failed: {args[0]}")
+
+
+def _has_user_systemd() -> bool:
+    if not shutil.which("systemctl"):
+        return False
+    result = subprocess.run(["systemctl", "--user", "is-system-running"], check=False,
+                            stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    return result.returncode in {0, 1}
+
+
+def _linux_paths() -> tuple[Path, Path]:
+    folder = home_dir() / ".config" / "systemd" / "user"
+    return folder / _SERVICE, folder / _TIMER
+
+
+def _command() -> str:
+    return f"{interpreter_path()} -m bard sync --quiet"
+
+
+def _linux_service() -> str:
+    log = _log_path()
+    return f"""[Unit]
+Description=BARD automatic Canvas sync
+
+[Service]
+Type=oneshot
+ExecStart={_command()}
+StandardOutput=append:{log}
+StandardError=append:{log}
+"""
+
+
+def _linux_timer(every: str) -> str:
+    calendar = "*-*-* 08:00:00" if every == "daily" else "Mon *-*-* 08:00:00"
+    return f"""[Unit]
+Description=BARD automatic Canvas sync
+
+[Timer]
+OnCalendar={calendar}
+Persistent=true
+
+[Install]
+WantedBy=timers.target
+"""
+
+
+def _cron_line(every: str) -> str:
+    expression = "0 8 * * *" if every == "daily" else "0 8 * * 1"
+    return f"{expression} {_command()} >> {_log_path()} 2>&1 {_TAG}"
+
+
+def _read_crontab() -> str:
+    result = subprocess.run(["crontab", "-l"], check=False, capture_output=True, text=True)
+    return result.stdout if result.returncode == 0 else ""
+
+
+def _write_crontab(content: str) -> None:
+    result = subprocess.run(["crontab", "-"], check=False, input=content, text=True,
+                            stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    if result.returncode:
+        raise OSError("scheduler command failed: crontab")
+
+
+def _set_crontab(every: str | None) -> None:
+    lines = [line for line in _read_crontab().splitlines() if _TAG not in line]
+    if every:
+        lines.append(_cron_line(every))
+    _write_crontab("\n".join(lines) + ("\n" if lines else ""))
+
+
+def _enable_linux(every: str) -> None:
+    service, timer = _linux_paths()
+    service.parent.mkdir(parents=True, exist_ok=True)
+    service.write_text(_linux_service(), encoding="utf-8")
+    timer.write_text(_linux_timer(every), encoding="utf-8")
+    if _has_user_systemd():
+        _run(["systemctl", "--user", "daemon-reload"])
+        _run(["systemctl", "--user", "enable", "--now", _TIMER])
+    else:
+        _set_crontab(every)
+
+
+def _enable_macos(every: str) -> None:
+    path = home_dir() / "Library" / "LaunchAgents" / _PLIST
+    path.parent.mkdir(parents=True, exist_ok=True)
+    day = "<key>Weekday</key><integer>1</integer>" if every == "weekly" else ""
+    path.write_text(f"""<?xml version=\"1.0\" encoding=\"UTF-8\"?>
+<!DOCTYPE plist PUBLIC \"-//Apple//DTD PLIST 1.0//EN\" \"http://www.apple.com/DTDs/PropertyList-1.0.dtd\">
+<plist version=\"1.0\"><dict>
+<key>Label</key><string>com.bard.sync</string>
+<key>ProgramArguments</key><array><string>{interpreter_path()}</string><string>-m</string><string>bard</string><string>sync</string><string>--quiet</string></array>
+<key>StartCalendarInterval</key><dict><key>Hour</key><integer>8</integer>{day}</dict>
+<key>StandardOutPath</key><string>{_log_path()}</string>
+<key>StandardErrorPath</key><string>{_log_path()}</string>
+</dict></plist>
+""", encoding="utf-8")
+    _run(["launchctl", "load", "-w", str(path)])
+
+
+def _windows_task_xml(every: str) -> str:
+    # schtasks /Create flags cannot set "start when available"; only /XML can. StartWhenAvailable
+    # makes a run missed while the machine was off or asleep fire when it is next available.
+    if every == "daily":
+        schedule_xml = ("<ScheduleByDay><DaysInterval>1</DaysInterval></ScheduleByDay>")
+    else:
+        schedule_xml = ("<ScheduleByWeek><WeeksInterval>1</WeeksInterval>"
+                        "<DaysOfWeek><Monday/></DaysOfWeek></ScheduleByWeek>")
+    interpreter = interpreter_path()
+    log = _log_path()
+    arguments = f'/d /c ""{interpreter}" -m bard sync --quiet >> "{log}" 2>&1"'
+    return (
+        '<?xml version="1.0" encoding="UTF-16"?>\n'
+        '<Task version="1.2" xmlns="http://schemas.microsoft.com/windows/2004/02/mit/task">\n'
+        "  <Triggers>\n"
+        "    <CalendarTrigger>\n"
+        "      <StartBoundary>2024-01-01T08:00:00</StartBoundary>\n"
+        "      <Enabled>true</Enabled>\n"
+        f"      {schedule_xml}\n"
+        "    </CalendarTrigger>\n"
+        "  </Triggers>\n"
+        "  <Settings>\n"
+        "    <StartWhenAvailable>true</StartWhenAvailable>\n"
+        "    <Enabled>true</Enabled>\n"
+        "  </Settings>\n"
+        "  <Actions>\n"
+        "    <Exec>\n"
+        "      <Command>cmd.exe</Command>\n"
+        f"      <Arguments>{arguments}</Arguments>\n"
+        "    </Exec>\n"
+        "  </Actions>\n"
+        "</Task>\n"
+    )
+
+
+def _enable_windows(every: str) -> None:
+    xml_file = _ensure_state_dir() / "bard-sync.xml"
+    xml_file.write_text(_windows_task_xml(every), encoding="utf-8")
+    _run(["schtasks", "/Create", "/TN", "BARD Sync", "/XML", str(xml_file), "/F"])
+
+
+def enable(every: str) -> None:
+    """Enable daily or weekly automatic sync for the current user only.
+
+    If the scheduler command fails, any files written for this attempt are removed first (via
+    disable) so a failed enable cannot leave a half-installed timer behind, then the error is
+    re-raised."""
+    if every not in {"daily", "weekly"}:
+        raise ValueError("schedule must be daily or weekly")
+    name = system_name()
+    try:
+        if name == "Linux":
+            _enable_linux(every)
+        elif name == "Darwin":
+            _enable_macos(every)
+        elif name == "Windows":
+            _enable_windows(every)
+        else:
+            raise OSError(f"automatic sync is not supported on {name}")
+    except OSError:
+        with suppress(OSError):
+            disable()
+        raise
+    _write_state(every)
+
+
+def disable() -> None:
+    """Remove this user's scheduler entry without touching the archive or token.
+
+    The unit or entry files are always removed, even if the scheduler command (systemctl,
+    launchctl, schtasks) fails, so a failed command cannot leave a dangling timer or plist
+    behind. The last such failure is re-raised after cleanup so the caller still learns of it."""
+    name = system_name()
+    failure: OSError | None = None
+    if name == "Linux":
+        service, timer = _linux_paths()
+        try:
+            if _has_user_systemd():
+                _run(["systemctl", "--user", "disable", "--now", _TIMER])
+                _run(["systemctl", "--user", "daemon-reload"])
+            else:
+                _set_crontab(None)
+        except OSError as error:
+            failure = error
+        service.unlink(missing_ok=True)
+        timer.unlink(missing_ok=True)
+    elif name == "Darwin":
+        path = home_dir() / "Library" / "LaunchAgents" / _PLIST
+        try:
+            if path.exists():
+                _run(["launchctl", "unload", str(path)])
+        except OSError as error:
+            failure = error
+        path.unlink(missing_ok=True)
+    elif name == "Windows":
+        try:
+            _run(["schtasks", "/Delete", "/TN", "BARD Sync", "/F"])
+        except OSError as error:
+            failure = error
+    _state_path().unlink(missing_ok=True)
+    if failure is not None:
+        raise failure
+
+
+def status() -> str:
+    """A short human-readable status, including a moved or removed interpreter."""
+    state = _read_state()
+    if state is None:
+        return "off"
+    interpreter = Path(state["interpreter"])
+    missing = " (interpreter missing: " + str(interpreter) + ")" if not interpreter.exists() else ""
+    return state["every"] + missing
+
+
+def acquire_lock() -> Path | None:
+    """Create the unattended-sync lock, or return None when another run owns it."""
+    path = _ensure_state_dir() / "sync.lock"
+    try:
+        fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+    except FileExistsError:
+        return None
+    with os.fdopen(fd, "w", encoding="utf-8") as lock:
+        lock.write(str(os.getpid()))
+    return path
+
+
+def release_lock(path: Path) -> None:
+    path.unlink(missing_ok=True)
