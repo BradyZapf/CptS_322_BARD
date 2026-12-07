@@ -1,6 +1,6 @@
 # S3-10 Move off the CLI: plan (slice c, sync)
 
-Based on S3-11 (#<S3-11 PR>): it uses S3-11's shared layout, templates and static folder.
+Based on S3-11 (#119): it uses S3-11's shared layout, templates and static folder.
 
 ## Scope
 
