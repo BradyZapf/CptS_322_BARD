@@ -691,6 +691,133 @@ def test_turning_ocr_on_later_reads_an_unchanged_scan_once_and_indexes_it(fc, ar
     assert len(fake.calls) == 1
 
 
+# ---------------------------------------------------------------- OCR in the background (#117)
+
+
+class WaitingOcr(FakeOcr):
+    """A FakeOcr that will not finish a read until `go` is set, so a test can tell whether the
+    sync kept going while a scan was being read."""
+
+    def __init__(self, go, **kwargs):
+        super().__init__(**kwargs)
+        self.go = go
+        self.waited: list[bool] = []
+
+    def read_pdf(self, path, pages):
+        self.waited.append(self.go.wait(timeout=10))
+        return super().read_pdf(path, pages)
+
+
+def test_the_sync_keeps_going_while_a_scan_is_read_with_ocr(fc, archive):
+    # #117: OCR ran inline, so one long scan held up every file and course after it.
+    import threading
+
+    c = fc.course(1)
+    c.file("handout.pdf", scanned_pdf())
+    c.file("notes.pdf", text_pdf("Readable notes about osmosis"))
+    go = threading.Event()
+    lines: list[str] = []
+
+    def say(line: str) -> None:
+        lines.append(line)
+        if "saved notes.pdf" in line:
+            go.set()  # the typed file after the scan was saved while OCR was still waiting
+
+    engine = WaitingOcr(go)
+    report = SyncCoursework(fc.connection(), archive, progress=say, ocr=engine).sync()
+
+    assert engine.waited == [True]
+    md = md_beside(saved(archive, "handout*.pdf")).read_text(encoding="utf-8")
+    assert md.startswith(OCR_HEADER) and SCAN_TEXT in md
+    assert file_item(report, "handout.pdf").status_reason == OCR_REASON
+    assert found(archive, "Sloan pencil") == ["FAKE-101 / handout.pdf"]
+    assert "  handout.pdf: read from a scan with OCR" in lines
+
+
+class CrashingOcr(FakeOcr):
+    def read_pdf(self, path, pages):
+        raise RuntimeError("the OCR worker fell over")
+
+
+def test_an_ocr_crash_in_the_background_is_a_reason_not_a_crashed_sync(fc, archive):
+    c = fc.course(1)
+    c.file("scan.pdf", scanned_pdf())
+    c.file("notes.pdf", text_pdf("Readable notes about osmosis"))
+
+    report = ocr_sync(fc, archive, CrashingOcr())
+
+    assert ("scan.pdf", "OCR failed (RuntimeError)") in report.missed
+    assert md_beside(saved(archive, "notes*.pdf")).exists()
+    assert ocr_sync(fc, archive, CrashingOcr()).missed  # remembered, and still reported
+
+
+def test_ocr_finishes_before_search_by_meaning_is_updated(fc, archive, monkeypatch):
+    # The meaning index embeds new .md files at the end of a sync, so OCR text must be there.
+    fc.course(1).file("handout.pdf", scanned_pdf())
+    seen = []
+    monkeypatch.setattr(SyncCoursework, "_update_meaning_index",
+                        lambda self, report: seen.append(
+                            md_beside(saved(archive, "handout*.pdf")).exists()))
+
+    ocr_sync(fc, archive, FakeOcr())
+
+    assert seen == [True]
+
+
+def test_turning_ocr_on_later_still_reads_an_unchanged_scan_in_the_background(fc, archive):
+    import threading
+
+    c = fc.course(1)
+    c.file("handout.pdf", scanned_pdf())
+    c.file("notes.pdf", text_pdf("Readable notes about osmosis"))
+    ocr_sync(fc, archive, None)
+    go = threading.Event()
+    go.set()
+    engine = WaitingOcr(go)
+
+    report = ocr_sync(fc, archive, engine)
+
+    assert engine.waited == [True] and not report.missed
+    assert found(archive, "Sloan pencil") == ["FAKE-101 / handout.pdf"]
+
+
+def test_the_ocr_worker_runs_reads_in_order_and_hands_back_errors():
+    from bard.sync import OcrWorker
+
+    worker = OcrWorker()
+    try:
+        done: list[int] = []
+        first = worker.submit(done.append, 1)
+        second = worker.submit(done.append, 2)
+        broken = worker.submit(int, "not a number")
+        assert first.result(timeout=5) is None and second.result(timeout=5) is None
+        assert done == [1, 2]
+        with pytest.raises(ValueError):
+            broken.result(timeout=5)
+    finally:
+        worker.stop()
+
+
+def test_stopping_the_ocr_worker_cancels_reads_not_started_and_never_blocks_exit():
+    # Ctrl+C mid-sync must not wait for queued scans; the running page is a daemon thread's.
+    import threading
+
+    from bard.sync import OcrWorker
+
+    release = threading.Event()
+    worker = OcrWorker()
+    running = worker.submit(release.wait, 5)
+    queued = worker.submit(lambda: "should never run")
+    while not running.running():
+        pass
+    worker.stop()
+    release.set()
+
+    assert queued.cancelled()
+    assert running.result(timeout=5) is True
+    assert all(t.daemon for t in threading.enumerate() if t.name == "bard-ocr")
+
+
 def test_an_ocr_error_on_one_file_does_not_stop_the_sync(fc, archive):
     c = fc.course(1)
     c.file("scan.pdf", scanned_pdf())

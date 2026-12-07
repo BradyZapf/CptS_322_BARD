@@ -106,7 +106,12 @@ index, which S3-07 export, S3-08 MCP and S3-13 semantic search read like any oth
   reason that names the limit, and the sync goes on to the next file
 - An engine error on one file makes that file `unreadable` with a plain-words reason and does
   not stop the sync
-- The live sync progress shows a line when a file is being OCR'd, since it is slow
+- OCR does not hold up the rest of the sync (#117): a scan is read in the background while
+  the sync goes on with the next files and courses. The sync waits for the scans still being
+  read before it updates search by meaning and shows the report, so the report is complete.
+  Ctrl+C or a crash does not wait for a page to finish
+- The live sync progress shows a line when a file is handed to OCR, since it is slow, and a
+  line with how each scan came out once it is read
 - The coverage report lists every file that could not be OCR'd, with its reason
 
 ## S3-12d OCR images of text (png, jpg). In Sprint 3 (team decision, 2026-11-30)
