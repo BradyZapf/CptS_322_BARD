@@ -82,6 +82,15 @@ def _run(args: list[str]) -> None:
         raise OSError(f"scheduler command failed: {args[0]}")
 
 
+def _windows_task_exists() -> bool:
+    """True when the "BARD Sync" scheduled task is present. schtasks /Query exits non-zero when
+    the task does not exist, so disable can skip the delete and still record 'off' rather than
+    treating a missing task as a failure."""
+    result = subprocess.run(["schtasks", "/Query", "/TN", "BARD Sync"], check=False,
+                            stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    return result.returncode == 0
+
+
 def _has_user_systemd() -> bool:
     if not shutil.which("systemctl"):
         return False
@@ -275,7 +284,11 @@ def disable() -> None:
         path.unlink(missing_ok=True)
     elif name == "Windows":
         try:
-            _run(["schtasks", "/Delete", "/TN", "BARD Sync", "/F"])
+            # A missing task is already off, not a failure: schtasks /Delete exits non-zero when
+            # the task does not exist, which would wrongly block 'off' from being recorded. Skip
+            # the delete when the task is absent; a real delete failure still surfaces.
+            if _windows_task_exists():
+                _run(["schtasks", "/Delete", "/TN", "BARD Sync", "/F"])
         except OSError as error:
             failure = error
     _state_path().unlink(missing_ok=True)

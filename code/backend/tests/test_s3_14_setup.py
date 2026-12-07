@@ -543,6 +543,7 @@ def test_disable_removes_the_macos_and_windows_entries(scheduled_home, monkeypat
     assert ["launchctl", "unload", str(plist)] in commands
 
     monkeypatch.setattr(schedule, "system_name", lambda: "Windows")
+    monkeypatch.setattr(schedule, "_windows_task_exists", lambda: True)
     schedule.disable()
     assert ["schtasks", "/Delete", "/TN", "BARD Sync", "/F"] in commands
 
@@ -651,6 +652,7 @@ def test_disable_runs_the_systemd_teardown_when_it_succeeds(scheduled_home, monk
 
 def test_windows_disable_surfaces_a_failure(scheduled_home, monkeypatch):
     monkeypatch.setattr(schedule, "system_name", lambda: "Windows")
+    monkeypatch.setattr(schedule, "_windows_task_exists", lambda: True)
     monkeypatch.setattr(schedule, "_run", lambda _args: (_ for _ in ()).throw(OSError("schtasks failed")))
 
     with pytest.raises(OSError, match="schtasks failed"):
@@ -716,3 +718,37 @@ def test_corrupt_lock_file_is_treated_as_stale(tmp_path, monkeypatch):
     assert lock is not None
     assert lock_file.read_text() == str(os.getpid())
     schedule.release_lock(lock)
+
+
+def test_windows_schedule_off_succeeds_when_no_task_exists(tmp_path, monkeypatch):
+    # #111/#5: on Windows, schtasks /Delete exits non-zero when the task is absent, which used
+    # to make disable() re-raise and never record 'off'. A missing task must count as already
+    # off: disable succeeds and runs no /Delete. Without the fix, disable raises here.
+    deletes: list[list[str]] = []
+    monkeypatch.setattr(schedule, "system_name", lambda: "Windows")
+    monkeypatch.setattr(schedule, "_windows_task_exists", lambda: False)  # no task present
+    monkeypatch.setattr(schedule, "_run", lambda args: deletes.append(args))
+    monkeypatch.setattr(schedule, "_state_path", lambda: tmp_path / "schedule.json")
+
+    schedule.disable()  # must not raise
+
+    assert deletes == []  # no delete attempted for a missing task
+
+
+def test_cli_schedule_off_records_off_when_no_windows_task_exists(tmp_path, monkeypatch, capsys):
+    # The end-to-end path: `bard schedule off` on Windows with no task saves choices.schedule
+    # = 'off' and reports it, instead of failing with the schtasks exit code.
+    config = tmp_path / ".bard" / "config.json"
+    config.parent.mkdir()
+    config.write_text(json.dumps({"url": URL, "token": TOKEN,
+                                  "choices": {"courses": None, "parts": None, "schedule": "daily"}}))
+    user = User(tmp_path / "archive", config)
+    monkeypatch.setattr(cli, "User", lambda: user)
+    monkeypatch.setattr(schedule, "system_name", lambda: "Windows")
+    monkeypatch.setattr(schedule, "_windows_task_exists", lambda: False)
+    monkeypatch.setattr(schedule, "_state_path", lambda: tmp_path / ".bard" / "schedule.json")
+
+    assert cli.main(["schedule", "off"]) == 0
+
+    assert user.load_choices().schedule == "off"
+    assert capsys.readouterr().out == "off\n"
