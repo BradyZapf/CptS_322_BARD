@@ -100,7 +100,7 @@ def setup_choices(user: User) -> int:
         print(f"{number}. {course.code}: {details}")
 
     try:
-        setup.estimate_all(conn, courses, progress=show)
+        estimates, files_by_course = setup.scan_courses(conn, courses, progress=show)
     except (CanvasUnreachable, NotAvailable) as error:
         print(f"Could not scan courses: {getattr(error, 'reason', error)}")
         return 1
@@ -128,26 +128,27 @@ def setup_choices(user: User) -> int:
             print("Unknown parts: " + ", ".join(sorted(unknown)))
             return 1
     choices = setup.SyncChoices(courses=course_ids, parts=parts)
-    _report_sync_times(conn, courses, choices)
+    _report_sync_times(conn, estimates, files_by_course, choices)
     user.save_choices(choices)
     print("Sync choices saved.")
     return 0
 
 
-def _report_sync_times(conn, courses: list[setup.Course], choices: setup.SyncChoices) -> None:
+def _report_sync_times(conn, estimates: list[setup.CourseEstimate],
+                       files_by_course: dict[int, list], choices: setup.SyncChoices) -> None:
     """Offer to measure download speed from one file the choices would sync, then print a
-    rough sync time per course. Declining, or having no in-scope file, keeps the times rough."""
+    rough sync time per course. Reuses the single setup scan: the optional probe picks its file
+    from the already-scanned files, and the times are recomputed from the cached estimates, so
+    no course is read again. Declining, or having no in-scope file, keeps the times rough."""
     answer = input(
         "Estimate sync time by downloading one file from your selected courses? [y/N]: "
     ).strip().lower()
     rate = None
     if answer in {"y", "yes"}:
-        chosen = [c for c in courses
-                  if choices.courses is None or c.course_id in choices.courses]
-        rate = setup.measure_rate(conn, chosen, choices)
+        rate = setup.measure_rate_from(conn, files_by_course, choices)
         if rate is None:
             print("Could not measure a download; showing a rough estimate instead.")
-    estimates = setup.estimate_all(conn, courses, rate=rate)
+    estimates = setup.retime(estimates, rate=rate)
     label = "measured" if rate is not None else "rough"
     for number, estimate in enumerate(estimates, start=1):
         course = estimate.course

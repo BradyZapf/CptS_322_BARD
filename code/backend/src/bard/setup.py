@@ -140,15 +140,99 @@ def estimate_all(conn: SetupConnection, courses: list[Course],
     uses the conservative fallback and marks each estimate's time as not measured. `progress`, if
     given, is called with each finished estimate and its 1-based position, so a caller can show
     "Scanning <course>... N files" as the pass runs."""
+    estimates, _ = scan_courses(conn, courses, rate=rate, progress=progress)
+    return estimates
+
+
+def scan_courses(conn: SetupConnection, courses: list[Course],
+                 rate: float | None = None,
+                 progress: Callable[[CourseEstimate, int, int], None] | None = None
+                 ) -> tuple[list[CourseEstimate], dict[int, list[CourseFile]]]:
+    """One discovery pass that returns both the estimates and the files found per course, so a
+    caller can estimate, measure a probe and recompute times without ever rescanning a course.
+
+    The returned mapping is keyed by course id and holds the files sync would download for that
+    course; a course whose scan failed is absent from the mapping (its estimate carries the
+    reason). This is the single scan setup relies on; `estimate_all` is a thin wrapper that
+    drops the files."""
     measured = rate is not None
     effective_rate = rate if measured else DEFAULT_DOWNLOAD_BYTES_PER_SECOND
     estimates: list[CourseEstimate] = []
+    files_by_course: dict[int, list[CourseFile]] = {}
     for number, course in enumerate(courses, start=1):
-        item = estimate(conn, course, rate=effective_rate, rate_measured=measured)
+        try:
+            files = _course_files(conn, course)
+        except (NotAvailable, CanvasUnreachable) as error:
+            item = CourseEstimate(course=course, reason=getattr(error, "reason", str(error)))
+        else:
+            files_by_course[course.course_id] = files
+            total_bytes = sum(file.size for file in files)
+            seconds = total_bytes / max(effective_rate, 1.0) if files else None
+            item = CourseEstimate(course=course, file_count=len(files), total_bytes=total_bytes,
+                                  estimated_seconds=seconds, rate_measured=measured)
         estimates.append(item)
         if progress is not None:
             progress(item, number, len(courses))
-    return estimates
+    return estimates, files_by_course
+
+
+def retime(estimates: list[CourseEstimate], rate: float | None) -> list[CourseEstimate]:
+    """Return copies of the cached estimates with their durations recomputed for `rate`, without
+    rescanning. `rate` is a measured bytes/second (marks the time measured) or None for the
+    conservative fallback. A course with no files (or an unknown reason) keeps no duration."""
+    measured = rate is not None
+    effective_rate = rate if measured else DEFAULT_DOWNLOAD_BYTES_PER_SECOND
+    retimed: list[CourseEstimate] = []
+    for item in estimates:
+        if item.reason or item.file_count == 0:
+            seconds = None
+        else:
+            seconds = item.total_bytes / max(effective_rate, 1.0)
+        retimed.append(CourseEstimate(course=item.course, file_count=item.file_count,
+                                      total_bytes=item.total_bytes, estimated_seconds=seconds,
+                                      rate_measured=measured, reason=item.reason))
+    return retimed
+
+
+def _smallest_in_scope_from(files_by_course: dict[int, list[CourseFile]],
+                            choices: SyncChoices) -> CourseFile | None:
+    """The smallest file the choices would sync, chosen from already-scanned files so no course
+    is read again. Only selected courses and only the files part count, so the probe stays in
+    the user's scope. Files with no known size are ignored (nothing to time)."""
+    if "files" not in choices.parts:
+        return None
+    chosen = set(choices.courses) if choices.courses is not None else None
+    smallest: CourseFile | None = None
+    for course_id, files in files_by_course.items():
+        if chosen is not None and course_id not in chosen:
+            continue
+        for file in files:
+            if file.size > 0 and (smallest is None or file.size < smallest.size):
+                smallest = file
+    return smallest
+
+
+def measure_rate_from(conn: SetupConnection, files_by_course: dict[int, list[CourseFile]],
+                      choices: SyncChoices) -> float | None:
+    """Measure download bytes/second from one already-discovered in-scope file, with no rescan.
+
+    Picks the smallest in-scope file from the cached scan, downloads it once and times it. The
+    bytes are discarded; nothing outside the user's chosen courses and parts is fetched. Returns
+    None when there is no in-scope file, the file is blocked or locked, or the download fails, in
+    which case the caller falls back to the conservative rate. Get the user's consent first, as
+    this performs one real download."""
+    file = _smallest_in_scope_from(files_by_course, choices)
+    if file is None:
+        return None
+    started = _clock()
+    try:
+        data = conn.fetch_file(file.item_id)
+    except (NotAvailable, CanvasUnreachable):
+        return None
+    elapsed = max(_clock() - started, 0.001)
+    if not data:
+        return None
+    return len(data) / elapsed
 
 
 def total_for(estimates: list[CourseEstimate],

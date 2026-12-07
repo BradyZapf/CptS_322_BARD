@@ -5,9 +5,11 @@ from __future__ import annotations
 import json
 import os
 import platform
+import shlex
 import shutil
 import subprocess
 import sys
+from collections.abc import Callable
 from contextlib import suppress
 from pathlib import Path
 
@@ -22,7 +24,10 @@ def home_dir() -> Path:
 
 
 def interpreter_path() -> Path:
-    return Path(sys.executable).resolve()
+    # Do not resolve(): on a venv, sys.executable is a symlink into the venv's bin, and
+    # following it reaches the base interpreter, which cannot import bard. The scheduled
+    # "python -m bard sync" then fails with "No module named bard".
+    return Path(sys.executable)
 
 
 def system_name() -> str:
@@ -79,6 +84,15 @@ def _run(args: list[str]) -> None:
         raise OSError(f"scheduler command failed: {args[0]}")
 
 
+def _windows_task_exists() -> bool:
+    """True when the "BARD Sync" scheduled task is present. schtasks /Query exits non-zero when
+    the task does not exist, so disable can skip the delete and still record 'off' rather than
+    treating a missing task as a failure."""
+    result = subprocess.run(["schtasks", "/Query", "/TN", "BARD Sync"], check=False,
+                            stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    return result.returncode == 0
+
+
 def _has_user_systemd() -> bool:
     if not shutil.which("systemctl"):
         return False
@@ -92,8 +106,17 @@ def _linux_paths() -> tuple[Path, Path]:
     return folder / _SERVICE, folder / _TIMER
 
 
-def _command() -> str:
-    return f"{interpreter_path()} -m bard sync --quiet"
+def _command(quote: Callable[[str], str]) -> str:
+    """The scheduled command line, with the interpreter path quoted by `quote` so a path
+    containing a space stays one argument. systemd wants double quotes; cron wants shlex.quote."""
+    return f"{quote(str(interpreter_path()))} -m bard sync --quiet"
+
+
+def _systemd_quote(value: str) -> str:
+    """Double-quote a value for a systemd unit so a path with a space is one argument. systemd
+    unquotes C-style escapes, so backslashes and embedded quotes are escaped."""
+    escaped = value.replace("\\", "\\\\").replace('"', '\\"')
+    return f'"{escaped}"'
 
 
 def _linux_service() -> str:
@@ -103,7 +126,7 @@ Description=BARD automatic Canvas sync
 
 [Service]
 Type=oneshot
-ExecStart={_command()}
+ExecStart={_command(_systemd_quote)}
 StandardOutput=append:{log}
 StandardError=append:{log}
 """
@@ -125,7 +148,7 @@ WantedBy=timers.target
 
 def _cron_line(every: str) -> str:
     expression = "0 8 * * *" if every == "daily" else "0 8 * * 1"
-    return f"{expression} {_command()} >> {_log_path()} 2>&1 {_TAG}"
+    return f"{expression} {_command(shlex.quote)} >> {shlex.quote(str(_log_path()))} 2>&1 {_TAG}"
 
 
 def _read_crontab() -> str:
@@ -272,7 +295,11 @@ def disable() -> None:
         path.unlink(missing_ok=True)
     elif name == "Windows":
         try:
-            _run(["schtasks", "/Delete", "/TN", "BARD Sync", "/F"])
+            # A missing task is already off, not a failure: schtasks /Delete exits non-zero when
+            # the task does not exist, which would wrongly block 'off' from being recorded. Skip
+            # the delete when the task is absent; a real delete failure still surfaces.
+            if _windows_task_exists():
+                _run(["schtasks", "/Delete", "/TN", "BARD Sync", "/F"])
         except OSError as error:
             failure = error
     _state_path().unlink(missing_ok=True)
@@ -290,13 +317,82 @@ def status() -> str:
     return state["every"] + missing
 
 
+def _windows_pid_alive(pid: int) -> bool:
+    """True if a process with this pid exists, using a Win32 query that never signals or kills.
+
+    os.kill(pid, 0) must not be used on Windows: CPython maps signal 0 to CTRL_C_EVENT and, when
+    that fails, to TerminateProcess, so the "liveness probe" would terminate the very process it
+    is checking (for a live lock holding our own pid, that aborts the test or the sync run).
+    OpenProcess with SYNCHRONIZE only opens a handle; it cannot affect the target."""
+    import ctypes
+
+    kernel32 = ctypes.windll.kernel32  # type: ignore[attr-defined]
+    SYNCHRONIZE = 0x00100000
+    ERROR_INVALID_PARAMETER = 87  # no process with this pid
+    handle = kernel32.OpenProcess(SYNCHRONIZE, False, pid)
+    if handle:
+        kernel32.CloseHandle(handle)
+        return True
+    # No handle: a missing process gives ERROR_INVALID_PARAMETER; any other error (e.g. access
+    # denied on a live process we do not own) means the process exists, so assume alive.
+    return kernel32.GetLastError() != ERROR_INVALID_PARAMETER
+
+
+def _process_alive(pid: int) -> bool:
+    """True if a process with this pid exists.
+
+    On POSIX, os.kill(pid, 0) sends no signal; it only checks. ESRCH means no such process;
+    EPERM means it exists but is owned by someone else (alive). On Windows, signal 0 is not a
+    query (see _windows_pid_alive), so we use a handle-only probe there instead."""
+    if system_name() == "Windows":
+        return _windows_pid_alive(pid)
+    try:
+        os.kill(pid, 0)
+    except ProcessLookupError:
+        return False
+    except PermissionError:
+        return True
+    except OSError:
+        # Unexpected errno: assume alive and do not steal a lock we cannot prove is stale.
+        return True
+    return True
+
+
+def _lock_is_stale(path: Path) -> bool:
+    """True when the lock file names a process that is no longer alive. A missing, empty or
+    non-integer lock file is treated as stale so a corrupt lock cannot disable sync forever."""
+    try:
+        contents = path.read_text(encoding="utf-8").strip()
+    except OSError:
+        return True
+    try:
+        pid = int(contents)
+    except ValueError:
+        return True
+    return not _process_alive(pid)
+
+
 def acquire_lock() -> Path | None:
-    """Create the unattended-sync lock, or return None when another run owns it."""
+    """Create the unattended-sync lock, or return None when another live run owns it.
+
+    A crashed quiet sync can leave the lock behind; left unchecked it would disable every future
+    automatic sync. On a clash we read the stored pid: if that process is gone (or the lock is
+    corrupt), the lock is stale, so we remove it and retake it. A lock held by a live process is
+    still respected and returns None."""
     path = _ensure_state_dir() / "sync.lock"
     try:
         fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
     except FileExistsError:
-        return None
+        if not _lock_is_stale(path):
+            return None
+        # Reclaim a stale lock. Another process could race us here; O_EXCL below still guards
+        # against two runs taking it at once, so a lost race just returns None.
+        with suppress(OSError):
+            path.unlink()
+        try:
+            fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+        except FileExistsError:
+            return None
     with os.fdopen(fd, "w", encoding="utf-8") as lock:
         lock.write(str(os.getpid()))
     return path
