@@ -84,4 +84,4 @@ and `docs/` for requirements, design, meeting notes and project-management artif
 
 ## License
 
-A license has not been chosen yet. See [LICENSE](LICENSE).
+BARD is released under the MIT License. See [LICENSE](LICENSE).
