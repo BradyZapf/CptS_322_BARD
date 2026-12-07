@@ -682,9 +682,7 @@ def test_stale_lock_with_a_dead_pid_is_reclaimed(tmp_path, monkeypatch):
     lock_file = schedule._ensure_state_dir() / "sync.lock"
     lock_file.write_text("999999")  # a pid that is not running
 
-    def no_such_process(pid, sig):
-        raise ProcessLookupError
-    monkeypatch.setattr(schedule.os, "kill", no_such_process)
+    monkeypatch.setattr(schedule, "_process_alive", lambda pid: False)  # pid 999999 is gone
 
     lock = schedule.acquire_lock()
 
@@ -700,7 +698,7 @@ def test_live_pid_lock_is_still_respected(tmp_path, monkeypatch):
     lock_file = schedule._ensure_state_dir() / "sync.lock"
     lock_file.write_text("4242")
 
-    monkeypatch.setattr(schedule.os, "kill", lambda pid, sig: None)  # signal 0 succeeds: alive
+    monkeypatch.setattr(schedule, "_process_alive", lambda pid: True)  # pid 4242 is alive
 
     assert schedule.acquire_lock() is None
     assert lock_file.read_text() == "4242"  # untouched

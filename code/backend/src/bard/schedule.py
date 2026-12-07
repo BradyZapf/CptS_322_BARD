@@ -317,9 +317,35 @@ def status() -> str:
     return state["every"] + missing
 
 
+def _windows_pid_alive(pid: int) -> bool:
+    """True if a process with this pid exists, using a Win32 query that never signals or kills.
+
+    os.kill(pid, 0) must not be used on Windows: CPython maps signal 0 to CTRL_C_EVENT and, when
+    that fails, to TerminateProcess, so the "liveness probe" would terminate the very process it
+    is checking (for a live lock holding our own pid, that aborts the test or the sync run).
+    OpenProcess with SYNCHRONIZE only opens a handle; it cannot affect the target."""
+    import ctypes
+
+    kernel32 = ctypes.windll.kernel32  # type: ignore[attr-defined]
+    SYNCHRONIZE = 0x00100000
+    ERROR_INVALID_PARAMETER = 87  # no process with this pid
+    handle = kernel32.OpenProcess(SYNCHRONIZE, False, pid)
+    if handle:
+        kernel32.CloseHandle(handle)
+        return True
+    # No handle: a missing process gives ERROR_INVALID_PARAMETER; any other error (e.g. access
+    # denied on a live process we do not own) means the process exists, so assume alive.
+    return kernel32.GetLastError() != ERROR_INVALID_PARAMETER
+
+
 def _process_alive(pid: int) -> bool:
-    """True if a process with this pid exists. os.kill(pid, 0) sends no signal; it only checks.
-    ESRCH means no such process; EPERM means it exists but is owned by someone else (alive)."""
+    """True if a process with this pid exists.
+
+    On POSIX, os.kill(pid, 0) sends no signal; it only checks. ESRCH means no such process;
+    EPERM means it exists but is owned by someone else (alive). On Windows, signal 0 is not a
+    query (see _windows_pid_alive), so we use a handle-only probe there instead."""
+    if system_name() == "Windows":
+        return _windows_pid_alive(pid)
     try:
         os.kill(pid, 0)
     except ProcessLookupError:
@@ -327,8 +353,7 @@ def _process_alive(pid: int) -> bool:
     except PermissionError:
         return True
     except OSError:
-        # Unexpected errno (or Windows, where signal 0 is unsupported): assume alive and do not
-        # steal a lock we cannot prove is stale.
+        # Unexpected errno: assume alive and do not steal a lock we cannot prove is stale.
         return True
     return True
 
