@@ -8,7 +8,7 @@ from pathlib import Path
 import pytest
 
 from bard import cli, schedule, setup
-from bard.models import CourseEstimate
+from bard.models import CourseEstimate, Discussion
 from bard.sync import SyncCoursework
 from bard.user import User
 from fakes import TOKEN, URL, FakeCanvas, SetupConnection
@@ -282,6 +282,59 @@ def test_submissions_can_be_selected_without_saving_assignment_text(archive):
 
     assert f"FAKE-101/submissions/Homework-answer-{attachment.file_id}.pdf" in report.entries
     assert not (archive / "FAKE-101" / "assignments").exists()
+
+
+def test_discussions_are_not_fetched_when_the_part_is_not_chosen():
+    # #73 + S3-14: discussions must be deselectable. With discussions out of the chosen parts,
+    # get_course_items never calls the discussion_topics route and returns no discussion items.
+    # Deleting the "discussions" guard in get_course_items makes this test fail.
+    with FakeCanvas() as fc:
+        course = fc.course(1)
+        course.page("Welcome")
+        course.discussion("Week 1 intro")
+        items = fc.connection().get_course_items(course.as_course(), parts={"pages"})
+
+    paths = [path for _, path in fc.requests]
+    assert not any(isinstance(item, Discussion) for item in items)
+    assert "/api/v1/courses/1001/discussion_topics" not in paths
+
+
+def test_a_deselected_discussions_sync_saves_no_discussion(archive):
+    # The Canvas boundary filters discussions out, so sync's else-branch never receives a
+    # Discussion and saves none. Removing the filter would save the topic here and fail.
+    with FakeCanvas() as fc:
+        course = fc.course(1)
+        course.page("Welcome")
+        course.discussion("Week 1 intro")
+        choices = setup.SyncChoices(courses=[course.course_id], parts={"pages"})
+
+        report = SyncCoursework(fc.connection(), archive, choices=choices).sync()
+
+    paths = [path for _, path in fc.requests]
+    assert "/api/v1/courses/1001/discussion_topics" not in paths
+    assert not any(isinstance(item, Discussion) for item in report.courses[0].items)
+    assert not any("discussion" in entry.lower() for entry in report.entries)
+
+
+def test_interpreter_path_does_not_resolve_a_venv_symlink(tmp_path, monkeypatch):
+    # A venv's bin/python is a symlink to the base interpreter. interpreter_path must return
+    # sys.executable as-is: resolving it would follow the symlink out of the venv, and the
+    # scheduled "python -m bard sync" would fail with "No module named bard".
+    base = tmp_path / "python-real"
+    base.write_text("")
+    venv_bin = tmp_path / "venv" / "bin"
+    venv_bin.mkdir(parents=True)
+    venv_python = venv_bin / "python"
+    try:
+        venv_python.symlink_to(base)
+    except (OSError, NotImplementedError):
+        pytest.skip("this OS account cannot make symbolic links")
+    monkeypatch.setattr(schedule.sys, "executable", str(venv_python))
+
+    result = schedule.interpreter_path()
+
+    assert result == Path(str(venv_python))
+    assert result != base  # not resolved to the symlink target
 
 
 @pytest.fixture

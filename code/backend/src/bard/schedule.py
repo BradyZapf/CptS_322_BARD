@@ -22,7 +22,10 @@ def home_dir() -> Path:
 
 
 def interpreter_path() -> Path:
-    return Path(sys.executable).resolve()
+    # Do not resolve(): on a venv, sys.executable is a symlink into the venv's bin, and
+    # following it reaches the base interpreter, which cannot import bard. The scheduled
+    # "python -m bard sync" then fails with "No module named bard".
+    return Path(sys.executable)
 
 
 def system_name() -> str:
