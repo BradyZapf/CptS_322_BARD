@@ -15,6 +15,7 @@ import io
 import json
 import re
 import threading
+import zlib
 from dataclasses import dataclass, field
 from datetime import datetime, timedelta, timezone
 from urllib.parse import parse_qs, urlparse
@@ -736,3 +737,87 @@ class FakeCanvas:
             a = next((a for a in c.assignments if a.assignment_id == int(m.group(1))), None)
             return a.json() if a else None
         return None
+
+
+# ---------------------------------------------------------------- S3-13 search by meaning
+
+
+class FakeEmbedder:
+    """A hand-written stand-in for the embedding model (S3-13), so no test downloads one.
+
+    Each word is mapped to a "concept": words in one group of CONCEPTS share a number, the way a
+    real model puts "midterm" near "exam". Any other word gets its own number by a stable hash.
+    A text's vector counts its concepts, so "when is the midterm" is close to "Exam 1 is on Oct
+    12" and far from "parking permit". It also counts what it was asked to embed, and can be told
+    to fail, so the tests can check what the sync embeds and what happens when embedding breaks.
+    """
+
+    DIM = 256
+    STOPWORDS = frozenset(
+        "a an and are as at be by can do every for from how i in is it my of on or our should "
+        "that the there this to we what which with".split())
+    CONCEPTS = [
+        "exam midterm quiz",
+        "when date oct day deadline schedule week friday december monday thursday tuesday",
+        "late penalty lose after",
+        "submit submitting handed turn",
+        "professor dr instructor",
+        "where abelson hall room office",
+        "energy atp powerhouse mitochondria",
+        "organelle nucleu ribosome cell",
+        "leave leaf plant light sunlight food glucose chloroplast photosynthesi",
+        "protective eyewear goggle safety",
+        "rule required policy",
+        "inheritance gene allele parent offspring mom dad trait",
+        "book textbook buy copy edition",
+        "version control git branch branching merging",
+        "lecture clas cancelled",
+        "bug check test testing pytest program",
+        "show finished app demo present presentation application",
+        "collapse fall ancient rome roman empire",
+        "format reference citation footnote cite source style",
+        "extension moved accepted until",
+        "paper essay",
+        "rivalry competed america united state russia soviet union",
+        "trade merchant route road asia china silk spice",
+        "help tutor writing draft grammar center",
+    ]
+
+    def __init__(self, model_name: str = "fake-embedder-1", fail_on: str | None = None):
+        self.model_name = model_name
+        self.min_similarity = 0.5  # between the scores scripts/eval_search.py reports for it
+        self.fail_on = fail_on  # embedding a text containing this raises, like a broken model
+        self.embedded: list[str] = []  # every passage text it was asked to embed
+        self.queries: list[str] = []
+        self._concept = {w: i for i, group in enumerate(self.CONCEPTS) for w in group.split()}
+
+    @staticmethod
+    def _words(text: str) -> list[str]:
+        words = []
+        for raw in re.findall(r"[a-z0-9]+", text.lower()):
+            words.append(raw[:-1] if raw.endswith("s") and len(raw) > 3 else raw)
+        return words
+
+    def _vector(self, text: str) -> list[float]:
+        v = [0.0] * self.DIM
+        for w in self._words(text):
+            if w in self.STOPWORDS:
+                continue
+            if w in self._concept:
+                v[self._concept[w]] += 1.0
+            else:
+                v[len(self.CONCEPTS) + zlib.crc32(w.encode()) % (self.DIM - len(self.CONCEPTS))] += 1.0
+        return v
+
+    def embed_passages(self, texts):
+        out = []
+        for t in texts:
+            if self.fail_on and self.fail_on in t:
+                raise RuntimeError("the fake model broke")
+            self.embedded.append(t)
+            out.append(self._vector(t))
+        return out
+
+    def embed_query(self, text):
+        self.queries.append(text)
+        return self._vector(text)

@@ -30,6 +30,7 @@ from pathlib import Path
 from bard_web.archive import course_folders, read_course
 
 from .search_index import SearchIndex
+from .semantic import Embedder
 
 # A whole-course syllabus is saved as a Page titled exactly this (see CanvasConnection).
 SYLLABUS_TITLE = "Syllabus"
@@ -50,8 +51,10 @@ class AiConnector:
     All nine tools read ``archive_dir`` and never write. ``serve()`` exposes them over stdio MCP.
     """
 
-    def __init__(self, archive_dir: str | os.PathLike):
+    def __init__(self, archive_dir: str | os.PathLike, embedder: Embedder | None = None):
+        """`embedder` is for tests (S3-13); left out, search loads the real model if installed."""
         self.archive_dir = Path(archive_dir)
+        self.embedder = embedder
 
     # ------------------------------------------------------------------
     # Path safety
@@ -157,14 +160,17 @@ class AiConnector:
                                 "path": item["local_path"]})
         return out
 
-    def search(self, query: str, limit: int = 10) -> list[dict]:
-        """FR-06. The same FTS5 search the CLI and web page use. Each result names its source.
-        Empty list when nothing matches; never padded with unrelated passages."""
-        index = SearchIndex(self.archive_dir / "index.db")
+    def search(self, query: str, limit: int = 10, exact: bool = False) -> list[dict]:
+        """FR-06, FR-11. The same search the CLI and web page use: keyword plus meaning (S3-13)
+        when the model is installed, keyword only with `exact` or without the model. Each
+        result names its source and how it matched. Empty list when nothing matches; never
+        padded with unrelated passages, and never generated text (rule 4)."""
+        index = (SearchIndex(self.archive_dir / "index.db") if self.embedder is None
+                 else SearchIndex(self.archive_dir / "index.db", embedder=self.embedder))
         return [{"source": p.source(), "title": p.item.title,
                  "course": p.item.course_code, "path": p.item.local_path,
-                 "snippet": p.snippet, "score": p.score}
-                for p in index.search(query, limit=limit)]
+                 "snippet": p.snippet, "score": p.score, "match": p.match}
+                for p in index.search(query, limit=limit, mode="exact" if exact else "hybrid")]
 
     def read_document(self, path: str) -> str:
         """The text of one archived document, named by its archive-relative path. A path outside
@@ -331,8 +337,11 @@ class AiConnector:
                   "due_within_days": {**i, "description": "only those due within N days from now"}}),
             tool("list_announcements", "List announcements, optionally for one course.",
                  {"course": {**s, "description": "optional course code"}}),
-            tool("search", "Search the archive in plain language; results name their source.",
-                 {"query": s, "limit": i}, ["query"]),
+            tool("search", "Search the archive in plain language, by words and by meaning; "
+                 "results are real passages that name their source and how they matched.",
+                 {"query": s, "limit": i,
+                  "exact": {"type": "boolean", "description": "exact words only (keyword search)"}},
+                 ["query"]),
             tool("read_document", "Read one archived document by its archive-relative path.",
                  {"path": s}, ["path"]),
             tool("course_materials", "The modules of one course, in Canvas order.",

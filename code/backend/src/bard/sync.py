@@ -25,6 +25,7 @@ from .canvas_connection import (
 )
 from .models import Assignment, Course, CourseFile, CourseItem, Discussion, FileStatus, Submission
 from .search_index import SearchIndex
+from .semantic import INSTALL_HINT, Embedder, UpdateResult, VectorIndex, load_embedder
 from .sync_progress import SyncProgress
 from .sync_report import SyncReport
 from .user import secure_dir
@@ -58,6 +59,20 @@ def unique_name(name: str, item_id: int) -> str:
     return f"{stem}-{item_id}{dot}{ext}"
 
 
+_NOT_LOADED = object()
+
+
+def describe_meaning_update(result: UpdateResult) -> str:
+    """S3-13c. The report's one line about search by meaning after a sync or a rebuild."""
+    if result.rebuilt:
+        return (f"Search by meaning: rebuilt, {result.items_embedded} items "
+                f"({result.passages_embedded} passages) embedded.")
+    if result.items_embedded:
+        return (f"Search by meaning: embedded {result.items_embedded} new or changed items "
+                f"({result.passages_embedded} passages); {result.items_unchanged} unchanged.")
+    return f"Search by meaning: up to date ({result.items_unchanged} items)."
+
+
 GIVE_UP_AFTER = 2  # a Canvas that is down fails every course; stop waiting through retries for each
 DEFAULT_MAX_WORKERS = 4
 
@@ -65,8 +80,10 @@ DEFAULT_MAX_WORKERS = 4
 class SyncCoursework:
     def __init__(self, connection: CanvasConnection, archive_dir: str | os.PathLike,
                  progress: Callable[[str], None] | None = None, choices: SyncChoices | None = None,
-                 max_workers: int = DEFAULT_MAX_WORKERS):
-        """`progress` gets one line of text at a time while the sync runs (S2-03).
+                 max_workers: int = DEFAULT_MAX_WORKERS,
+                 embedder: Embedder | None | object = _NOT_LOADED):
+        """`progress` gets one line of text at a time while the sync runs (S2-03). `embedder` is
+        for tests (S3-13); left out, the real model is used if it is installed.
 
         Downloads use a bounded pool, while all local writes, extraction and report updates stay
         in the calling thread so progress and report ordering remain deterministic.
@@ -79,6 +96,7 @@ class SyncCoursework:
         self.connection = connection
         self.archive = Path(archive_dir)
         self.index = SearchIndex(self.archive / "index.db")
+        self.embedder = embedder
         self.choices = choices or SyncChoices()
         self._all_parts_chosen = self.choices.parts == SYNC_PARTS
         self.max_workers = max_workers
@@ -178,8 +196,30 @@ class SyncCoursework:
                     report.record_missed(course.code, TOKEN_REJECTED)
                     return report
 
+        # S3-13c updateVectors(): embed what is new or changed, so search by meaning finds it
+        self._update_meaning_index(report)
+
         # 1.1.4 summarize() happens in the UI, which calls report.summarize()
         return report
+
+    def _update_meaning_index(self, report: SyncReport) -> None:
+        """S3-13c. Optional: without the model, the sync is exactly as before and the report
+        says how to turn search by meaning on. A failure here never undoes the sync."""
+        if self.embedder is _NOT_LOADED:
+            embedder, reason = load_embedder()
+        else:
+            embedder, reason = self.embedder, INSTALL_HINT  # type: ignore[assignment]
+        if embedder is None:
+            report.meaning_note = reason or INSTALL_HINT
+            return
+        try:
+            result = VectorIndex(self.archive / "index.db").update(
+                embedder, progress=self.progress.message)  # type: ignore[arg-type]
+        except Exception as e:
+            report.meaning_note = (f"Search by meaning was not updated: {e}. Your coursework is "
+                                   "saved, and the next sync tries again.")
+            return
+        report.meaning_note = describe_meaning_update(result)
 
     def _get_course_items(self, course: Course, pool: ThreadPoolExecutor) -> list[CourseItem]:
         """Pass the chosen parts (S3-14) and the shared pool to the real adapter, while keeping
