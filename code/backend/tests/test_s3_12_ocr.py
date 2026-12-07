@@ -144,23 +144,26 @@ def test_the_page_limit_is_checked_before_anything_is_opened_or_drawn(tmp_path):
     assert engine.calls == 0
 
 
-def test_the_time_limit_stops_between_pages(tmp_path):
+def test_the_time_limit_is_checked_before_the_batch_is_read(tmp_path):
+    # S3-12 (#117): pages are read in one batched call, so the time left is checked once, after
+    # the pages are drawn and before the batch runs, not between pages in a loop.
     path = _scan_with_pages(tmp_path, 3)
-    times = iter([0.0, 0.0, 1900.0])  # start, before page 1, before page 2 (past the limit)
+    times = iter([0.0, 1900.0])  # start, then after drawing (past the limit)
     engine = FakeEngine("xiaomi-ocr", "Page text")
     reader = OcrReader(engine, clock=lambda: next(times))
     text, reason = reader.read_pdf(path, [0, 1, 2])
     assert text is None
     assert reason == "OCR took longer than the 1800 s limit"
-    assert engine.calls == 1
+    assert engine.calls == 0  # the batch never ran
 
 
-def test_each_page_gets_the_time_that_is_left(tmp_path):
+def test_the_batch_gets_the_time_that_is_left_after_drawing(tmp_path):
+    # S3-12 (#117): the whole batch shares one timeout, the seconds left once the pages are drawn.
     path = _scan_with_pages(tmp_path, 2)
-    times = iter([0.0, 0.0, 250.0])
+    times = iter([0.0, 250.0])  # start, then after drawing
     engine = Recorder()
     OcrReader(engine, max_seconds=600, clock=lambda: next(times)).read_pdf(path, [0, 1])
-    assert engine.timeouts == [600.0, 350.0]
+    assert engine.timeouts == [350.0, 350.0]  # both pages read in one call with the same timeout
 
 
 def test_a_pdf_reads_one_text_per_page_in_order(tmp_path):
@@ -210,6 +213,155 @@ def test_a_pdf_ocr_cannot_open_is_a_reason(tmp_path):
     bad = tmp_path / "bad.pdf"
     bad.write_bytes(b"not a pdf")
     assert OcrReader(FakeEngine("xiaomi-ocr", "x")).read_pdf(bad, [0]) == (None, "OCR could not open this PDF")
+
+
+# ---------------------------------------------------------------- batched reading (S3-12, #117)
+
+
+class BatchRecorder(FakeEngine):
+    """A fake engine that reads a whole batch in one call (like XiaomiOcrEngine.read_images), so
+    a test can tell the batched path from the serial fallback. Each page reads as a fixed text,
+    or the page's own text from `pages`. `batches` records the size of every batched call."""
+
+    def __init__(self, text: str = "page text", pages: dict[int, str] | None = None,
+                 error: Exception | None = None):
+        super().__init__("xiaomi-ocr", text, error)
+        self.pages = pages or {}
+        self.batches: list[int] = []
+        self.timeouts: list[float | None] = []
+
+    def read_images(self, images, timeout=None):
+        self.batches.append(len(images))
+        self.timeouts.append(timeout)
+        if self.error:
+            raise self.error
+        return [self.pages.get(i, self.text) for i in range(len(images))]
+
+
+def test_batched_read_uses_read_images_when_the_engine_has_it():
+    engine = BatchRecorder(pages={0: "one", 1: "two", 2: "three"})
+    texts = ocr.batched_read(engine, [object(), object(), object()], timeout=120.0)
+    assert texts == ["one", "two", "three"]
+    assert engine.batches == [3] and engine.calls == 0 and engine.timeouts == [120.0]
+
+
+def test_batched_read_falls_back_to_read_image_for_an_engine_without_batching():
+    engine = FakeEngine("xiaomi-ocr", "text")  # only read_image
+    texts = ocr.batched_read(engine, [object(), object()], timeout=90.0)
+    assert texts == ["text", "text"] and engine.calls == 2
+
+
+def test_batched_read_of_an_empty_list_reads_nothing():
+    engine = BatchRecorder()
+    assert ocr.batched_read(engine, [], timeout=10.0) == []
+    assert engine.batches == [0]  # the engine was asked for an empty batch and gave nothing back
+
+
+def test_a_batched_read_of_n_pages_matches_n_serial_reads_in_the_same_order(tmp_path):
+    # The accuracy promise of #117: one batched call returns the same texts, in the same order,
+    # as reading each page on its own. The page->text mapping is fixed, so the only difference
+    # between the two engines is serial vs batched; the texts must match.
+    path = _scan_with_pages(tmp_path, 3)
+    by_page = {0: "Page one text", 1: "Page two text", 2: "Page three text"}
+    order = [2, 0, 1]
+
+    class SerialEngine(FakeEngine):
+        def __init__(self):
+            super().__init__("xiaomi-ocr", "x")
+            self.seen = 0
+
+        def read_image(self, image, timeout=None):
+            text = by_page[order[self.seen]]
+            self.seen += 1
+            return text
+
+    serial_texts, _ = OcrReader(SerialEngine()).read_pdf(path, order)
+
+    batched = OcrReader(BatchRecorder(pages={i: by_page[page] for i, page in enumerate(order)}))
+    batched_texts, reason = batched.read_pdf(path, order)
+
+    assert reason == ""
+    assert batched_texts == serial_texts == ["Page three text", "Page one text", "Page two text"]
+    assert batched.engine.batches == [3]  # read in one call, not three
+
+
+def test_the_pages_of_a_pdf_are_read_in_one_batched_call(tmp_path):
+    path = _scan_with_pages(tmp_path, 4)
+    engine = BatchRecorder()
+    texts, reason = OcrReader(engine).read_pdf(path, [0, 1, 2, 3])
+    assert reason == "" and len(texts) == 4
+    assert engine.batches == [4]  # one call for the whole file, not four
+
+
+def test_a_long_pdf_is_read_in_chunks_of_ocr_batch_pages(tmp_path):
+    # A 50-page scan must not hold 50 page images in memory or lose all its work to one time-out.
+    path = _scan_with_pages(tmp_path, 6)
+    engine = BatchRecorder()
+    texts, reason = OcrReader(engine, batch_pages=4).read_pdf(path, list(range(6)))
+    assert reason == "" and len(texts) == 6
+    assert engine.batches == [4, 2]
+    assert ocr.OCR_BATCH_PAGES == 4
+
+
+def test_the_time_limit_is_checked_before_each_chunk(tmp_path):
+    path = _scan_with_pages(tmp_path, 3)
+    times = iter([0.0, 10.0, 1900.0])  # start, before chunk 1, before chunk 2 (past the limit)
+    engine = BatchRecorder()
+    reader = OcrReader(engine, batch_pages=2, clock=lambda: next(times))
+    assert reader.read_pdf(path, [0, 1, 2]) == (None, "OCR took longer than the 1800 s limit")
+    assert engine.batches == [2] and engine.timeouts == [1790.0]
+
+
+def test_a_single_page_file_still_reads_in_one_call(tmp_path):
+    path = _scan_with_pages(tmp_path, 1)
+    engine = BatchRecorder(text="the only page")
+    texts, reason = OcrReader(engine).read_pdf(path, [0])
+    assert (texts, reason) == (["the only page"], "")
+    assert engine.batches == [1]
+
+
+def test_a_batch_that_times_out_is_a_time_limit_reason(tmp_path):
+    path = _scan_with_pages(tmp_path, 3)
+    engine = BatchRecorder(error=TimeoutError("OCR timeout"))
+    reader = OcrReader(engine, max_seconds=30)
+    assert reader.read_pdf(path, [0, 1, 2]) == (None, "OCR took longer than the 30 s limit")
+
+
+def test_a_batch_with_a_page_too_long_is_a_page_too_long_reason(tmp_path):
+    path = _scan_with_pages(tmp_path, 2)
+    engine = BatchRecorder(error=PageTooLong("2048 tokens"))
+    assert OcrReader(engine).read_pdf(path, [0, 1]) == (
+        None, "OCR stopped: a page has more text than it can read in one go")
+
+
+def test_a_batch_engine_error_is_a_reason_not_a_crash(tmp_path):
+    path = _scan_with_pages(tmp_path, 2)
+    engine = BatchRecorder(error=ValueError("broken"))
+    assert OcrReader(engine).read_pdf(path, [0, 1]) == (None, "OCR failed (ValueError)")
+
+
+def test_strip_pad_trims_trailing_padding_so_a_finished_page_stays_finished():
+    # A batch left-pads shorter rows; a page that ended early is filled with the pad id after its
+    # end token. _strip_pad must leave the end token last so check_finished sees it finished.
+    from bard.ocr import _strip_pad
+
+    assert _strip_pad([5, 6, 2, 9, 9], pad=9, eos={2}) == [5, 6, 2]  # 9 is a plain pad
+    # When the pad id is also an end token, keep exactly one so the page reads as finished.
+    assert _strip_pad([5, 6, 2, 2, 2], pad=2, eos={2}) == [5, 6, 2]
+    # A row with no padding (ran to the cap or timed out) is returned whole.
+    assert _strip_pad([5, 6, 7], pad=9, eos={2}) == [5, 6, 7]
+    assert _strip_pad([5, 6, 7], pad=None, eos={2}) == [5, 6, 7]
+
+
+def test_strip_pad_then_check_finished_reproduces_the_per_page_decision():
+    from bard.ocr import _strip_pad
+
+    eos = {2}
+    # Finished page, padded out in a batch: no error.
+    check_finished(_strip_pad([5, 6, 2, 2, 2], pad=2, eos=eos), eos, max_new_tokens=100)
+    # Cut off at the token cap (no end token, no padding): PageTooLong.
+    with pytest.raises(PageTooLong):
+        check_finished(_strip_pad([5, 6, 7], pad=2, eos=eos), eos, max_new_tokens=3)
 
 
 # ---------------------------------------------------------------- image files
@@ -689,6 +841,133 @@ def test_turning_ocr_on_later_reads_an_unchanged_scan_once_and_indexes_it(fc, ar
     assert found(archive, "Sloan pencil") == ["FAKE-101 / handout.pdf"]
     ocr_sync(fc, archive, fake)
     assert len(fake.calls) == 1
+
+
+# ---------------------------------------------------------------- OCR in the background (#117)
+
+
+class WaitingOcr(FakeOcr):
+    """A FakeOcr that will not finish a read until `go` is set, so a test can tell whether the
+    sync kept going while a scan was being read."""
+
+    def __init__(self, go, **kwargs):
+        super().__init__(**kwargs)
+        self.go = go
+        self.waited: list[bool] = []
+
+    def read_pdf(self, path, pages):
+        self.waited.append(self.go.wait(timeout=10))
+        return super().read_pdf(path, pages)
+
+
+def test_the_sync_keeps_going_while_a_scan_is_read_with_ocr(fc, archive):
+    # #117: OCR ran inline, so one long scan held up every file and course after it.
+    import threading
+
+    c = fc.course(1)
+    c.file("handout.pdf", scanned_pdf())
+    c.file("notes.pdf", text_pdf("Readable notes about osmosis"))
+    go = threading.Event()
+    lines: list[str] = []
+
+    def say(line: str) -> None:
+        lines.append(line)
+        if "saved notes.pdf" in line:
+            go.set()  # the typed file after the scan was saved while OCR was still waiting
+
+    engine = WaitingOcr(go)
+    report = SyncCoursework(fc.connection(), archive, progress=say, ocr=engine).sync()
+
+    assert engine.waited == [True]
+    md = md_beside(saved(archive, "handout*.pdf")).read_text(encoding="utf-8")
+    assert md.startswith(OCR_HEADER) and SCAN_TEXT in md
+    assert file_item(report, "handout.pdf").status_reason == OCR_REASON
+    assert found(archive, "Sloan pencil") == ["FAKE-101 / handout.pdf"]
+    assert "  handout.pdf: read from a scan with OCR" in lines
+
+
+class CrashingOcr(FakeOcr):
+    def read_pdf(self, path, pages):
+        raise RuntimeError("the OCR worker fell over")
+
+
+def test_an_ocr_crash_in_the_background_is_a_reason_not_a_crashed_sync(fc, archive):
+    c = fc.course(1)
+    c.file("scan.pdf", scanned_pdf())
+    c.file("notes.pdf", text_pdf("Readable notes about osmosis"))
+
+    report = ocr_sync(fc, archive, CrashingOcr())
+
+    assert ("scan.pdf", "OCR failed (RuntimeError)") in report.missed
+    assert md_beside(saved(archive, "notes*.pdf")).exists()
+    assert ocr_sync(fc, archive, CrashingOcr()).missed  # remembered, and still reported
+
+
+def test_ocr_finishes_before_search_by_meaning_is_updated(fc, archive, monkeypatch):
+    # The meaning index embeds new .md files at the end of a sync, so OCR text must be there.
+    fc.course(1).file("handout.pdf", scanned_pdf())
+    seen = []
+    monkeypatch.setattr(SyncCoursework, "_update_meaning_index",
+                        lambda self, report: seen.append(
+                            md_beside(saved(archive, "handout*.pdf")).exists()))
+
+    ocr_sync(fc, archive, FakeOcr())
+
+    assert seen == [True]
+
+
+def test_turning_ocr_on_later_still_reads_an_unchanged_scan_in_the_background(fc, archive):
+    import threading
+
+    c = fc.course(1)
+    c.file("handout.pdf", scanned_pdf())
+    c.file("notes.pdf", text_pdf("Readable notes about osmosis"))
+    ocr_sync(fc, archive, None)
+    go = threading.Event()
+    go.set()
+    engine = WaitingOcr(go)
+
+    report = ocr_sync(fc, archive, engine)
+
+    assert engine.waited == [True] and not report.missed
+    assert found(archive, "Sloan pencil") == ["FAKE-101 / handout.pdf"]
+
+
+def test_the_ocr_worker_runs_reads_in_order_and_hands_back_errors():
+    from bard.sync import OcrWorker
+
+    worker = OcrWorker()
+    try:
+        done: list[int] = []
+        first = worker.submit(done.append, 1)
+        second = worker.submit(done.append, 2)
+        broken = worker.submit(int, "not a number")
+        assert first.result(timeout=5) is None and second.result(timeout=5) is None
+        assert done == [1, 2]
+        with pytest.raises(ValueError):
+            broken.result(timeout=5)
+    finally:
+        worker.stop()
+
+
+def test_stopping_the_ocr_worker_cancels_reads_not_started_and_never_blocks_exit():
+    # Ctrl+C mid-sync must not wait for queued scans; the running page is a daemon thread's.
+    import threading
+
+    from bard.sync import OcrWorker
+
+    release = threading.Event()
+    worker = OcrWorker()
+    running = worker.submit(release.wait, 5)
+    queued = worker.submit(lambda: "should never run")
+    while not running.running():
+        pass
+    worker.stop()
+    release.set()
+
+    assert queued.cancelled()
+    assert running.result(timeout=5) is True
+    assert all(t.daemon for t in threading.enumerate() if t.name == "bard-ocr")
 
 
 def test_an_ocr_error_on_one_file_does_not_stop_the_sync(fc, archive):

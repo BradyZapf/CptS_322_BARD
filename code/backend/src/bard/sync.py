@@ -11,6 +11,8 @@ from __future__ import annotations
 
 import inspect
 import os
+import queue
+import threading
 from collections.abc import Callable
 from concurrent.futures import Future, ThreadPoolExecutor
 from pathlib import Path
@@ -84,6 +86,93 @@ def describe_meaning_update(result: UpdateResult) -> str:
 
 
 GIVE_UP_AFTER = 2  # a Canvas that is down fails every course; stop waiting through retries for each
+
+
+class OcrHandedOff(Exception):
+    """Raised by _OcrHandoff to stop extract_text() at the point it would read with OCR, before
+    it has written anything. The read is running on the OCR worker; _finish_ocr() completes
+    the file with its result later."""
+
+    def __init__(self, future: Future[Any]):
+        super().__init__("OCR handed to the background worker")
+        self.future = future
+
+
+class OcrWorker:
+    """#117. One background thread that runs OCR reads in the order they are handed over. The
+    model already uses every core for a page, so one worker is enough. Its thread is a daemon:
+    Ctrl+C or a crash ends the sync at once, instead of waiting minutes for a page to finish,
+    which a ThreadPoolExecutor worker would make Python do."""
+
+    def __init__(self) -> None:
+        self._jobs: queue.Queue[tuple[Future[Any], Callable[..., Any], tuple[Any, ...]] | None] = queue.Queue()
+        threading.Thread(target=self._run, name="bard-ocr", daemon=True).start()
+
+    def submit(self, fn: Callable[..., Any], *args: Any) -> Future[Any]:
+        future: Future[Any] = Future()
+        self._jobs.put((future, fn, args))
+        return future
+
+    def _run(self) -> None:
+        while (job := self._jobs.get()) is not None:
+            future, fn, args = job
+            if not future.set_running_or_notify_cancel():
+                continue  # cancelled by stop() before it started
+            try:
+                future.set_result(fn(*args))
+            except BaseException as e:  # handed to whoever waits on the future
+                future.set_exception(e)
+
+    def stop(self) -> None:
+        """Cancel every read not started yet and let the thread end. A read already running
+        finishes on its own, bounded by the per-file OCR time limit."""
+        while True:
+            try:
+                job = self._jobs.get_nowait()
+            except queue.Empty:
+                break
+            if job is not None:
+                job[0].cancel()
+        self._jobs.put(None)
+
+
+class _OcrHandoff:
+    """#117. Stands in for the OCR reader on a file's first pass: instead of reading (20 to 45 s
+    a page), it gives the read to the OCR worker and stops the pass, so the sync goes on with
+    the next file while the model works. Only the model runs on the worker; every write, index
+    change and report line stays on the sync's own thread, as in #110."""
+
+    def __init__(self, reader: Any, pool: OcrWorker):
+        self.reader, self.pool = reader, pool
+        self.name = getattr(reader, "name", "")
+
+    def read_pdf(self, path: Path, pages: list[int]) -> Any:
+        raise OcrHandedOff(self.pool.submit(self.reader.read_pdf, path, list(pages)))
+
+    def read_image_file(self, path: Path) -> Any:
+        raise OcrHandedOff(self.pool.submit(self.reader.read_image_file, path))
+
+
+class _OcrResult:
+    """Stands in for the OCR reader on a file's second pass: gives back what the worker read."""
+
+    def __init__(self, result: Any, name: str):
+        self.result, self.name = result, name
+
+    def read_pdf(self, path: Path, pages: list[int]) -> Any:
+        return self.result
+
+    def read_image_file(self, path: Path) -> Any:
+        return self.result
+
+
+class _OcrJob:
+    """A file waiting for its OCR result, with what its second pass needs."""
+
+    def __init__(self, f: CourseFile, path: Path, future: Future[Any], unchanged: bool,
+                 tried: str = "", pages_not_read: str = ""):
+        self.f, self.path, self.future, self.unchanged = f, path, future, unchanged
+        self.tried, self.pages_not_read = tried, pages_not_read
 DEFAULT_MAX_WORKERS = 4
 
 
@@ -112,6 +201,8 @@ class SyncCoursework:
         self.choices = choices or SyncChoices()
         self._all_parts_chosen = self.choices.parts == SYNC_PARTS
         self.max_workers = max_workers
+        self._handoff: _OcrHandoff | None = None  # set only while sync() runs its OCR worker
+        self._ocr_jobs: list[_OcrJob] = []
 
     def sync(self, term: str | None = None) -> SyncReport:
         report = SyncReport()
@@ -149,6 +240,18 @@ class SyncCoursework:
             courses = [course for course in courses if course.course_id in selected_ids]
         report.courses = courses
         self.connection.on_part = self.progress.part_started  # "reading pages..." as each part starts
+        # #117: one OCR worker reads scans while the sync goes on (see _OcrHandoff). It only
+        # exists when OCR can run; without it, nothing changes from S2-11.
+        worker = OcrWorker() if self._can_ocr() else None
+        self._handoff = _OcrHandoff(self.ocr, worker) if worker is not None else None
+        try:
+            return self._sync_courses(courses, report)
+        finally:
+            self._handoff, self._ocr_jobs = None, []
+            if worker is not None:  # after Ctrl+C or a crash, reads still queued are dropped
+                worker.stop()
+
+    def _sync_courses(self, courses: list[Course], report: SyncReport) -> SyncReport:
         in_a_row = 0  # courses in a row that Canvas could not answer after every retry
         # Listing and downloading share one bounded pool. The connection submits the independent
         # lists to this pool, then _save_files reuses it for the latency-bound downloads.
@@ -206,7 +309,12 @@ class SyncCoursework:
                     # The token stopped working partway (expired or revoked in Canvas). Every later
                     # call would fail too, so stop here. What is already saved stays (S2-17).
                     report.record_missed(course.code, TOKEN_REJECTED)
+                    self._finish_ocr(report)  # what OCR already read is kept too
                     return report
+
+        # #117: wait for the scans still being read, and finish those files, before the
+        # meaning index embeds the new .md files and before the report is shown
+        self._finish_ocr(report)
 
         # S3-13c updateVectors(): embed what is new or changed, so search by meaning finds it
         self._update_meaning_index(report)
@@ -330,14 +438,15 @@ class SyncCoursework:
             self.index.stamp_first_seen(f)
             mtime = path.stat().st_mtime
             tried = self.index.ocr_tried_reason(f.local_path, mtime) if self._can_ocr() else ""
-            if f.check_still_readable(path, self.ocr, tried,
-                                      on_ocr=lambda: self.progress.ocr_started(f),
-                                      pages_not_read=self.index.pages_not_read_reason(f.local_path, mtime)):
-                f.text_path = f.local_path + ".md"
-                self.index.add_item(f)
-            self._remember_ocr_results(f, path)
-            if f.status == FileStatus.UNREADABLE or is_partly_read(f):
-                report.record_missed(f.file_name or f.title, f.status_reason)
+            not_read = self.index.pages_not_read_reason(f.local_path, mtime)
+            try:
+                wrote = f.check_still_readable(path, self._first_pass_ocr(), tried,
+                                               on_ocr=lambda: self.progress.ocr_started(f),
+                                               pages_not_read=not_read)
+            except OcrHandedOff as handed:  # #117: finished in _finish_ocr()
+                self._ocr_jobs.append(_OcrJob(f, path, handed.future, True, tried, not_read))
+            else:
+                self._finish_file(f, path, wrote, report)
             self.progress.file_done(f, unchanged=True)
             return
         # alt [new or changed]: fetchFile(fileId), either here or in the bounded pool.
@@ -365,14 +474,56 @@ class SyncCoursework:
         # search index. Anything else is left alone (extract_text() returns False and nothing
         # here runs). S2-11: a PDF or Word file whose text could not be read is saved (the
         # original stays) but marked unreadable, with its reason, in the report.
-        # S3-12: scanned pages and images are read with OCR, when this computer has it.
-        if f.extract_text(path, self.ocr, on_ocr=lambda: self.progress.ocr_started(f)):
+        # S3-12: scanned pages and images are read with OCR, when this computer has it. #117: on
+        # the OCR worker, while the sync goes on; _finish_ocr() completes the file.
+        try:
+            wrote = f.extract_text(path, self._first_pass_ocr(), on_ocr=lambda: self.progress.ocr_started(f))
+        except OcrHandedOff as handed:
+            self._ocr_jobs.append(_OcrJob(f, path, handed.future, False))
+            return
+        self._finish_file(f, path, wrote, report)
+
+    def _finish_file(self, f: CourseFile, path: Path, wrote: bool, report: SyncReport) -> None:
+        """After a file's text was read (or not): index a new .md, report the file if it is
+        unreadable or partly read (S3-12: with why), and remember OCR's outcome."""
+        if wrote:
             f.text_path = f.local_path + ".md"
             self.index.add_item(f)
-        # S3-12: a PDF saved with some scanned pages unread is listed too, with why
+        self._remember_ocr_results(f, path)
         if f.status == FileStatus.UNREADABLE or is_partly_read(f):
             report.record_missed(f.file_name or f.title, f.status_reason)
-        self._remember_ocr_results(f, path)
+
+    def _first_pass_ocr(self) -> Any:
+        """The OCR a file's first pass reads with: the hand-off to the worker during sync(), else
+        the reader itself (read inline, as before #117)."""
+        return self._handoff if self._handoff is not None else self.ocr
+
+    def _finish_ocr(self, report: SyncReport) -> None:
+        """#117. Wait for the files handed to the OCR worker, in the order they were handed over,
+        and finish each one here, on the sync's own thread: the same extract_text() or
+        check_still_readable() pass, now given the worker's result, so CourseFile decides
+        exactly as it would have inline."""
+        jobs, self._ocr_jobs = self._ocr_jobs, []
+        if not jobs:
+            return
+        waiting = sum(not job.future.done() for job in jobs)
+        if waiting:
+            self.progress.message(f"Finishing OCR: {waiting} of {len(jobs)} scanned files still being read...")
+        name = getattr(self.ocr, "name", "")
+        with self.index.batch():
+            for job in jobs:
+                try:
+                    result = job.future.result()
+                except Exception as e:  # the reader turns errors into reasons; this is a fallback
+                    result = (None, f"OCR failed ({type(e).__name__})")
+                f, reader = job.f, _OcrResult(result, name)
+                if job.unchanged:
+                    wrote = f.check_still_readable(job.path, reader, job.tried,
+                                                   pages_not_read=job.pages_not_read)
+                else:
+                    wrote = f.extract_text(job.path, reader)
+                self._finish_file(f, job.path, wrote, report)
+                self.progress.ocr_done(f)
 
     def _can_ocr(self) -> bool:
         return self.ocr is not None and not isinstance(self.ocr, MissingOcr)
