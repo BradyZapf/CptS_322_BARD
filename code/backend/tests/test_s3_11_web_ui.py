@@ -17,7 +17,7 @@ from pathlib import Path
 
 import pytest
 from bard_web import browse
-from bard_web.server import WebServer
+from bard_web.server import CONTENT_SECURITY_POLICY, WebServer
 
 from bard.models import SCANNED_REASON, CourseFile, Page
 from bard.search_index import SearchIndex
@@ -123,7 +123,7 @@ def test_the_stylesheet_is_served_locally_with_light_dark_and_phone_layouts(sync
     assert "@media (prefers-color-scheme: dark)" in css
     assert "@media (max-width:" in css
     assert ":focus-visible" in css
-    assert resp.headers["Content-Security-Policy"] == "default-src 'self'"
+    assert resp.headers["Content-Security-Policy"] == CONTENT_SECURITY_POLICY
 
 
 def test_static_files_are_refused_without_the_secret(synced):
@@ -625,7 +625,7 @@ def test_the_loading_script_is_served_toggles_hidden_only_and_skips_file_links(s
     assert "innerHTML" not in js and "insertAdjacentHTML" not in js and "document.write" not in js
     assert "box.hidden = false" in js and "pageshow" in js
     assert '"/file/"' in js and '"/export/"' in js  # these send a file; the page never unloads
-    assert resp.headers["Content-Security-Policy"] == "default-src 'self'"
+    assert resp.headers["Content-Security-Policy"] == CONTENT_SECURITY_POLICY
 
 
 def test_after_the_warm_up_the_first_coverage_visit_reads_no_pdf(synced, pdf_reads):

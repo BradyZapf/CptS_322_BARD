@@ -13,6 +13,8 @@ Each test maps to one acceptance criterion:
         not shown, and the response has nosniff and the Content-Security-Policy.
   AC-5  A request without the right secret in the address is refused.
   AC-6  A POST, PUT or DELETE is refused.
+  AC-7  An item body keeps only allowlisted HTML, and the policy limits forms,
+        <base> and framing (#123).
 
 All tests use Flask's test client; no real network or browser is needed.
 """
@@ -303,3 +305,128 @@ def test_write_method_on_item_route_is_refused(tmp_path: Path) -> None:
                 b"# Note\n\n<p>Content.</p>\n")
     resp = client.post(f"/{server.secret}/item/CSCI-101/pages/Note-1.md")
     assert resp.status_code == 405
+
+
+# ---------------------------------------------------------------------------
+# AC-7  The item body keeps only known-safe HTML (#123)
+# Canvas HTML is saved as it comes. Before the page has buttons that change things, only
+# formatting tags and a few attributes are kept, so nothing in a Canvas page can add a form,
+# a button, a frame or a redirect next to them.
+# ---------------------------------------------------------------------------
+
+def _item_content(tmp_path: Path, body: str) -> str:
+    """The <div class="content"> of the item page for a .md file holding `body`."""
+    server, client = _make_server(tmp_path)
+    _write_file(server.storage_path, "CSCI-101/pages/Body-1.md",
+                f"# Body\n\n{body}\n".encode())
+    resp = _get(client, server, "item/CSCI-101/pages/Body-1.md")
+    assert resp.status_code == 200
+    page = resp.data.decode()
+    start = page.index('<div class="content">') + len('<div class="content">')
+    return page[start:page.rindex("</div>", start, page.index("</main>"))]
+
+
+def test_ordinary_canvas_html_is_kept(tmp_path: Path) -> None:
+    body = ('<h2>Week 3</h2><p>Read <strong>chapter 4</strong> and <em>skim</em> 5.</p>'
+            '<ul><li>One</li><li>Two</li></ul>'
+            '<table><tr><th scope="col">Day</th><td colspan="2">Lab</td></tr></table>'
+            '<p><a href="https://example.edu/syllabus">Syllabus</a> '
+            '<a href="mailto:ta@example.edu">Email the TA</a> '
+            '<a href="../files/notes-3.pdf">Notes</a></p>'
+            '<img src="../files/diagram-4.png" alt="A diagram" width="300"><br>'
+            '<pre><code>x &lt; y &amp;&amp; y &gt; z</code></pre>')
+    content = _item_content(tmp_path, body)
+    for kept in ['<h2>Week 3</h2>', '<strong>chapter 4</strong>', '<em>skim</em>',
+                 '<ul><li>One</li><li>Two</li></ul>',
+                 '<th scope="col">Day</th><td colspan="2">Lab</td>',
+                 '<a href="https://example.edu/syllabus">Syllabus</a>',
+                 '<a href="mailto:ta@example.edu">Email the TA</a>',
+                 '<a href="../files/notes-3.pdf">Notes</a>',
+                 '<img src="../files/diagram-4.png" alt="A diagram" width="300">', '<br>',
+                 '<pre><code>x &lt; y &amp;&amp; y &gt; z</code></pre>']:
+        assert kept in content, kept
+
+
+@pytest.mark.parametrize("body, gone, kept", [
+    ('<form action="https://evil.example/x" method="post"><input name="q" value="1">'
+     '<button formaction="/x" type="submit">Go</button><select><option>A</option></select>'
+     '<textarea>typed</textarea></form>',
+     ["<form", "<input", "<button", "<select", "<option", "<textarea", "formaction",
+      "evil.example", "typed"], ["Go"]),
+    ('<base href="https://evil.example/"><p>After base</p>',
+     ["<base", "evil.example"], ["<p>After base</p>"]),
+    ('<meta http-equiv="refresh" content="0;url=https://evil.example/"><p>Stay</p>',
+     ["<meta", "refresh", "evil.example"], ["<p>Stay</p>"]),
+    ('<link rel="stylesheet" href="/x.css"><style>body{display:none}</style><p>Styled</p>',
+     ["<link", "<style", "display:none"], ["<p>Styled</p>"]),
+    ('<iframe src="/somewhere">framed text</iframe><object data="x.swf">obj</object>'
+     '<embed src="x.swf"><p>Next</p>',
+     ["<iframe", "<object", "<embed", "framed text", "obj"], ["<p>Next</p>"]),
+    ('<svg onload="evil()"><circle r="5"/><text>svg text</text></svg>'
+     '<math><mi>x</mi></math><p>Plain</p>',
+     ["<svg", "<circle", "onload", "svg text", "<math", "<mi"], ["<p>Plain</p>"]),
+    ('<template><p>hidden</p></template><noscript>ns</noscript><p>Shown</p>',
+     ["<template", "hidden", "<noscript", "ns<"], ["<p>Shown</p>"]),
+    ('<p id="module-1" class="btn" style="color:red" data-x="1" onmouseover="evil()" '
+     'title="Tip">Attrs</p>',
+     ["id=", "class=", "style=", "data-x", "onmouseover"], ['<p title="Tip">Attrs</p>']),
+    ('<custom-widget>widget words</custom-widget><blink>old</blink>',
+     ["<custom-widget", "<blink"], ["widget words", "old"]),
+])
+def test_unsafe_html_is_removed(tmp_path: Path, body: str, gone: list[str],
+                                kept: list[str]) -> None:
+    content = _item_content(tmp_path, body)
+    for text in gone:
+        assert text not in content, text
+    for text in kept:
+        assert text in content, text
+
+
+@pytest.mark.parametrize("link", [
+    "javascript:evil()", "JaVaScRiPt:evil()", " javascript:evil()", "java\tscript:evil()",
+    "&#106;avascript:evil()", "jav&#x09;ascript:evil()", "vbscript:evil()",
+    "data:text/html;base64,PHNjcmlwdD4=", "file:///etc/passwd",
+])
+def test_a_link_or_image_with_an_unsafe_address_loses_the_address(tmp_path: Path,
+                                                                  link: str) -> None:
+    content = _item_content(tmp_path, f'<a href="{link}">Click</a><img src="{link}" alt="Pic">')
+    assert "<a>Click</a>" in content
+    assert '<img alt="Pic">' in content
+    assert "evil" not in content and "data:" not in content and "file:" not in content
+
+
+def test_stray_end_tags_cannot_close_the_page_around_the_body(tmp_path: Path) -> None:
+    server, client = _make_server(tmp_path)
+    _write_file(server.storage_path, "CSCI-101/pages/Break-1.md",
+                b"# Break\n\n</p></div></div></main></body><p>after</p>\n")
+    page = _get(client, server, "item/CSCI-101/pages/Break-1.md").data.decode()
+    assert page.count("</main>") == 1 and page.count("</body>") == 1
+    content = page[page.index('<div class="content">'):page.index("</main>")]
+    assert content.count("</div>") == 1  # only the page's own end of the content box
+    assert "<p>after</p>" in content
+
+
+def test_tags_left_open_in_the_body_are_closed_inside_it(tmp_path: Path) -> None:
+    content = _item_content(tmp_path, "<div><p><strong>open<em>still")
+    assert "<div><p><strong>open<em>still\n</em></strong></p></div>" in content
+
+
+@pytest.mark.parametrize("body", ["<", "<p <a href='x'", "<a href=\"unterminated",
+                                  "<!-- never closed", "<![CDATA[x]]>", "&#xD800; &bogus;"])
+def test_broken_html_does_not_crash_the_item_page(tmp_path: Path, body: str) -> None:
+    content = _item_content(tmp_path, body)
+    assert "<a href=\"unterminated" not in content
+
+
+def test_text_that_looks_like_markup_is_shown_escaped(tmp_path: Path) -> None:
+    content = _item_content(tmp_path, "<p>Write &lt;form&gt; and &lt;script&gt; as text.</p>")
+    assert "<p>Write &lt;form&gt; and &lt;script&gt; as text.</p>" in content
+
+
+def test_the_policy_also_limits_forms_base_and_framing(tmp_path: Path) -> None:
+    # default-src does not cover these three, so they are set on every response.
+    server, client = _make_server(tmp_path)
+    policy = _get(client, server, "").headers["Content-Security-Policy"]
+    directives = {d.strip() for d in policy.split(";")}
+    assert {"default-src 'self'", "form-action 'self'", "base-uri 'none'",
+            "frame-ancestors 'none'"} <= directives
