@@ -40,6 +40,7 @@ from markupsafe import Markup
 
 from bard.exporter import Exporter
 from bard.search_index import SearchIndex
+from bard.semantic import Embedder
 from bard.user import User
 from bard_web.archive import course_folders
 from bard_web.browse import (
@@ -195,7 +196,9 @@ class WebServer:
     """
 
     def __init__(self, storage_path: Path, port: int = 5000, host: str = LOCAL_HOST,
-                 secret: str | None = None, user: User | None = None) -> None:
+                 secret: str | None = None, user: User | None = None,
+                 embedder: Embedder | None = None) -> None:
+        """`embedder` is for tests (S3-13); left out, search loads the real model if installed."""
         self.storage_path = Path(storage_path)
         self.port = port
         self.host = host
@@ -205,7 +208,12 @@ class WebServer:
         self.csrf_token = secrets.token_urlsafe(32)
         # Actions (S3-10) only for the user's own page on this computer, never the demo.
         self.sync_job = SyncJob(user) if user is not None and host == LOCAL_HOST else None
+        self.embedder = embedder
         self.app = self._build_app()
+
+    def _search_index(self) -> SearchIndex:
+        path = self.storage_path / "index.db"
+        return SearchIndex(path) if self.embedder is None else SearchIndex(path, embedder=self.embedder)
 
     def url(self) -> str:
         """The base URL including the secret."""
@@ -344,17 +352,25 @@ class WebServer:
             kinds = [(kind, KIND_LABELS[kind]) for _, kind, _ in KINDS]
             kind = flask_request.args.get("type", "")
             kind = kind if kind in KIND_LABELS else ""
+            exact = flask_request.args.get("exact", "") == "1"
             message = ""
+            note = ""
             results: list[dict] = []
             capped = False
 
             if not q:
                 message = "Enter a search term."
             else:
+                index = self._search_index()
                 try:
-                    passages = SearchIndex(storage / "index.db").search(q, limit=SEARCH_LIMIT)
+                    passages = index.search(q, limit=SEARCH_LIMIT,
+                                            mode="exact" if exact else "hybrid")
                 except Exception:
                     passages = []
+                if not exact:
+                    # S3-13: one line when search by meaning is off, so keyword-only results
+                    # are not mistaken for it
+                    note = index.meaning_off_reason() or ""
                 capped = len(passages) == SEARCH_LIMIT
                 for p in passages:
                     path = p.item.local_path
@@ -369,6 +385,8 @@ class WebServer:
                         "source": p.source(),
                         "snippet": _highlight(p.snippet, q),
                         "href": _result_href(base, storage, path, p_kind),
+                        # S3-13: a label only when both kinds of search ran
+                        "match": "" if exact or note else p.match,
                     })
                 if not passages:
                     message = "Nothing in your archive matches that."
@@ -379,7 +397,7 @@ class WebServer:
             return _page("search.html", "Search", base, active="search", crumbs=crumbs,
                          search_query=q, message=message, results=results, q=q,
                          courses=courses, course=course, kinds=kinds, kind=kind,
-                         capped=capped, limit=SEARCH_LIMIT)
+                         capped=capped, limit=SEARCH_LIMIT, exact=exact, note=note)
 
         @app.route(f"{base}/due")
         def due() -> str:

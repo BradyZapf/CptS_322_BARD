@@ -12,7 +12,9 @@ from bard_web import __main__ as web_main
 from bard_web.__main__ import SettingsError, settings_from_env
 from bard_web.server import WebServer
 
+from bard import ocr
 from bard.search_index import SearchIndex
+from fakes import FakeOcr
 
 ROOT = Path(__file__).resolve().parents[3]
 SECRET = "s" * 40
@@ -113,6 +115,31 @@ def test_demo_archive_shows_on_the_web_page(tmp_path):
     assert "DEMO-BIO-101" in page and "DEMO-CS-200" in page
     results = client.get(f"/{SECRET}/search?q=greenhouse").get_data(as_text=True)
     assert "Greenhouse lab moved" in results
+
+
+def test_the_demo_scan_is_read_with_ocr_and_is_searchable(tmp_path, monkeypatch):
+    # S3-12. The Docker image has OCR; here a fake engine stands in for it.
+    pytest.importorskip("PIL", reason="drawing the demo scan needs the [ocr] extra")
+    builder = load_demo_builder()
+    fake = FakeOcr(text="\n".join(builder.SCAN_LINES))
+    monkeypatch.setattr(ocr, "find_engine", lambda: fake)
+    archive = tmp_path / "demo"
+    builder.build(archive)
+    assert [call[1] for call in fake.calls] == [f"field-trip-handout-{builder.SCAN_ID}.pdf"]
+    index = SearchIndex(archive / "index.db")
+    assert [h.source() for h in index.search("tide pools")] == ["DEMO-BIO-101 / field-trip-handout.pdf"]
+    # docker.yml's smoke test looks for the same name on the search page
+    client = WebServer(archive, secret=SECRET).app.test_client()
+    assert "field-trip-handout" in client.get(f"/{SECRET}/search?q=tide+pools").get_data(as_text=True)
+
+
+def test_the_demo_scan_is_drawn_with_no_text_layer():
+    pytest.importorskip("PIL", reason="drawing the demo scan needs the [ocr] extra")
+    import io
+
+    from pypdf import PdfReader
+    data = load_demo_builder().drawn_scan()
+    assert not (PdfReader(io.BytesIO(data)).pages[0].extract_text() or "").strip()
 
 
 def test_demo_builder_refuses_a_folder_that_already_has_data(tmp_path):

@@ -25,6 +25,19 @@ You should see a few tests passed and the rest skipped, each with the reason "no
 That is the starting point: your job is to turn skips into passes. (On Windows a few extra tests
 skip because they only apply to Linux and macOS; CI checks those.)
 
+Optional: OCR for scanned PDFs and images (S3-12), with the Xiaomi-OCR-0 model on your CPU.
+1. On Linux only, first: `pip install torch torchvision --index-url https://download.pytorch.org/whl/cpu`
+   (plain `pip install torch` on Linux pulls the NVIDIA build, about 2.5 GB more). Windows and
+   macOS get the CPU build on their own.
+2. `pip install -e ".[dev,ocr]"` (Python 3.11 to 3.13).
+3. `bard ocr download` once: it downloads the model (about 1.7 GB, into
+   `~/.cache/huggingface`) and reads a test image to prove it works. A sync never downloads.
+
+Reading a scan takes about 20 to 45 seconds a page and about 4.5 GB of memory. Without OCR, BARD
+works as before: scans are reported as unreadable with how to turn OCR on, and the tests that
+need the real model skip with the reason "real OCR model: not installed on this computer" (CI
+always runs them).
+
 Optional but recommended: install the GitHub CLI (`gh`) and run `gh auth login`. Then you and
 your coding agent can read the issues from the terminal.
 

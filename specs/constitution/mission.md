@@ -32,7 +32,10 @@ not merged, however good the feature is.
 4. **BARD is not an AI or a chatbot.** It is an archive and search tool for your own
    coursework. It does not answer questions or write text. AI tools can connect to it (through
    the export and the local MCP connector) and use what it finds, but the AI lives in those
-   tools, not in BARD.
+   tools, not in BARD. Search by meaning (S3-13) is allowed under this rule: its embedding
+   model only turns text into numbers so similar passages can be found. It writes nothing, and
+   search still returns the real passages from the archive. The model runs on the user's
+   computer and is downloaded only when the user runs `bard semantic download`.
 5. **Token safety (NFR-06).** The token lives in one file readable only by the user, and only
    `CanvasConnection` uses it. It is never printed, logged or committed.
 6. **Works offline after a sync (NFR-02)**, and on Windows, macOS and Linux (NFR-07).

@@ -68,6 +68,10 @@ class SyncProgress:
         found = ", ".join(count_phrase(n, kind) for kind, n in sorted(kinds.items())) or "nothing"
         self._print(f"  found {found}")
 
+    def ocr_started(self, f: CourseFile) -> None:
+        """S3-12. OCR can take a minute or more on a long scan, so say so before it starts."""
+        self._print(f"  reading {f.file_name or f.title} with OCR...")
+
     def file_done(self, f: CourseFile, unchanged: bool = False) -> None:
         """Call once per file, after its status is set. Unchanged files are counted, not listed."""
         name = f.file_name or f.title

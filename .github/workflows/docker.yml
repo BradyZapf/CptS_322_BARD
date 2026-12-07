@@ -42,6 +42,8 @@ jobs:
           done
           grep -q "DEMO-BIO-101" page.html
           curl --silent --fail "http://localhost:8080/$secret/search?q=greenhouse" | grep -q "Greenhouse lab moved"
+          # S3-12: "tide pools" is only in the scanned handout, so this passes only if OCR read it
+          curl --silent --fail "http://localhost:8080/$secret/search?q=tide+pools" | grep -q "field-trip-handout"
           # without the secret the page must be refused
           test "$(curl --silent --output /dev/null --write-out '%{http_code}' http://localhost:8080/)" = 403
           docker rm --force bard-smoke

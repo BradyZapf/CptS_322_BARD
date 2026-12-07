@@ -18,6 +18,8 @@ from this table, so add a row when you add either.
 | -- | Load courses from archive (helper, no FR) | View upcoming work | User, Course, Assignment | loading_courses_from_archive | test_s1_03a_load_courses | S1-03a |
 | -- | Test harness: one fake Canvas (tests only, no FR) | -- | CanvasConnection | -- | test_s2_d_fakes | S2-16 |
 | FR-06 | Searching in plain language | Search coursework | SearchIndex, Passage, CourseItem | searching_in_plain_language | test_s1_04_search, test_s2_c_file_work | S1-04, S2-10, S2-11 |
+| FR-06, FR-04 | Reading scanned files (OCR) | Sync coursework, Search coursework | CourseFile, OcrReader, SyncCoursework, SearchIndex | reading_scanned_files | test_s3_12_ocr | S3-12 |
+| FR-11 | Searching by meaning (keyword plus meaning, hybrid) | Search coursework | SearchIndex, VectorIndex, Embedder, Passage | searching_by_meaning | test_s3_13_semantic_search | S3-13 |
 | FR-07 | What is due next | View upcoming work | User, Course, Assignment | what_is_due_next | test_s1_03_upcoming | S1-03 |
 | FR-08 | Exporting part of the archive | Export coursework | Exporter, CourseItem | exporting_part_of_the_archive | test_s2_e_export | S2-E |
 | FR-09 | My own AI tool reading the archive | Answer AI tool requests | AiConnector, SearchIndex | my_own_ai_tool_reading_the_archive |  |  |
@@ -35,9 +37,9 @@ from this table, so add a row when you add either.
 | NFR | Checked by |
 |---|---|
 | NFR-01 Privacy | code review against mission.md rule 2; only `CanvasConnection` makes network calls; archive and config folders are owner-only (test_s2_e_archive_private) |
-| NFR-02 Offline | search and upcoming work read only local files; `load_courses()` rebuilds from disk so `bard due` works without re-syncing (test_s1_03a_load_courses) |
+| NFR-02 Offline | search and upcoming work read only local files; the embedding model loads only from disk and is fetched only by `bard semantic download` (test_s3_13_semantic_search::test_loading_the_model_never_downloads_and_says_how_to_get_it); `load_courses()` rebuilds from disk so `bard due` works without re-syncing (test_s1_03a_load_courses) |
 | NFR-03 No re-download | test_s1_00_sync::test_unchanged_file_is_not_downloaded_twice; test_s2_c_file_work::test_a_second_sync_does_not_rewrite_the_md_of_a_file_that_has_not_changed |
-| NFR-04 Search < 1 s | test_s1_04_search::test_search_is_fast |
+| NFR-04 Search < 1 s | test_s1_04_search::test_search_is_fast; with search by meaning on, test_s3_13_semantic_search::test_hybrid_search_over_five_thousand_passages_is_under_one_second |
 | NFR-05 Local interface token | applies to the web page only (stdio MCP has no port) |
 | NFR-06 Token file owner-only | test_s1_01_connect::test_token_file_is_owner_only; the folder around it is owner-only too (test_s2_e_archive_private) |
 | NFR-07 Three systems | CI runs on Ubuntu, Windows and macOS; test_s1_00_sync::test_file_names_are_safe_on_windows; test_s3_14_setup schedules each OS through fakes |

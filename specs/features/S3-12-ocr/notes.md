@@ -2,7 +2,7 @@
 
 ## S3-12a OCR engine bake-off (2026-11-16, re-run 2026-11-30): decided 2026-11-30
 
-**Decision:** run both engines side by side and keep the better text per page. See "Team decision" at the end.
+**Decision (2026-11-30, replaced 2026-12-06):** run both engines side by side and keep the better text per page. See "Team decision" at the end. **Replaced on 2026-12-06** by one engine, Xiaomi-OCR-0, after a second bake-off on handwriting: see `bakeoff-2/notes.md` and the last section here.
 
 ### What was compared
 
@@ -171,3 +171,22 @@ What it confirms and what is new:
 - Images of text (S3-12d) are in Sprint 3.
 - Scans OCR could not read are remembered in `index.db` (`ocr_tried`), so they are not retried
   with both engines on every sync.
+
+## S3-12a round 2: handwriting (2026-12-05 to 06): decided 2026-12-06
+
+Round 1 used only printed pages, but most scans students need read are handwritten. Round 2
+ran 17 engines on handwritten pages with answer keys (`bakeoff-2/notes.md`). On all 172 GNHK
+pages: Xiaomi-OCR-0 87.5% word F1, GLM-OCR 88.7%, RapidOCR 59.4%, Tesseract about 10%.
+
+### Team decision (2026-12-06)
+
+- **One engine: Xiaomi-OCR-0** (0.9B, Apache-2.0), on the CPU with `transformers`. Tesseract,
+  RapidOCR and the two-engine pick are removed. GLM-OCR (MIT, about 1.7 times slower) is the
+  fallback if Xiaomi-OCR causes trouble.
+- **Accurate over fast:** about 20 to 45 s a page on a laptop CPU and about 4.5 GB of memory
+  while reading. The time limit goes to **1800 s** per file.
+- **torch is approved** as part of the `[ocr]` extra, and so is a **one-time model download**
+  (about 1.7 GB) by `bard ocr download`, never during a sync.
+- **On by default** once installed: no opt-in or quality setting.
+- The demo archive is built with OCR in the Dockerfile's first stage; the image Railway runs
+  carries neither torch nor the model.
