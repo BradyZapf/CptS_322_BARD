@@ -639,14 +639,80 @@ def test_after_the_warm_up_the_first_coverage_visit_reads_no_pdf(synced, pdf_rea
 def test_run_starts_the_warm_up_in_the_background(synced, monkeypatch):
     import bard_web.server as server_module
 
-    warmed: list[Path] = []
-    monkeypatch.setattr(server_module, "warm_file_status", warmed.append)
+    started: list[Path] = []
+    monkeypatch.setattr(server_module, "start_warm_up", started.append)
     server, _ = _client(synced)
     monkeypatch.setattr(server.app, "run", lambda **kwargs: None)
     server.run()
-    for thread in [t for t in __import__("threading").enumerate() if t.name == "bard-web-warm-up"]:
-        thread.join(timeout=5)
-    assert warmed == [server.storage_path]
+    assert started == [server.storage_path]
+
+
+@pytest.fixture
+def no_warm_up(monkeypatch):
+    """Each test starts with no background check and an empty cache, and leaves none behind."""
+    monkeypatch.setattr(browse, "_WARM_UP", None)
+    monkeypatch.setattr(browse, "_STATUS_CACHE", {})
+
+
+def test_the_warm_up_reads_the_pdfs_in_another_process(synced, no_warm_up, pdf_reads):
+    # In a thread, pure-Python PDF reading held the interpreter lock and slowed every other
+    # page from 0.02 s to 2 s. In its own process it cannot.
+    warm = browse.start_warm_up(synced)
+    assert warm.pid is not None and warm.pid != os.getpid()
+    assert warm.wait(60)
+    assert pdf_reads == []  # nothing was read in this (the page's) process
+    assert ("unreadable", SCANNED_REASON) in browse._STATUS_CACHE.values()
+    server, client = _client(synced)
+    assert SCANNED_REASON in _row(_get(server, client, "course/FAKE-101"), "scan")
+    assert pdf_reads == []  # the page used the answer it was handed
+
+
+def test_a_course_view_during_the_warm_up_waits_for_it_instead_of_reading(synced, no_warm_up,
+                                                                         pdf_reads, monkeypatch):
+    import threading
+
+    class Running:
+        def __init__(self) -> None:
+            self.done = threading.Event()
+
+        def wait(self, timeout=None):
+            return self.done.wait(timeout)
+
+    running = Running()
+    monkeypatch.setattr(browse, "_WARM_UP", running)
+    server, client = _client(synced)
+    result: list[str] = []
+    visit = threading.Thread(target=lambda: result.append(_get(server, client, "course/FAKE-101")))
+    visit.start()
+    visit.join(0.5)
+    assert visit.is_alive()  # waiting for the check's answers
+    scan = next((synced / "FAKE-101" / "files").glob("scan-*.pdf"))
+    info = scan.stat()
+    browse._STATUS_CACHE[(str(scan), info.st_size, info.st_mtime_ns)] = ("unreadable", "from the check")
+    running.done.set()
+    visit.join(5)
+    assert pdf_reads == [] and "from the check" in _row(result[0], "scan")
+
+
+def test_the_courses_and_due_pages_never_wait_for_the_warm_up(synced, no_warm_up, monkeypatch):
+    class Stuck:
+        def wait(self, timeout=None):
+            raise AssertionError("this page should not wait for the file check")
+
+    monkeypatch.setattr(browse, "_WARM_UP", Stuck())
+    server, client = _client(synced)
+    _get(server, client, "")
+    _get(server, client, "due")
+
+
+def test_a_warm_up_that_fails_leaves_the_page_reading_for_itself(synced, tmp_path, no_warm_up, pdf_reads):
+    not_a_folder = tmp_path / "not-a-folder"
+    not_a_folder.write_text("x", encoding="utf-8")
+    warm = browse.start_warm_up(not_a_folder)  # the check fails in its process
+    assert warm.wait(60)
+    server, client = _client(synced)
+    assert SCANNED_REASON in _row(_get(server, client, "course/FAKE-101"), "scan")
+    assert len(pdf_reads) == 1
 
 
 def test_a_warm_up_that_fails_never_raises(synced, monkeypatch):

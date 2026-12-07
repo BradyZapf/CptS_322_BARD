@@ -23,7 +23,6 @@ import html
 import mimetypes
 import re
 import secrets
-import threading
 from datetime import datetime, timezone
 from html.parser import HTMLParser
 from pathlib import Path
@@ -43,8 +42,8 @@ from bard_web.browse import (
     highlight_parts,
     kind_of_path,
     read_course_view,
+    start_warm_up,
     upcoming,
-    warm_file_status,
 )
 from bard_web.export import build_document, course_items
 
@@ -191,10 +190,10 @@ class WebServer:
     def run(self) -> None:
         """Start the development server (blocks).
 
-        First, check the archive's files in the background, so the first course view or
-        Coverage visit does not wait seconds for PDFs to be read (S3-11)."""
-        threading.Thread(target=warm_file_status, args=(self.storage_path,),
-                         name="bard-web-warm-up", daemon=True).start()
+        First, check the archive's files in a background process, so the first course view or
+        Coverage visit does not wait seconds for PDFs to be read, and no other page waits on
+        that check (S3-11)."""
+        start_warm_up(self.storage_path)
         self.app.run(host=self.host, port=self.port)
 
     # ------------------------------------------------------------------

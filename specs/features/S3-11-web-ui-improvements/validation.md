@@ -26,6 +26,10 @@ the layout the sync really writes.
   `test_the_loading_script_is_served_toggles_hidden_only_and_skips_file_links`,
   `test_after_the_warm_up_the_first_coverage_visit_reads_no_pdf`,
   `test_run_starts_the_warm_up_in_the_background`, `test_a_warm_up_that_fails_never_raises`,
+  `test_the_warm_up_reads_the_pdfs_in_another_process`,
+  `test_a_course_view_during_the_warm_up_waits_for_it_instead_of_reading`,
+  `test_the_courses_and_due_pages_never_wait_for_the_warm_up`,
+  `test_a_warm_up_that_fails_leaves_the_page_reading_for_itself`,
   `test_a_visit_during_the_warm_up_waits_for_a_file_instead_of_reading_it_again`,
   `test_if_the_reader_fails_a_waiting_visit_reads_the_file_itself`.
   The script's behaviour in a browser (the delay, Back, a file link, Ctrl-click) is checked by hand.
@@ -78,7 +82,8 @@ Checked by breaking the code on purpose and running the tests, then restoring it
   is removed exactly once before those checks, so it cannot hide another script)
 - the loading script tag removed -> 6 tests fail; the warm-up not started -> 1; a warm-up error
   not caught -> 1; the script writing markup -> 1; a visit reading a file the warm-up is
-  already reading -> 1
+  already reading -> 1; the check run in the page's own process -> 2; a visit not waiting for
+  the check -> 1; Courses waiting for the check -> 2; the check's answers dropped -> 1
 - marking every item as new -> 2 tests fail
 - ignoring the course filter -> 1 test fails
 - linking a file result to the binary instead of its text copy -> 1 test fails
