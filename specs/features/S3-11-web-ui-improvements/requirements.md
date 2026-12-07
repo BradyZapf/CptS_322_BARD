@@ -25,6 +25,13 @@ what the archive already holds; the sync is not changed (see "Known limits").
   layout that works at phone width. No inline `<style>` (the CSP blocks it).
 - Nothing is loaded from another site: no CDN fonts, stylesheets or scripts. The CSP stays
   `default-src 'self'`.
+- A slow page change shows "Loading…": when a link to another page or a form is used and the
+  next page takes more than a quarter of a second, a bar across the top says so, announced to
+  screen readers (`role="status"`). It comes from the page's own `static/js/loading.js`, which
+  only shows or hides an element in the layout, and it skips links that send a file (`/file/`,
+  `/export/`), new tabs and modified clicks. Without JavaScript the pages work as before.
+- When `bard-web` starts, it checks the archive's files in the background, so the first course
+  view or Coverage visit usually finds the answers ready. A failed check never stops the page.
 
 ### R2: Course list
 

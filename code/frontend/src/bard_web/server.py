@@ -30,6 +30,7 @@ import html
 import mimetypes
 import re
 import secrets
+import threading
 from datetime import datetime, timezone
 from html.parser import HTMLParser
 from pathlib import Path
@@ -51,6 +52,7 @@ from bard_web.browse import (
     kind_of_path,
     read_course_view,
     upcoming,
+    warm_file_status,
 )
 from bard_web.export import build_document, course_items
 from bard_web.sync_job import ALREADY_RUNNING, RUNNING, SCHEDULED_RUNNING, STARTED, SyncJob
@@ -211,7 +213,12 @@ class WebServer:
         return f"http://{self.host}:{self.port}/{self.secret}/"
 
     def run(self) -> None:
-        """Start the development server (blocks)."""
+        """Start the development server (blocks).
+
+        First, check the archive's files in the background, so the first course view or
+        Coverage visit does not wait seconds for PDFs to be read (S3-11)."""
+        threading.Thread(target=warm_file_status, args=(self.storage_path,),
+                         name="bard-web-warm-up", daemon=True).start()
         self.app.run(host=self.host, port=self.port)
 
     # ------------------------------------------------------------------

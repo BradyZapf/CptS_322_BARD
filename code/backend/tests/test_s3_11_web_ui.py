@@ -39,6 +39,14 @@ def _get(server: WebServer, client, path: str) -> str:
     return resp.data.decode()
 
 
+def _without_own_script(server: WebServer, body: str) -> str:
+    """The page with its one script, the loading indicator, removed (exactly once), so a check
+    for "<script" still catches any other script tag."""
+    own = f'<script src="/{server.secret}/static/js/loading.js" defer></script>'
+    assert body.count(own) == 1
+    return body.replace(own, "")
+
+
 def _local(when: datetime) -> str:
     """The date as the computer's own timezone shows it, worked out here, not by the page."""
     return when.astimezone().strftime(LOCAL_FORMAT)
@@ -440,7 +448,7 @@ def test_the_item_page_still_strips_script(synced):
     path = synced / "FAKE-202" / "pages" / "Evil-99.md"
     path.write_text("# Evil\n\n<p onclick=\"x()\">Hi</p><script>alert(1)</script>\n", encoding="utf-8")
     server, client = _client(synced)
-    body = _get(server, client, "item/FAKE-202/pages/Evil-99.md")
+    body = _without_own_script(server, _get(server, client, "item/FAKE-202/pages/Evil-99.md"))
     assert "<script" not in body and "onclick" not in body and "Hi" in body
 
 
@@ -534,7 +542,7 @@ def test_a_filter_that_removes_every_result_says_so(synced):
 
 def test_an_unknown_course_filter_is_ignored_not_trusted(synced):
     server, client = _client(synced)
-    body = _get(server, client, "search?q=midterm&course=%3Cscript%3E")
+    body = _without_own_script(server, _get(server, client, "search?q=midterm&course=%3Cscript%3E"))
     assert "2 results" in body and "<script" not in body
 
 
@@ -542,7 +550,7 @@ def test_highlighting_never_lets_html_through(archive):
     # S2-09: snippets stay escaped. Searching for "script" must mark the word, not make a tag.
     _seed(archive, "SEC-1", 1, "Trap", "Watch <script>alert(1)</script> and <b>bold</b> script here")
     server, client = _client(archive)
-    body = _get(server, client, "search?q=script")
+    body = _without_own_script(server, _get(server, client, "search?q=script"))
     assert "<script" not in body and "<b>bold" not in body
     assert "&lt;<mark>script</mark>&gt;" in body
     assert "<mark>script</mark> here" in body
@@ -595,3 +603,100 @@ def test_a_malformed_due_line_is_no_due_date(tmp_path):
     assert browse.due_date_of(md) is None
     md.write_text("# A\n\nDue: 2030-01-15T23:59:00\n", encoding="utf-8")  # no zone: UTC, as saved
     assert browse.due_date_of(md) == DUE
+
+
+# ---------------------------------------------------------------- loading indicator and warm-up
+
+
+def test_every_page_has_the_hidden_loading_indicator_and_its_script(synced):
+    server, client = _client(synced)
+    item = next((synced / "FAKE-101" / "assignments").glob("*.md")).relative_to(synced).as_posix()
+    for page in ("", "course/FAKE-101", f"item/{item}", "search?q=lab", "due", "coverage"):
+        html = _get(server, client, page)
+        assert re.search(r'<div id="page-loading"[^>]*role="status"[^>]*hidden>Loading', html), page
+        assert f'src="/{server.secret}/static/js/loading.js"' in html, page
+
+
+def test_the_loading_script_is_served_toggles_hidden_only_and_skips_file_links(synced):
+    server, client = _client(synced)
+    resp = client.get(f"/{server.secret}/static/js/loading.js")
+    assert resp.status_code == 200 and "javascript" in resp.content_type
+    js = resp.get_data(as_text=True)
+    assert "innerHTML" not in js and "insertAdjacentHTML" not in js and "document.write" not in js
+    assert "box.hidden = false" in js and "pageshow" in js
+    assert '"/file/"' in js and '"/export/"' in js  # these send a file; the page never unloads
+    assert resp.headers["Content-Security-Policy"] == "default-src 'self'"
+
+
+def test_after_the_warm_up_the_first_coverage_visit_reads_no_pdf(synced, pdf_reads):
+    browse.warm_file_status(synced)
+    assert len(pdf_reads) == 1  # the scan with no text copy, read once in the background
+    server, client = _client(synced)
+    assert SCANNED_REASON in _get(server, client, "coverage")
+    assert len(pdf_reads) == 1
+
+
+def test_run_starts_the_warm_up_in_the_background(synced, monkeypatch):
+    import bard_web.server as server_module
+
+    warmed: list[Path] = []
+    monkeypatch.setattr(server_module, "warm_file_status", warmed.append)
+    server, _ = _client(synced)
+    monkeypatch.setattr(server.app, "run", lambda **kwargs: None)
+    server.run()
+    for thread in [t for t in __import__("threading").enumerate() if t.name == "bard-web-warm-up"]:
+        thread.join(timeout=5)
+    assert warmed == [server.storage_path]
+
+
+def test_a_warm_up_that_fails_never_raises(synced, monkeypatch):
+    def broken(*args, **kwargs):
+        raise OSError("disk went away")
+
+    monkeypatch.setattr(browse, "all_course_views", broken)
+    browse.warm_file_status(synced)  # no exception
+
+
+def test_a_visit_during_the_warm_up_waits_for_a_file_instead_of_reading_it_again(synced, monkeypatch):
+    # Reading the same PDFs twice at once made the first Coverage visit twice as slow.
+    import threading
+
+    monkeypatch.setattr(browse, "_STATUS_CACHE", {})
+    started, release = threading.Event(), threading.Event()
+    reads: list[str] = []
+    original = CourseFile.check_still_readable
+
+    def slow(self, path):
+        reads.append(Path(path).name)
+        started.set()
+        release.wait(5)
+        return original(self, path)
+
+    monkeypatch.setattr(CourseFile, "check_still_readable", slow)
+    warm = threading.Thread(target=browse.warm_file_status, args=(synced,))
+    warm.start()
+    assert started.wait(5)  # the warm-up is reading the scan now
+    server, client = _client(synced)
+    result: list[str] = []
+    visit = threading.Thread(target=lambda: result.append(_get(server, client, "coverage")))
+    visit.start()
+    visit.join(0.5)
+    assert visit.is_alive()  # waiting for the warm-up's answer, not reading the file itself
+    release.set()
+    visit.join(5)
+    warm.join(5)
+    assert len(reads) == 1 and SCANNED_REASON in result[0]
+
+
+def test_if_the_reader_fails_a_waiting_visit_reads_the_file_itself(synced, monkeypatch):
+    import threading
+
+    monkeypatch.setattr(browse, "_STATUS_CACHE", {})
+    scan = next((synced / "FAKE-101" / "files").glob("scan-*.pdf"))
+    info = scan.stat()
+    key = (str(scan), info.st_size, info.st_mtime_ns)
+    gone = threading.Event()
+    monkeypatch.setitem(browse._STATUS_IN_FLIGHT, key, gone)  # someone is "reading" it
+    threading.Timer(0.2, lambda: (browse._STATUS_IN_FLIGHT.pop(key), gone.set())).start()
+    status = browse._file_status(scan, scan.with_name(scan.name + ".md"))  # their read failed
+    assert status == ("unreadable", SCANNED_REASON)

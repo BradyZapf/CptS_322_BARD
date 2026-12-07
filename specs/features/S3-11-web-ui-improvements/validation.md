@@ -21,6 +21,14 @@ the layout the sync really writes.
   `test_nothing_is_loaded_from_another_site`, `test_static_files_are_refused_without_the_secret`,
   `test_the_export_page_loads_its_script_from_the_static_folder`,
   `test_every_template_and_static_file_is_packaged`
+- R1 loading indicator and background check ->
+  `test_every_page_has_the_hidden_loading_indicator_and_its_script`,
+  `test_the_loading_script_is_served_toggles_hidden_only_and_skips_file_links`,
+  `test_after_the_warm_up_the_first_coverage_visit_reads_no_pdf`,
+  `test_run_starts_the_warm_up_in_the_background`, `test_a_warm_up_that_fails_never_raises`,
+  `test_a_visit_during_the_warm_up_waits_for_a_file_instead_of_reading_it_again`,
+  `test_if_the_reader_fails_a_waiting_visit_reads_the_file_itself`.
+  The script's behaviour in a browser (the delay, Back, a file link, Ctrl-click) is checked by hand.
 - R2 course list (Gherkin 1) -> `test_course_list_shows_code_item_count_and_last_sync`,
   `test_a_course_with_nothing_the_sync_rewrites_says_last_sync_unknown`,
   `test_hidden_folders_are_not_courses`,
@@ -66,6 +74,11 @@ the layout the sync really writes.
 Checked by breaking the code on purpose and running the tests, then restoring it:
 
 - highlighting without escaping -> 2 tests fail
+- a coursework `<script>` kept by the sanitiser -> 5 tests fail (the page's own loading script
+  is removed exactly once before those checks, so it cannot hide another script)
+- the loading script tag removed -> 6 tests fail; the warm-up not started -> 1; a warm-up error
+  not caught -> 1; the script writing markup -> 1; a visit reading a file the warm-up is
+  already reading -> 1
 - marking every item as new -> 2 tests fail
 - ignoring the course filter -> 1 test fails
 - linking a file result to the binary instead of its text copy -> 1 test fails

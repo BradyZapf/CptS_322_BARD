@@ -199,6 +199,9 @@ def _sync_times(course_dir: Path) -> tuple[datetime | None, datetime | None]:
 # that appears later is seen before the cache is asked.
 _STATUS_CACHE: dict[tuple[str, int, int], tuple[str, str]] = {}
 _STATUS_CACHE_LOCK = threading.Lock()
+# Files being read right now. The background warm-up and a page visit often reach the same file
+# together; the second waits for the first's answer instead of reading the file again.
+_STATUS_IN_FLIGHT: dict[tuple[str, int, int], threading.Event] = {}
 
 
 def _file_status(path: Path, text_path: Path) -> tuple[str, str]:
@@ -217,13 +220,26 @@ def _file_status(path: Path, text_path: Path) -> tuple[str, str]:
     with _STATUS_CACHE_LOCK:
         if key in _STATUS_CACHE:
             return _STATUS_CACHE[key]
-    probe = CourseFile(item_id=0, title=path.name, course_code="")
-    probe.check_still_readable(path)
-    status = ((str(FileStatus.UNREADABLE), probe.status_reason)
-              if probe.status == FileStatus.UNREADABLE else ("", ""))
-    with _STATUS_CACHE_LOCK:
-        _STATUS_CACHE[key] = status
-    return status
+        reading = _STATUS_IN_FLIGHT.get(key)
+        if reading is None:
+            _STATUS_IN_FLIGHT[key] = threading.Event()
+    if reading is not None:
+        reading.wait()
+        with _STATUS_CACHE_LOCK:
+            if key in _STATUS_CACHE:
+                return _STATUS_CACHE[key]
+        return _file_status(path, text_path)  # the other reader failed: try it here
+    try:
+        probe = CourseFile(item_id=0, title=path.name, course_code="")
+        probe.check_still_readable(path)
+        status = ((str(FileStatus.UNREADABLE), probe.status_reason)
+                  if probe.status == FileStatus.UNREADABLE else ("", ""))
+        with _STATUS_CACHE_LOCK:
+            _STATUS_CACHE[key] = status
+        return status
+    finally:
+        with _STATUS_CACHE_LOCK:
+            _STATUS_IN_FLIGHT.pop(key).set()
 
 
 def read_course_view(storage: Path, code: str, seen: dict[str, datetime] | None = None,
@@ -312,6 +328,16 @@ def all_course_views(storage: Path, check_files: bool = False) -> list[CourseVie
     seen = first_seen_times(storage)
     return [read_course_view(storage, code, seen, check_files) for code in course_folders(storage)
             if not code.startswith(".")]
+
+
+def warm_file_status(storage: Path) -> None:
+    """Check every file once in the background, so the first course view or Coverage visit
+    finds the answers already remembered. Never raises: a failed warm-up only means the first
+    visit does the reading itself."""
+    try:
+        all_course_views(storage, check_files=True)
+    except Exception:  # noqa: BLE001 - anything at all; the page works without it
+        pass
 
 
 def upcoming(storage: Path, now: datetime) -> list[tuple[CourseView, ItemView]]:
