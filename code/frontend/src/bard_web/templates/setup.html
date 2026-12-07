@@ -1,0 +1,109 @@
+{% extends "base.html" %}
+{# S3-10 (f): first-run setup on S3-14's backend. Scan the courses (in the background), choose
+   courses and parts with a running total, and turn automatic sync on or off. Works without
+   JavaScript (reload to see the scan go on); setup.js only adds courses as they arrive and
+   updates the total as boxes are ticked. #}
+{% block content %}
+<h1>Setup</h1>
+{% if not available %}
+<p>Setup is not available on this page. On your own computer, start BARD's page with
+<code>bard-web</code>, or run <code>python -m bard setup</code>.</p>
+{% else %}
+{% if note %}<p class="notice" role="status">{{ note }}</p>{% endif %}
+{% if problem %}<p class="status-reason" role="alert">{{ problem }}</p>{% endif %}
+<p class="muted">Choose which courses and which kinds of coursework a sync downloads.
+BARD only reads from Canvas; it never changes anything there.</p>
+{% if not connected %}
+<p class="status-reason">Not connected to Canvas yet. Run <code>python -m bard connect</code>,
+then reload this page.</p>
+{% endif %}
+
+<section class="setup-section" aria-labelledby="setup-courses-h">
+  <h2 id="setup-courses-h">Your courses</h2>
+  <form class="setup-scan" method="post" action="{{ base }}/setup/scan">
+    <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+    <button type="submit"{% if scanning or not connected %} disabled{% endif %}>{% if done %}Scan again{% else %}Scan my courses{% endif %}</button>
+  </form>
+  <p class="muted">BARD looks through every course the way a sync does, without downloading
+  anything, to count its files. With many courses this takes a few minutes.</p>
+
+  <div id="setup-scan" data-status-url="{{ base }}/setup/status" data-state="{{ snapshot.state }}"
+       data-next="{{ snapshot.next }}">
+    <p id="setup-state" role="status" aria-live="polite">
+      {%- if scanning %}Scanning&#8230; {{ snapshot.next }} of {{ snapshot.count or "?" }} courses so far.
+      {%- elif snapshot.state == "failed" %}The scan stopped.
+      {%- elif snapshot.state == "idle" %}BARD has not looked at your courses since this page started.
+      {%- endif -%}
+    </p>
+    {% if snapshot.message %}<p class="status-reason">{{ snapshot.message }}</p>{% endif %}
+    {% if scanning %}
+    <ul id="setup-progress" class="setup-progress">
+      {% for row in snapshot.courses %}<li>{{ row.code }}: {% if row.reason %}unknown ({{ row.reason }}){% else %}{{ row.file_count }} files, {{ row.size }}{% endif %}</li>{% endfor %}
+    </ul>
+    <noscript><p class="muted">Reload this page to see more courses.</p></noscript>
+    {% endif %}
+  </div>
+
+  {% if done %}
+  <form id="setup-choices" class="setup-choices" method="post" action="{{ base }}/setup/save"
+        data-total-url="{{ base }}/setup/total">
+    <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+    <fieldset>
+      <legend>Which courses</legend>
+      <label for="scope-all"><input id="scope-all" type="radio" name="scope" value="all"{% if scope == "all" %} checked{% endif %}>
+        All my current courses (a new term's courses are picked up by themselves)</label>
+      <label for="scope-chosen"><input id="scope-chosen" type="radio" name="scope" value="chosen"{% if scope == "chosen" %} checked{% endif %}>
+        Only the courses I tick below</label>
+    </fieldset>
+    {% for term, rows in terms %}
+    <h3>{{ term }}</h3>
+    <table class="setup-courses">
+      <thead><tr><th scope="col">Course</th><th scope="col">Files</th><th scope="col">Size</th><th scope="col">Time</th></tr></thead>
+      <tbody>
+      {% for row in rows %}
+        <tr>
+          <td><label for="course-{{ row.course_id }}"><input id="course-{{ row.course_id }}" type="checkbox" name="course" value="{{ row.course_id }}"
+            {%- if row.course_id in ticked or (scope == "all" and row.current) %} checked{% endif %}>
+            {{ row.code }} <span class="muted">{{ row.name }}</span>{% if row.current %} <span class="tag">Current</span>{% endif %}</label></td>
+          {% if row.reason %}
+          <td colspan="3" class="status-reason">Unknown: {{ row.reason }}</td>
+          {% else %}
+          <td>{{ row.file_count }}</td><td>{{ row.size }}</td><td>{{ row.time or "-" }}</td>
+          {% endif %}
+        </tr>
+      {% endfor %}
+      </tbody>
+    </table>
+    {% endfor %}
+    <fieldset>
+      <legend>What to download</legend>
+      {% for value, label in parts %}
+      <label for="part-{{ value }}"><input id="part-{{ value }}" type="checkbox" name="part" value="{{ value }}"{% if value in chosen_parts %} checked{% endif %}> {{ label }}</label>
+      {% endfor %}
+    </fieldset>
+    <p class="muted">Times are rough: they assume about 1 MB a second.</p>
+    <p id="setup-total" class="setup-total" role="status" aria-live="polite">{{ total }}</p>
+    <button type="submit">Save choices</button>
+  </form>
+  {% endif %}
+</section>
+
+<section class="setup-section" aria-labelledby="setup-schedule-h">
+  <h2 id="setup-schedule-h">Automatic sync</h2>
+  <p>Now: <strong id="schedule-now">{{ schedule_now }}</strong></p>
+  {% if schedule_line %}<p class="{{ 'notice' if schedule_worked else 'status-reason' }}" role="status">{{ schedule_line }}</p>{% endif %}
+  <p class="muted">Your computer's own scheduler runs the same read-only sync, with the choices
+  above, even when this page is closed. A run missed while the computer was off happens when it
+  is next on.</p>
+  <form class="setup-schedule" method="post" action="{{ base }}/setup/schedule">
+    <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+    <label for="schedule-every">Sync automatically
+      <select id="schedule-every" name="every">
+        {% for value, label in schedules %}<option value="{{ value }}"{% if value == schedule_saved %} selected{% endif %}>{{ label }}</option>{% endfor %}
+      </select></label>
+    <button type="submit">Save schedule</button>
+  </form>
+</section>
+<script src="{{ url_for('static', filename='js/setup.js') }}"></script>
+{% endif %}
+{% endblock %}

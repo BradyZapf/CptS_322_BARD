@@ -34,6 +34,33 @@ FakeCanvas; the scheduler lock lives in a throwaway home.
   `test_the_lock_is_held_during_the_sync_and_released_after`,
   `test_a_crash_ends_the_job_releases_the_lock_and_says_so`
 
+- R3 setup from the page (slice f, `test_s3_10_web_setup.py`) ->
+  scan: `test_scanning_lists_every_term_with_each_courses_file_count`,
+  `test_courses_appear_while_the_scan_is_still_running`,
+  `test_a_second_press_while_scanning_does_not_start_another`, `test_the_scan_never_downloads_a_file`;
+  when it cannot run: `test_not_connected_disables_the_scan_and_says_how_to_connect`,
+  `test_a_rejected_token_says_how_to_replace_it_and_never_shows_it`,
+  `test_canvas_out_of_reach_says_so_plainly`,
+  `test_a_crash_ends_the_scan_with_a_plain_message_and_no_details`;
+  choose and save: `test_saving_chosen_courses_and_parts_writes_them_and_keeps_the_token`,
+  `test_all_current_courses_saves_the_default_that_follows_new_terms`,
+  `test_a_choice_that_cannot_be_saved_saves_nothing_and_says_why` (4 cases),
+  `test_choosing_courses_before_any_scan_asks_for_a_scan_first`,
+  `test_saving_without_a_connection_says_to_connect`, `test_saving_keeps_the_automatic_sync_setting`,
+  `test_the_next_sync_uses_the_choices_saved_on_the_page`;
+  running total: `test_the_running_total_is_s3_14s_total_for_the_ticked_courses`,
+  `test_a_course_that_could_not_be_counted_makes_the_total_a_lower_bound`,
+  `test_size_and_time_read_like_a_person_would_say_them`;
+  automatic sync: `test_turning_automatic_sync_on_and_off_from_the_page`,
+  `test_the_page_and_the_cli_say_the_same_about_the_schedule`,
+  `test_a_scheduler_failure_is_shown_and_nothing_is_recorded`, `test_an_unknown_schedule_is_refused`,
+  `test_the_schedule_message_shows_only_right_after_a_change`;
+  safe: `test_a_setup_action_without_the_csrf_token_is_refused`,
+  `test_a_setup_action_from_another_site_is_refused`, `test_a_setup_action_without_the_secret_is_refused`,
+  `test_no_setup_without_a_local_user`, `test_a_setup_action_answers_only_post`,
+  `test_no_setup_response_contains_the_token`, `test_a_course_name_with_markup_is_shown_as_text`,
+  `test_the_setup_script_writes_text_never_html`, `test_the_header_and_the_sync_page_link_to_setup`
+
 The Gherkin scenarios "Connect from the page" and "Erase from the page" belong to slices (b)
 and (e) and are not tested yet.
 
@@ -46,3 +73,6 @@ Checked by opening each hole on purpose and running the tests, then restoring th
 - POST allowed on every route -> 3 tests fail
 - the public demo given a sync -> 1 test fails
 - no scheduler lock -> 2 tests fail
+- slice (f), each against `test_s3_10_web_setup.py`: no CSRF check -> 3 fail; no Origin check ->
+  3 fail; the public demo given Setup -> 2 fail; forged course ids accepted -> 1 fails; the
+  running total not from `total_for` -> 2 fail; saving drops the schedule setting -> 1 fails

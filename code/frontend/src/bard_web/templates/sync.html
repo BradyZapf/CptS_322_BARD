@@ -9,7 +9,7 @@
 {% else %}
 {% if note %}<p class="notice" role="status">{{ note }}</p>{% endif %}
 <p class="muted">Downloads new and changed coursework from Canvas, using the courses and parts
-you chose in setup. BARD only reads from Canvas; it never changes anything there.</p>
+you chose in <a href="{{ base }}/setup">Setup</a>. BARD only reads from Canvas; it never changes anything there.</p>
 {% if not connected %}
 <p class="status-reason">Not connected to Canvas yet. Run <code>python -m bard connect</code>,
 then reload this page.</p>

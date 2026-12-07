@@ -41,6 +41,33 @@ every later action reuses. No new dependency, no Canvas write, no change to what
 - **No UML change.** The page plays the `SyncCourseworkUI` boundary role the CLI plays; the
   sequence from `SyncCoursework` on is unchanged.
 
+## Slice (f): setup from the page
+
+Based on slice (c): it reuses the action rules, the CSRF token and `WebServer(user=...)`.
+
+- `code/backend/src/bard/cli.py`: move the body of `set_schedule` into
+  `change_schedule(user, every) -> (worked, line)`, which `set_schedule` prints. What the CLI
+  prints is unchanged; a damaged config when turning the schedule off now gives the "Could not
+  change the sync schedule" line instead of a traceback (it also catches `ValueError`).
+- `code/frontend/src/bard_web/setup_job.py` (new): `SetupJob`, one background scan at a time
+  through `setup.available_courses` and `setup.scan_courses`, keeping each course as it is
+  counted; `size_text` and `time_text` for the page.
+- `code/frontend/src/bard_web/server.py`: the Setup page, its three action routes (added to
+  `_ACTION_PATHS`), the status and running-total routes, and a Setup link in the header.
+- `code/frontend/src/bard_web/templates/setup.html`, `static/js/setup.js` (new),
+  `templates/sync.html` (a link to Setup), `static/css/style.css` (a few setup styles).
+- `code/backend/tests/test_s3_10_web_setup.py` (new), `docs/TraceabilityMatrix.md` (the S3-10
+  row names it).
+
+Choices:
+
+- **The running total is asked from the server**, not worked out in the script, so it is
+  S3-14's `total_for` and the page cannot disagree with the CLI.
+- **No speed probe on the page yet**: it is a real download that needs consent (see Known
+  limits). Without it the scan reads only.
+- **Only scanned ids are saved**: the form is checked against the last scan, never trusted.
+- **No UML change**, as for (c): the page plays the setup boundary role the CLI plays.
+
 ## Rollback
 
 Revert the pull request. `run_sync` can stay: the CLI prints the same either way.
