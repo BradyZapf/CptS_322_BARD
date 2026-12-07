@@ -6,9 +6,11 @@
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>{{ title }} - {{ app_name }}</title>
   <link rel="stylesheet" href="{{ url_for('static', filename='css/style.css') }}">
+  <script src="{{ url_for('static', filename='js/loading.js') }}" defer></script>
 </head>
 <body>
 <a class="skip-link" href="#main">Skip to content</a>
+<div id="page-loading" class="page-loading" role="status" aria-live="polite" hidden>Loading…</div>
 <header class="site-header">
   <div class="bar">
     <a class="brand" href="{{ base }}/">{{ app_name }}</a>
