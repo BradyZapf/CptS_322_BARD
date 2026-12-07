@@ -37,6 +37,10 @@ the layout the sync really writes.
   `test_a_corrupt_first_seen_value_is_skipped_not_fatal`,
   `test_modules_are_collapsible_and_long_courses_start_collapsed`,
   `test_a_title_with_markup_is_shown_once_escaped`
+- R3 speed: a PDF is read for its status only where status is shown, once per page run ->
+  `test_the_course_list_due_and_item_pages_never_read_a_pdf`,
+  `test_a_file_is_read_once_then_remembered_until_it_changes`,
+  `test_a_text_copy_that_appears_later_clears_the_status`
 - R4 item view -> `test_an_assignment_shows_its_type_due_date_and_module_in_the_breadcrumb`,
   `test_a_text_copy_links_back_to_its_original`,
   `test_opening_an_original_as_an_item_sends_you_to_the_file`,

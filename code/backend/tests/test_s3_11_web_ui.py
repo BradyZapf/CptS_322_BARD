@@ -19,7 +19,7 @@ import pytest
 from bard_web import browse
 from bard_web.server import WebServer
 
-from bard.models import SCANNED_REASON, Page
+from bard.models import SCANNED_REASON, CourseFile, Page
 from bard.search_index import SearchIndex
 from bard.user import User
 from fakes import FIRST_SEEN, FakeCanvas, scanned_pdf, text_pdf
@@ -287,6 +287,54 @@ def test_an_unreadable_file_shows_the_reason_the_sync_gave(synced):
     row = _row(_get(server, client, "course/FAKE-101"), "scan")
     assert '<span class="tag status">unreadable</span>' in row
     assert SCANNED_REASON in row
+
+
+@pytest.fixture
+def pdf_reads(monkeypatch):
+    """Count how often the page reads a PDF or Word file to check it, with a fresh cache."""
+    monkeypatch.setattr(browse, "_STATUS_CACHE", {})
+    calls: list[str] = []
+    original = CourseFile.check_still_readable
+
+    def counting(self, path):
+        calls.append(Path(path).name)
+        return original(self, path)
+
+    monkeypatch.setattr(CourseFile, "check_still_readable", counting)
+    return calls
+
+
+def test_the_course_list_due_and_item_pages_never_read_a_pdf(synced, pdf_reads):
+    # They show no file status, so reading every PDF there only made them slow.
+    server, client = _client(synced)
+    path = next((synced / "FAKE-101" / "assignments").glob("*.md")).relative_to(synced).as_posix()
+    for page in ("", "due", f"item/{path}"):
+        _get(server, client, page)
+    assert pdf_reads == []
+
+
+def test_a_file_is_read_once_then_remembered_until_it_changes(synced, pdf_reads):
+    server, client = _client(synced)
+    first = _get(server, client, "course/FAKE-101")
+    assert len(pdf_reads) == 1 and pdf_reads[0].startswith("scan")  # the PDF with no text copy
+    second = _get(server, client, "course/FAKE-101")
+    _get(server, client, "coverage")
+    assert len(pdf_reads) == 1  # remembered, and still shown the same
+    assert SCANNED_REASON in _row(first, "scan") and SCANNED_REASON in _row(second, "scan")
+
+    scan = next((synced / "FAKE-101" / "files").glob("scan-*.pdf"))
+    later = scan.stat().st_mtime + 60
+    os.utime(scan, (later, later))  # re-downloaded: read it again
+    _get(server, client, "course/FAKE-101")
+    assert len(pdf_reads) == 2
+
+
+def test_a_text_copy_that_appears_later_clears_the_status(synced, pdf_reads):
+    server, client = _client(synced)
+    assert "unreadable" in _row(_get(server, client, "course/FAKE-101"), "scan")
+    scan = next((synced / "FAKE-101" / "files").glob("scan-*.pdf"))
+    scan.with_name(scan.name + ".md").write_text("Now readable.", encoding="utf-8")
+    assert "unreadable" not in _row(_get(server, client, "course/FAKE-101"), "scan")
 
 
 def test_a_pdf_links_to_both_the_original_and_its_text_copy(synced):

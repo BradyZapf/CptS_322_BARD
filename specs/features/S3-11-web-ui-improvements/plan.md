@@ -43,6 +43,10 @@ its item list would put classmates' replies in exports (#74's decision, not this
   or `#` still links correctly.
 - **Dates** use the computer's timezone (`astimezone()`), the same as `due` and
   `Assignment.due_local()`, with the timezone's name after the time.
+- **Unreadable-file check.** It reads the whole PDF or Word file, so only the course view and
+  Coverage run it, and each answer is remembered until the file's size or time changes. On a
+  real 6-course archive with 105 PDFs lacking text copies, the course list and Due next went from
+  about 7.5 s to 0.02 s; Coverage costs that once per page run.
 - **Last sync and "new"** are worked out from file times and first-seen times, as requirements.md
   "Known limits" describes. The page never writes to `index.db`; it opens it read-only.
 
