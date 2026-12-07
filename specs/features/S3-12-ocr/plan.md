@@ -73,7 +73,7 @@ From 2026-12-06, after the round-2 bake-off (most scans students need read are h
 
 ## S3-12c Optional, no repeat work, limits
 
-- `check_still_readable(self, path, ocr=None, tried="", on_ocr=None) -> bool`. **The trap:** on
+- `check_still_readable(self, path, ocr=None, tried="", on_ocr=None, pages_not_read="") -> bool`. **The trap:** on
   the unchanged-file branch this re-runs `_read_text`, which still says `SCANNED_REASON` for a
   scan OCR'd last time. Fix: if the .md beside it starts with `OCR_HEADER`, the file stays
   `SAVED` with `OCR_REASON` and OCR is not called. It now returns `True` when it wrote a new
@@ -82,6 +82,11 @@ From 2026-12-06, after the round-2 bake-off (most scans students need read are h
 - **Remembering a tried file.** `ocr_tried` in `index.db` (`path`, modified time, reason),
   written by the sync and read by `check_still_readable`. If the row's time matches, OCR is not
   called. Losing the table costs one more try per bad file. Erase already removes `index.db`.
+- **Unchanged PDFs are not re-read (NFR-03, #110).** A PDF or Word file with a non-empty .md is
+  not opened again on an unchanged sync, as on main. The only PDFs opened again are those the sync
+  remembered as saved with pages not read (`pages_not_read` table in `index.db`, same shape as
+  `ocr_tried`), or where OCR failed: to list the missing pages again, or to OCR them once OCR is
+  turned on.
 - **Turning OCR on later.** A scan saved while OCR was off is OCR'd once on the first sync with
   OCR, then indexed.
 - `MissingOcr`: the reason is `SCANNED_REASON + "; " + hint`.
@@ -107,7 +112,10 @@ From 2026-12-06, after the round-2 bake-off (most scans students need read are h
   `[ocr]` extra and the model (`python -m bard ocr download`, cached with `actions/cache` under a
   key naming the model revision). `BARD_REQUIRE_OCR=1` turns a missing model into a failure, so
   the real-model tests run on all three systems.
-- `src/bard/search_index.py`: the `ocr_tried` table.
+- `src/bard/search_index.py`: the `ocr_tried` and `pages_not_read` tables, written through the
+  sync's batch connection (`_open()`).
+- `src/bard/ai_connector.py` (review of #103): `read_document` reads an OCR'd image through its
+  .md, like a PDF. An image with no .md is still `saved`, never `unreadable`.
 - `Dockerfile`: two stages. The first installs torch (CPU index) and `.[ocr]`, runs
   `bard ocr download` and builds the demo archive. The second, the image Railway runs, installs
   only `.` and copies the archive in, so it carries no torch or model.

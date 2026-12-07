@@ -25,6 +25,8 @@ from bard.ocr import (
     LazyEngine,
     MissingOcr,
     OcrReader,
+    PageTooLong,
+    check_finished,
     count_words,
     plain_markdown,
     render_scale,
@@ -177,6 +179,30 @@ def test_a_page_the_engine_could_not_finish_in_time_says_so(tmp_path):
     path = _scan_with_pages(tmp_path, 1)
     reader = OcrReader(FakeEngine("xiaomi-ocr", error=TimeoutError("OCR timeout")), max_seconds=30)
     assert reader.read_pdf(path, [0]) == (None, "OCR took longer than the 30 s limit")
+
+
+def test_a_page_that_ends_with_an_end_token_is_finished():
+    check_finished([5, 6, 2], eos={2}, max_new_tokens=3)  # exactly at the cap, but it ended
+
+
+def test_a_page_cut_off_at_exactly_the_token_cap_is_not_saved_as_whole():
+    # Review of #103: 2048 tokens with no end token passed the old check and was saved cut off.
+    with pytest.raises(PageTooLong):
+        check_finished([5, 6, 7], eos={2}, max_new_tokens=3)
+
+
+def test_a_page_cut_off_before_the_cap_ran_out_of_time():
+    with pytest.raises(TimeoutError):
+        check_finished([5, 6], eos={2}, max_new_tokens=3)
+    with pytest.raises(TimeoutError):
+        check_finished([], eos={2}, max_new_tokens=3)
+
+
+def test_a_page_too_long_to_read_says_so(tmp_path):
+    path = _scan_with_pages(tmp_path, 1)
+    reader = OcrReader(FakeEngine("xiaomi-ocr", error=PageTooLong("2048 tokens")))
+    assert reader.read_pdf(path, [0]) == (
+        None, "OCR stopped: a page has more text than it can read in one go")
 
 
 def test_a_pdf_ocr_cannot_open_is_a_reason(tmp_path):
@@ -438,6 +464,14 @@ def test_real_engine_stops_when_the_time_runs_out(real_engine):
 
     with pytest.raises(TimeoutError):
         real_engine.read_image(drawn_text_image("A page that cannot be read in 1 ms"), timeout=0.001)
+
+
+def test_real_engine_refuses_a_page_cut_off_by_the_token_cap(real_engine, monkeypatch):
+    from fakes import drawn_text_image
+
+    monkeypatch.setattr(ocr, "MAX_NEW_TOKENS", 3)  # far fewer than this page needs
+    with pytest.raises(PageTooLong):
+        real_engine.read_image(drawn_text_image("Greenhouse lab moved to Thursday"), timeout=600)
 
 
 # ---------------------------------------------------------------- CourseFile with OCR
@@ -758,6 +792,36 @@ def test_a_mixed_pdf_with_scanned_pages_not_read_is_listed_on_every_sync(fc, arc
         ((what, reason),) = report.missed
         assert what == "mixed.pdf" and reason.startswith(f"1 of 2 pages not read: {why}")
     assert found(archive, "photosynthesis") == ["FAKE-101 / mixed.pdf"]  # the typed page is kept
+
+
+def test_turning_ocr_on_later_reads_the_scanned_pages_of_an_unchanged_mixed_pdf(fc, archive):
+    fc.course(1).file("mixed.pdf", mixed_pdf("Typed page about photosynthesis"))
+    assert ocr_sync(fc, archive, MissingOcr()).missed  # saved with the scanned page not read
+    fake = FakeOcr()
+
+    report = ocr_sync(fc, archive, fake)
+
+    assert len(fake.calls) == 1 and not report.missed
+    assert found(archive, "Sloan pencil") == ["FAKE-101 / mixed.pdf"]
+
+
+@pytest.mark.parametrize("engine", [FakeOcr(), MissingOcr()], ids=["ocr", "no-ocr"])
+def test_an_unchanged_typed_pdf_is_not_read_again_with_ocr_wired_in(fc, archive, monkeypatch, engine):
+    # NFR-03 (#110): re-extracting every saved PDF was half of an unchanged sync's time. OCR
+    # must not bring that back: only PDFs saved with pages not read are opened again.
+    from bard import models
+
+    fc.course(1).file("notes.pdf", text_pdf("Readable notes about osmosis"))
+    ocr_sync(fc, archive, engine)
+    opened = []
+    real = models._pdf_pages
+    monkeypatch.setattr(models, "_pdf_pages", lambda path: opened.append(path) or real(path))
+
+    report = ocr_sync(fc, archive, engine)
+
+    assert opened == []
+    assert not report.missed
+    assert file_item(report, "notes.pdf").status_reason == "unchanged since the last sync"
 
 
 def test_with_no_ocr_given_a_mixed_pdf_is_not_listed_as_in_s2_11(fc, archive):

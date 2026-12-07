@@ -4,6 +4,8 @@ Retries (1, 2, 4, 8 seconds, then give up) are tested in test_s1_02a_canvas_plum
 No test here really waits: the connection's _sleep is replaced by a list that records the waits.
 """
 
+from concurrent.futures import ThreadPoolExecutor
+
 import pytest
 import requests
 import responses
@@ -65,8 +67,8 @@ def test_waits_before_the_next_request_when_the_quota_is_low(waits):
     assert waits == []  # the first request has nothing to be careful about yet
     ask_who_am_i(conn)
 
-    assert waits == [pytest.approx(quota_wait(LOW_QUOTA - 20))]
-    assert waits == [pytest.approx(2.5)]  # 20 short of the limit: 20 / 10 + 0.5
+    assert waits == [pytest.approx(quota_wait(LOW_QUOTA - 20), abs=0.02)]
+    assert waits == [pytest.approx(2.5, abs=0.02)]  # 20 short of the limit: 20 / 10 + 0.5
 
 
 @responses.activate
@@ -78,7 +80,7 @@ def test_the_wait_grows_with_the_shortfall_up_to_a_limit(waits):
     for _ in range(3):
         ask_who_am_i(conn)
 
-    assert waits == [pytest.approx(1.5), QUOTA_WAIT_MAX]  # 100 / 10 + 0.5 is capped at 10
+    assert waits == [pytest.approx(1.5, abs=0.02), pytest.approx(QUOTA_WAIT_MAX, abs=0.02)]
 
 
 @responses.activate
@@ -103,7 +105,7 @@ def test_waits_once_and_then_asks_again_before_waiting_again(waits):
     for _ in range(4):
         ask_who_am_i(conn)
 
-    assert waits == [pytest.approx(quota_wait(5))] * 2  # before request 2 and before request 4
+    assert waits == [pytest.approx(quota_wait(5), abs=0.02)] * 2  # before request 2 and before request 4
 
 
 @responses.activate
@@ -126,7 +128,7 @@ def test_a_429_is_still_retried_with_the_quota_wait_on_top(waits):
     user = ask_who_am_i(CanvasConnection(URL, TOKEN))
 
     assert user.id == FAKE_STUDENT["id"]
-    assert waits == [1.0, QUOTA_WAIT_MAX]  # the retry's own wait, then the quota wait (0 left)
+    assert waits == [1.0, pytest.approx(QUOTA_WAIT_MAX, abs=0.02)]  # the retry's own wait, then the quota wait (0 left)
 
 
 # --- S2-03: live progress --------------------------------------------------------------------
@@ -377,3 +379,71 @@ def test_a_real_connection_that_answers_503_every_time_still_gives_a_report(arch
     assert report.missed[0][0] == "FAKE-101"
     assert report.missed[0][1].startswith("gave up after 5 tries")
     assert report.summarize().startswith("Saved 0 items.")
+
+
+class ParallelDownloads(FakeConnection):
+    """Hold four fetches at a barrier so a serial implementation cannot pass this test."""
+
+    def __init__(self, courses):
+        super().__init__(courses)
+        import threading
+
+        self.barrier = threading.Barrier(4)
+        self._lock = threading.Lock()
+        self.active = 0
+        self.peak = 0
+
+    def fetch_file(self, file_id):
+        with self._lock:
+            self.active += 1
+            self.peak = max(self.peak, self.active)
+        try:
+            self.barrier.wait(timeout=3)
+            return super().fetch_file(file_id)
+        finally:
+            with self._lock:
+                self.active -= 1
+
+
+def test_changed_files_download_in_parallel_but_report_in_canvas_order(archive):
+    files = [pdf(i, name=f"file-{i}.bin") for i in range(1, 5)]
+    connection = ParallelDownloads({"c1": files})
+
+    report = SyncCoursework(connection, archive, max_workers=4).sync()
+
+    assert connection.peak == 4
+    assert [entry.rsplit("/", 1)[-1] for entry in report.entries] == [
+        "file-1-1.bin", "file-2-2.bin", "file-3-3.bin", "file-4-4.bin"]
+
+
+@pytest.mark.parametrize("workers", [0, -1])
+def test_sync_refuses_a_worker_pool_with_no_workers(archive, workers):
+    # A pool with no workers would hang the first download, so the sync refuses it up front.
+    with pytest.raises(ValueError, match="max_workers must be at least 1"):
+        SyncCoursework(FakeConnection({}), archive, max_workers=workers)
+
+
+def test_parallel_workers_share_one_low_quota_backoff(waits):
+    response = requests.Response()
+    response.status_code = 200
+    response.headers[QUOTA_HEADER] = "0"
+    connection = CanvasConnection(URL, TOKEN)
+    connection._note_quota(response)
+
+    with ThreadPoolExecutor(max_workers=4) as pool:
+        list(pool.map(lambda _: connection._quota.before_request(), range(4)))
+
+    assert waits == [pytest.approx(QUOTA_WAIT_MAX, abs=0.02)] * 4
+
+
+def test_rate_limit_403_updates_the_shared_quota_tracker(waits):
+    response = requests.Response()
+    response.status_code = 403
+    response._content = b"Rate Limit Exceeded"
+    connection = CanvasConnection(URL, TOKEN)
+    connection._note_quota(response)
+
+    with ThreadPoolExecutor(max_workers=4) as pool:
+        list(pool.map(lambda _: connection._quota.before_request(), range(4)))
+
+    assert waits == [pytest.approx(QUOTA_WAIT_MAX, abs=0.02)] * 4

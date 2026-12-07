@@ -14,6 +14,8 @@ from __future__ import annotations
 import io
 import json
 import re
+import threading
+import zlib
 from dataclasses import dataclass, field
 from datetime import datetime, timedelta, timezone
 from urllib.parse import parse_qs, urlparse
@@ -26,6 +28,7 @@ from pypdf import PdfReader, PdfWriter
 from bard import canvas_connection
 from bard.canvas_connection import (
     LOCKED_REASON,
+    QUOTA_HEADER,
     CanvasConnection,
     CanvasUnreachable,
     NotAvailable,
@@ -99,6 +102,51 @@ class FakeConnection:
         """S2-12. FakeConnection predates submissions; every assignment here has none handed
         in. A test that needs an actual submission uses FakeCanvas instead (S2-16)."""
         return None
+
+
+class SetupConnection:
+    """In-memory Canvas boundary for S3-14 setup tests; downloads a file only when the setup
+    speed probe asks, and records which file ids it was asked to fetch."""
+
+    def __init__(self) -> None:
+        self.courses = [
+            Course(1, "Current course", "CURRENT", "2026 Fall"),
+            Course(2, "Ended course", "ENDED", "2026 Spring"),
+        ]
+        self.file_calls: list[int] = []
+        self.item_calls: list[tuple[int, set[str] | None]] = []
+        self.fetched: list[int] = []
+
+    def get_courses(self, term: str | None = None, all_terms: bool = False) -> list[Course]:
+        return self.courses if all_terms else self.courses[:1]
+
+    def _files_for(self, c: Course) -> list[CourseFile]:
+        """Course 1 has two files; course 2's content is forbidden (its tabs are off)."""
+        if c.course_id == 2:
+            raise NotAvailable("forbidden by the instructor (403)")
+        return [
+            CourseFile(10, "small.pdf", c.code, file_name="small.pdf", size=100),
+            CourseFile(11, "large.pdf", c.code, file_name="large.pdf", size=900),
+        ]
+
+    def list_course_files(self, c: Course) -> list[CourseFile]:
+        self.file_calls.append(c.course_id)
+        return self._files_for(c)
+
+    def get_course_items(self, c: Course, parts: set[str] | None = None) -> list[CourseItem]:
+        # S3-14: the estimate finds files the way sync does, through get_course_items with the
+        # files part. A sync with files turned off gets no files, as on a real Canvas.
+        self.item_calls.append((c.course_id, parts))
+        if parts is not None and "files" not in parts:
+            return []
+        return list(self._files_for(c))
+
+    def fetch_file(self, file_id: int) -> bytes:
+        self.fetched.append(file_id)
+        return b"x" * 100
+
+    def verify_token(self) -> bool:
+        return True
 
 
 def pdf(i: int, size: int | None = None, status: FileStatus | None = None, reason: str = "",
@@ -602,6 +650,7 @@ class FakeCanvas:
         self._topics: dict[int, FakeDiscussion] = {}  # #73: topic id -> topic (course or group)
         self._groups: dict[int, FakeGroup] = {}  # #73: group id -> group
         self._last_id = 100
+        self._state_lock = threading.Lock()
         self._mock = responses.RequestsMock(assert_all_requests_are_fired=False)
         self._real_sleep = canvas_connection._sleep
 
@@ -655,13 +704,14 @@ class FakeCanvas:
 
     def _answer(self, request: requests.PreparedRequest) -> tuple[int, dict, bytes | Exception]:
         url = urlparse(request.url or "")
-        self.requests.append((request.method or "", url.path))
+        with self._state_lock:
+            self.requests.append((request.method or "", url.path))
+            fault = self._fault_for(url.path)
         if request.method != "GET":
             raise AssertionError(f"BARD sent {request.method} {url.path}: Canvas may only be read (GET)")
         if f"{url.scheme}://{url.netloc}" != URL:
             raise AssertionError(f"BARD called {url.netloc}, which is not the user's Canvas")
 
-        fault = self._fault_for(url.path)
         if fault is not None:
             return self._error(fault.status)
         if url.path.startswith("/api/") and request.headers.get("Authorization") != f"Bearer {self.token}":
@@ -673,8 +723,8 @@ class FakeCanvas:
         if isinstance(found, int):
             return self._error(found)
         if isinstance(found, bytes):
-            return 200, {"Content-Type": "application/octet-stream"}, found
-        return 200, {"Content-Type": "application/json"}, json.dumps(found).encode()
+            return 200, {"Content-Type": "application/octet-stream", QUOTA_HEADER: "700"}, found
+        return 200, {"Content-Type": "application/json", QUOTA_HEADER: "700"}, json.dumps(found).encode()
 
     def _fault_for(self, path: str) -> _Fault | None:
         for fault in self._faults:
@@ -764,3 +814,87 @@ class FakeCanvas:
             a = next((a for a in c.assignments if a.assignment_id == int(m.group(1))), None)
             return a.json() if a else None
         return None
+
+
+# ---------------------------------------------------------------- S3-13 search by meaning
+
+
+class FakeEmbedder:
+    """A hand-written stand-in for the embedding model (S3-13), so no test downloads one.
+
+    Each word is mapped to a "concept": words in one group of CONCEPTS share a number, the way a
+    real model puts "midterm" near "exam". Any other word gets its own number by a stable hash.
+    A text's vector counts its concepts, so "when is the midterm" is close to "Exam 1 is on Oct
+    12" and far from "parking permit". It also counts what it was asked to embed, and can be told
+    to fail, so the tests can check what the sync embeds and what happens when embedding breaks.
+    """
+
+    DIM = 256
+    STOPWORDS = frozenset(
+        "a an and are as at be by can do every for from how i in is it my of on or our should "
+        "that the there this to we what which with".split())
+    CONCEPTS = [
+        "exam midterm quiz",
+        "when date oct day deadline schedule week friday december monday thursday tuesday",
+        "late penalty lose after",
+        "submit submitting handed turn",
+        "professor dr instructor",
+        "where abelson hall room office",
+        "energy atp powerhouse mitochondria",
+        "organelle nucleu ribosome cell",
+        "leave leaf plant light sunlight food glucose chloroplast photosynthesi",
+        "protective eyewear goggle safety",
+        "rule required policy",
+        "inheritance gene allele parent offspring mom dad trait",
+        "book textbook buy copy edition",
+        "version control git branch branching merging",
+        "lecture clas cancelled",
+        "bug check test testing pytest program",
+        "show finished app demo present presentation application",
+        "collapse fall ancient rome roman empire",
+        "format reference citation footnote cite source style",
+        "extension moved accepted until",
+        "paper essay",
+        "rivalry competed america united state russia soviet union",
+        "trade merchant route road asia china silk spice",
+        "help tutor writing draft grammar center",
+    ]
+
+    def __init__(self, model_name: str = "fake-embedder-1", fail_on: str | None = None):
+        self.model_name = model_name
+        self.min_similarity = 0.5  # between the scores scripts/eval_search.py reports for it
+        self.fail_on = fail_on  # embedding a text containing this raises, like a broken model
+        self.embedded: list[str] = []  # every passage text it was asked to embed
+        self.queries: list[str] = []
+        self._concept = {w: i for i, group in enumerate(self.CONCEPTS) for w in group.split()}
+
+    @staticmethod
+    def _words(text: str) -> list[str]:
+        words = []
+        for raw in re.findall(r"[a-z0-9]+", text.lower()):
+            words.append(raw[:-1] if raw.endswith("s") and len(raw) > 3 else raw)
+        return words
+
+    def _vector(self, text: str) -> list[float]:
+        v = [0.0] * self.DIM
+        for w in self._words(text):
+            if w in self.STOPWORDS:
+                continue
+            if w in self._concept:
+                v[self._concept[w]] += 1.0
+            else:
+                v[len(self.CONCEPTS) + zlib.crc32(w.encode()) % (self.DIM - len(self.CONCEPTS))] += 1.0
+        return v
+
+    def embed_passages(self, texts):
+        out = []
+        for t in texts:
+            if self.fail_on and self.fail_on in t:
+                raise RuntimeError("the fake model broke")
+            self.embedded.append(t)
+            out.append(self._vector(t))
+        return out
+
+    def embed_query(self, text):
+        self.queries.append(text)
+        return self._vector(text)

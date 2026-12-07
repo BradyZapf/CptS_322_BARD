@@ -68,6 +68,33 @@ class Course:
         )
 
 
+@dataclass
+class CourseEstimate:
+    """A setup-time storage and rough-duration estimate. Every field has a safe default.
+    rate_measured is True when the duration used a rate measured from one real download
+    (the consented setup probe), False when it used the conservative fallback rate."""
+
+    course: Course | None = None
+    file_count: int = 0
+    total_bytes: int = 0
+    estimated_seconds: float | None = None
+    rate_measured: bool = False
+    reason: str = ""
+
+
+@dataclass
+class StorageTotal:
+    """The combined download size and time for a set of selected courses (S3-14). Additive;
+    every field has a safe default. `complete` is False when any included course's estimate is
+    unknown, so a caller can show the total as a lower bound."""
+
+    course_count: int = 0
+    file_count: int = 0
+    total_bytes: int = 0
+    estimated_seconds: float | None = None
+    complete: bool = True
+
+
 class FileStatus(StrEnum):
     """What happened to one file (S2-01). Prints and compares as its plain text, e.g. "saved". Blocked and locked are the instructor's choice, so the
     report counts them as normal. Failed and unreadable are problems and are listed with a reason."""
@@ -290,7 +317,8 @@ class CourseFile(CourseItem):
         return True
 
     def check_still_readable(self, path: Path, ocr: Any = None, tried: str = "",
-                             on_ocr: Callable[[], None] | None = None) -> bool:
+                             on_ocr: Callable[[], None] | None = None,
+                             pages_not_read: str = "") -> bool:
         """S2-11. On a sync where `path` is unchanged (so it is not re-downloaded and its .md,
         if any, is not rewritten), re-check the saved original so a file that was unreadable is
         still reported as unreadable, with its reason, instead of silently going quiet. Only
@@ -301,6 +329,12 @@ class CourseFile(CourseItem):
         has not tried yet (OCR was installed after the last sync) is read with OCR now, and
         this returns True: it wrote a new .md, so the caller should index it. `tried` is why
         OCR failed on this same file before (remembered by the sync); it is not tried again.
+
+        NFR-03 (#110): a PDF or Word file whose text was already saved is not read again, so an
+        unchanged sync does not re-extract every PDF. The one exception is a PDF the sync
+        remembered as saved with pages not read (`pages_not_read` is that reason, or ""), or one
+        where OCR failed: it is re-checked, to report the missing pages again, or to OCR them
+        now that OCR is installed.
         """
         md = path.with_name(path.name + ".md")
         if _starts_with_ocr_header(md):
@@ -311,11 +345,16 @@ class CourseFile(CourseItem):
             if _can_ocr(ocr) and not tried and not md.exists():
                 return self.extract_text(path, ocr, on_ocr)
             return False
+        has_text = md.is_file() and md.stat().st_size > 0
         if suffix != _PDF_SUFFIX:
+            if has_text:
+                return False
             _, reason = self._read_text(path)
             if reason:
                 self.status, self.status_reason = FileStatus.UNREADABLE, reason
             return False
+        if has_text and not pages_not_read and tried in ("", OCR_NO_TEXT_REASON):
+            return False  # every page was read, or its blank pages were OCR'd and are empty
         pages, reason = _pdf_pages(path)
         pages = pages or []
         blank = sum(not p.strip() for p in pages)
@@ -474,6 +513,9 @@ class Passage:
     item: CourseItem
     snippet: str
     score: float
+    # S3-13: how it matched: "exact words", "similar meaning" or "exact words + meaning".
+    match: str = ""
+    key: str = ""  # the item's search_index.item_key(), so results from two rankings can be merged
 
     def source(self) -> str:
         """'<course> / <title>', so every result names where it came from (FR-06 scenario 1)."""

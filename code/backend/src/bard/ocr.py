@@ -146,7 +146,8 @@ class XiaomiOcrEngine:
 
     def read_image(self, image: Image, timeout: float | None = None) -> str:
         """The page's text as Markdown. Raises TimeoutError if `timeout` runs out before the
-        model finished the page, so a half-read page is never saved as if it were whole."""
+        model finished the page, and PageTooLong if it hit MAX_NEW_TOKENS first, so a half-read
+        page is never saved as if it were whole."""
         messages = [{"role": "user", "content": [
             {"type": "image", "image": fit_to_pixels(image.convert("RGB"))},
             {"type": "text", "text": OCR_PROMPT}]}]
@@ -159,10 +160,23 @@ class XiaomiOcrEngine:
                 repetition_penalty=1.05, eos_token_id=sorted(self._eos) or None,
                 max_time=timeout)
         new = out[0, inputs["input_ids"].shape[1]:].tolist()
-        finished = bool(new) and new[-1] in self._eos
-        if not finished and len(new) < MAX_NEW_TOKENS:
-            raise TimeoutError("OCR timeout: the page was not finished")
+        check_finished(new, self._eos, MAX_NEW_TOKENS)
         return plain_markdown(self._tokenizer.decode(new, skip_special_tokens=True))
+
+
+class PageTooLong(Exception):
+    """The model used all MAX_NEW_TOKENS on a page without finishing it."""
+
+
+def check_finished(new: list[int], eos: set[int], max_new_tokens: int) -> None:
+    """Raise unless the model ended the page itself, with an end token. Stopping without one
+    means it was cut off: by the token cap (PageTooLong) or by the time limit (TimeoutError).
+    Either way the text is incomplete and must not be saved."""
+    if new and new[-1] in eos:
+        return
+    if len(new) >= max_new_tokens:
+        raise PageTooLong(f"OCR stopped: the page needs more than {max_new_tokens} tokens")
+    raise TimeoutError("OCR timeout: the page was not finished")
 
 
 class LazyEngine:
@@ -208,6 +222,8 @@ class OcrReader:
     def _failed(self, error: Exception) -> str:
         if isinstance(error, TimeoutError):
             return self._limit_reason()
+        if isinstance(error, PageTooLong):
+            return "OCR stopped: a page has more text than it can read in one go"
         return f"OCR failed ({type(error).__name__})"
 
     def read_pdf(self, path: Path, pages: list[int]) -> tuple[list[str] | None, str]:
