@@ -17,7 +17,7 @@ The layers, top to bottom:
   PDF pages with pypdfium2, and enforces the page and time limits.
 - LazyEngine: builds the real engine the first time a page needs it, so a sync with no scans
   never loads the model (it takes about 4 GB of memory and up to a minute to load).
-- XiaomiOcrEngine: reads one page image and returns its text.
+- XiaomiOcrEngine: reads a page image, or a whole batch of them in one model call (S3-14, #117).
 Tests replace OcrReader with a fake (tests/fakes.py), so most need no OCR install.
 """
 
@@ -84,11 +84,26 @@ def plain_markdown(text: str) -> str:
 
 
 class OcrEngine(Protocol):
-    """Reads the text on one page image. `timeout` is how many seconds it may take, or None."""
+    """Reads the text on page images. `timeout` is how many seconds a read may take, or None.
+
+    `read_image` reads one page. `read_images` reads a list of pages in one go (S3-14, #117):
+    a vision model runs a batch of pages far more cheaply on the CPU than one call per page, and
+    the text of each page is identical to reading it on its own. An engine that does not define
+    `read_images` is batched for free by `batched_read`, which loops `read_image`."""
 
     name: str
 
     def read_image(self, image: Image, timeout: float | None = None) -> str: ...
+
+
+def batched_read(engine: OcrEngine, images: list[Image], timeout: float | None = None) -> list[str]:
+    """Read every image in `images` with `engine`, in order: its `read_images` in one call if it
+    has one, otherwise `read_image` page by page. The fallback lets a fake or an old engine with
+    only `read_image` stand in for a batching one without changing a test."""
+    batch = getattr(engine, "read_images", None)
+    if callable(batch):
+        return batch(images, timeout)
+    return [engine.read_image(image, timeout) for image in images]
 
 
 def fit_to_pixels(image: Image, max_pixels: int = MODEL_PIXELS) -> Image:
@@ -143,25 +158,52 @@ class XiaomiOcrEngine:
         end = self._tokenizer.convert_tokens_to_ids("<|im_end|>")
         if isinstance(end, int) and end >= 0:
             self._eos.add(end)
+        # The id generate uses to pad a finished row while longer rows keep generating, in a
+        # batch. Used to trim a row back to the tokens the model really produced, before the
+        # per-page check. Falls back to the smallest end token when the tokenizer has no pad id.
+        pad = self._tokenizer.pad_token_id
+        self._pad = pad if isinstance(pad, int) else (min(self._eos) if self._eos else None)
 
     def read_image(self, image: Image, timeout: float | None = None) -> str:
         """The page's text as Markdown. Raises TimeoutError if `timeout` runs out before the
         model finished the page, and PageTooLong if it hit MAX_NEW_TOKENS first, so a half-read
-        page is never saved as if it were whole."""
-        messages = [{"role": "user", "content": [
+        page is never saved as if it were whole. One page is read as a batch of one, so the
+        per-page and batched paths are the same code."""
+        return self.read_images([image], timeout)[0]
+
+    def read_images(self, images: list[Image], timeout: float | None = None) -> list[str]:
+        """Read several pages in one `model.generate` call (S3-14, #117), returning one text per
+        page in the same order. Batching is far cheaper on the CPU than one call per page, and
+        each page's text is identical to reading it on its own: same model, same prompt, same
+        float32 greedy decode, only the padding differs.
+
+        `timeout` bounds the whole call (the pages share one generation). The check per page is
+        the same as the one-page path: a page that did not end with an end token raises
+        PageTooLong if it used all MAX_NEW_TOKENS, else TimeoutError. The first page that failed
+        raises, so a batch is never saved half-read, exactly as the serial loop stopped on the
+        first bad page."""
+        if not images:
+            return []
+        messages = [[{"role": "user", "content": [
             {"type": "image", "image": fit_to_pixels(image.convert("RGB"))},
-            {"type": "text", "text": OCR_PROMPT}]}]
+            {"type": "text", "text": OCR_PROMPT}]}] for image in images]
+        # Left-padding so every row's generated tokens line up at the end: the new tokens of row
+        # i are out[i, prompt_len:], the same slice for every row.
         inputs = self._processor.apply_chat_template(
             messages, add_generation_prompt=True, tokenize=True, return_dict=True,
-            return_tensors="pt")
+            return_tensors="pt", padding=True, padding_side="left")
         with self._torch.inference_mode():
             out = self._model.generate(
                 **inputs, max_new_tokens=MAX_NEW_TOKENS, do_sample=False,
                 repetition_penalty=1.05, eos_token_id=sorted(self._eos) or None,
                 max_time=timeout)
-        new = out[0, inputs["input_ids"].shape[1]:].tolist()
-        check_finished(new, self._eos, MAX_NEW_TOKENS)
-        return plain_markdown(self._tokenizer.decode(new, skip_special_tokens=True))
+        prompt_len = inputs["input_ids"].shape[1]
+        texts: list[str] = []
+        for row in out[:, prompt_len:].tolist():
+            new = _strip_pad(row, self._pad, self._eos)
+            check_finished(new, self._eos, MAX_NEW_TOKENS)
+            texts.append(plain_markdown(self._tokenizer.decode(new, skip_special_tokens=True)))
+        return texts
 
 
 class PageTooLong(Exception):
@@ -177,6 +219,25 @@ def check_finished(new: list[int], eos: set[int], max_new_tokens: int) -> None:
     if len(new) >= max_new_tokens:
         raise PageTooLong(f"OCR stopped: the page needs more than {max_new_tokens} tokens")
     raise TimeoutError("OCR timeout: the page was not finished")
+
+
+def _strip_pad(row: list[int], pad: int | None, eos: set[int]) -> list[int]:
+    """One row of a batch's generated tokens, cut back to what the model really produced for that
+    page. In a batch, a page that ends before the longest one is filled out to the same width
+    with the pad id; dropping that trailing padding leaves the end token last, so check_finished
+    sees the page finished, exactly as on the one-page path. A row with no padding (it ran to the
+    token cap or the time limit) is returned whole."""
+    if pad is None:
+        return row
+    end = len(row)
+    while end > 0 and row[end - 1] == pad:
+        end -= 1
+    # When the pad id is also an end token (common: many models pad with EOS), the row looks
+    # like [tokens, EOS, EOS, ...]. The first of those is the real stop; the rest are padding.
+    # Keep one so check_finished still sees the page finished.
+    if end < len(row) and pad in eos:
+        return row[: end + 1]
+    return row[:end]
 
 
 class LazyEngine:
@@ -228,8 +289,10 @@ class OcrReader:
 
     def read_pdf(self, path: Path, pages: list[int]) -> tuple[list[str] | None, str]:
         """OCR the given pages of the PDF at `path` (0 is the first page): one text per page,
-        in the same order. The page limit is checked before anything is drawn. Each page gets
-        the time that is left, and the engine stops when it runs out."""
+        in the same order. The page limit is checked before anything is drawn. All the target
+        pages are drawn, then read in one batched call (S3-14, #117); the batch gets the time
+        that is left and stops when it runs out, so the whole read is still inside the file's
+        time limit."""
         if len(pages) > self.max_pages:
             return None, f"too many pages to read with OCR ({len(pages)}, the limit is {self.max_pages})"
         try:
@@ -239,15 +302,15 @@ class OcrReader:
         except Exception:
             return None, "OCR could not open this PDF"
         start = self._clock()
-        texts: list[str] = []
         try:
+            images = []
             for number in pages:
-                left = self.max_seconds - (self._clock() - start)
-                if left <= 0:
-                    return None, self._limit_reason()
                 page = pdf[number]
-                image = page.render(scale=render_scale(*page.get_size())).to_pil()
-                texts.append(self.engine.read_image(image, timeout=left))
+                images.append(page.render(scale=render_scale(*page.get_size())).to_pil())
+            left = self.max_seconds - (self._clock() - start)
+            if left <= 0:
+                return None, self._limit_reason()
+            texts = batched_read(self.engine, images, timeout=left)
         except Exception as e:
             return None, self._failed(e)
         finally:
