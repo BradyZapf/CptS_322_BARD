@@ -12,7 +12,9 @@ Each test maps to one acceptance criterion:
   AC-4  An uploaded .svg or .html file that contains <script> is downloaded,
         not shown, and the response has nosniff and the Content-Security-Policy.
   AC-5  A request without the right secret in the address is refused.
-  AC-6  A POST, PUT or DELETE is refused.
+  AC-6  A POST, PUT or DELETE is refused. Updated on purpose by S3-10: the one exception is a
+        POST to an action route (/<secret>/sync), and only with this run's CSRF token. The
+        action itself is tested in test_s3_10_move_off_cli.py.
 
 All tests use Flask's test client; no real network or browser is needed.
 """
@@ -299,3 +301,10 @@ def test_write_method_on_item_route_is_refused(tmp_path: Path) -> None:
                 b"# Note\n\n<p>Content.</p>\n")
     resp = client.post(f"/{server.secret}/item/CSCI-101/pages/Note-1.md")
     assert resp.status_code == 405
+
+
+def test_post_to_the_sync_action_without_the_csrf_token_is_refused(tmp_path: Path) -> None:
+    """S3-10: the action route accepts POST, but never without the form's CSRF token."""
+    server, client = _make_server(tmp_path)
+    assert client.post(f"/{server.secret}/sync").status_code == 403
+    assert client.post(f"/{server.secret}/sync", data={"csrf_token": "x"}).status_code == 403

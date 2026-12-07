@@ -1,4 +1,4 @@
-"""WebServer: read-only local Flask web page for the BARD archive (S2-06, NFR-05).
+"""WebServer: local Flask web page for the BARD archive (S2-06, NFR-05; actions S3-10).
 
 Security model
 --------------
@@ -8,7 +8,13 @@ Security model
 - Every URL carries a secret; a request whose path does not start with /<secret>/ is refused
   with 403. By default the secret is generated at startup. The demo container passes a fixed
   one so its public link survives a redeploy.
-- Only GET requests are accepted; POST/PUT/DELETE -> 405.
+- GET only, with one exception: POST to an action route (S3-10; today only /<secret>/sync).
+  PUT/DELETE/PATCH anywhere, and POST anywhere else -> 405. An action POST must also carry this
+  run's CSRF token (a hidden form field, compared in constant time) and, when the browser sends
+  an Origin header, come from this page's own origin; otherwise -> 403. Actions exist only when
+  the page was given a User and listens on 127.0.0.1: the public demo has none.
+- No response contains the Canvas token. The page never reads it: actions call backend
+  functions (bard.cli.run_sync) that load the connection themselves.
 - Content-Security-Policy: default-src 'self' blocks inline script on every page.
 - X-Content-Type-Options: nosniff on every response.
 - Path traversal is blocked: any local_path containing ".." resolves outside the
@@ -19,6 +25,7 @@ Security model
 
 from __future__ import annotations
 
+import hmac
 import html
 import mimetypes
 import re
@@ -28,11 +35,12 @@ from html.parser import HTMLParser
 from pathlib import Path
 from urllib.parse import quote
 
-from flask import Flask, Response, abort, redirect, render_template, send_file
+from flask import Flask, Response, abort, jsonify, redirect, render_template, send_file
 from markupsafe import Markup
 
 from bard.exporter import Exporter
 from bard.search_index import SearchIndex
+from bard.user import User
 from bard_web.archive import course_folders
 from bard_web.browse import (
     KIND_LABELS,
@@ -45,6 +53,7 @@ from bard_web.browse import (
     upcoming,
 )
 from bard_web.export import build_document, course_items
+from bard_web.sync_job import ALREADY_RUNNING, RUNNING, SCHEDULED_RUNNING, STARTED, SyncJob
 
 # MIME types that are safe to open inline in the browser.
 _INLINE_TYPES: frozenset[str] = frozenset({
@@ -128,7 +137,17 @@ APP_NAME = "BARD"
 SEARCH_LIMIT = 100  # results read from the index before the course and type filters apply
 # The main links in the header: (key for aria-current, label, path after the base).
 _NAV = [("courses", "Courses", "/"), ("due", "Due next", "/due"),
-        ("coverage", "Coverage", "/coverage"), ("search", "Search", "/search")]
+        ("coverage", "Coverage", "/coverage"), ("search", "Search", "/search"),
+        ("sync", "Sync", "/sync")]
+# The only routes that accept POST (S3-10), as paths after the base.
+_ACTION_PATHS = ("/sync",)
+LOCAL_HOST = "127.0.0.1"
+# What the sync page says after the button, keyed by ?started=... (Post/Redirect/Get).
+_START_MESSAGES = {
+    STARTED: "Sync started.",
+    ALREADY_RUNNING: "A sync is already running. Its progress is below.",
+    SCHEDULED_RUNNING: "A scheduled sync is running now. Try again when it has finished.",
+}
 _MODULES_OPEN_LIMIT = 5  # a course with more modules than this starts with them collapsed
 
 
@@ -163,7 +182,7 @@ def _highlight(text: str, query: str) -> Markup:
 
 
 class WebServer:
-    """A read-only local Flask server for the BARD archive.
+    """A local Flask server for the BARD archive: browsing, plus actions when given a User.
 
     Usage::
 
@@ -174,12 +193,17 @@ class WebServer:
     The Flask app is accessible as server.app for use with app.test_client().
     """
 
-    def __init__(self, storage_path: Path, port: int = 5000, host: str = "127.0.0.1",
-                 secret: str | None = None) -> None:
+    def __init__(self, storage_path: Path, port: int = 5000, host: str = LOCAL_HOST,
+                 secret: str | None = None, user: User | None = None) -> None:
         self.storage_path = Path(storage_path)
         self.port = port
         self.host = host
         self.secret = secret or secrets.token_hex(32)
+        # A fresh CSRF token each run, like the secret. It is not the secret: the secret is in
+        # every address (and so in the browser history); this one is only inside forms.
+        self.csrf_token = secrets.token_urlsafe(32)
+        # Actions (S3-10) only for the user's own page on this computer, never the demo.
+        self.sync_job = SyncJob(user) if user is not None and host == LOCAL_HOST else None
         self.app = self._build_app()
 
     def url(self) -> str:
@@ -205,13 +229,26 @@ class WebServer:
 
         # ---- security guards ----
 
+        action_paths = {f"/{secret}{path}" for path in _ACTION_PATHS}
+
         @app.before_request
         def _check_secret() -> Response | None:
             from flask import request
-            # Reject write methods.
-            if request.method in ("POST", "PUT", "DELETE", "PATCH"):
-                return Response("Method not allowed", status=405)
             path = request.path
+            # Reject write methods, except POST to an action route with the CSRF token.
+            if request.method in ("PUT", "DELETE", "PATCH"):
+                return Response("Method not allowed", status=405)
+            if request.method == "POST":
+                if path not in action_paths:
+                    return Response("Method not allowed", status=405)
+                sent = request.form.get("csrf_token", "")
+                if not hmac.compare_digest(sent.encode(), self.csrf_token.encode()):
+                    return Response("Forbidden: the form is out of date. Reload the page.",
+                                    status=403)
+                origin = request.headers.get("Origin")
+                if origin is not None and origin != request.host_url.rstrip("/"):
+                    return Response("Forbidden", status=403)
+                return None
             # Require the path to start with /<secret>/ or be exactly /<secret>.
             if path == f"/{secret}":
                 return redirect(f"/{secret}/", 301)
@@ -364,6 +401,41 @@ class WebServer:
             crumbs = [("Courses", f"{base}/"), ("Coverage", "")]
             return _page("coverage.html", "Coverage", base, active="coverage", crumbs=crumbs,
                          courses=views, rows=rows, kinds=kinds, problems=problems)
+
+        @app.route(f"{base}/sync", methods=["GET"])
+        def sync_page() -> str:
+            from flask import request as flask_request
+            job = self.sync_job
+            crumbs = [("Courses", f"{base}/"), ("Sync", "")]
+            if job is None:
+                return _page("sync.html", "Sync", base, active="sync", crumbs=crumbs,
+                             available=False, connected=False, snapshot=None, note="")
+            note = _START_MESSAGES.get(flask_request.args.get("started", ""), "")
+            return _page("sync.html", "Sync", base, active="sync", crumbs=crumbs,
+                         available=True, connected=job.user.config_file.exists(),
+                         snapshot=job.snapshot(), running=job.state == RUNNING,
+                         csrf_token=self.csrf_token, note=note)
+
+        @app.route(f"{base}/sync", methods=["POST"])
+        def sync_start() -> Response:
+            # The CSRF and origin checks ran in _check_secret.
+            if self.sync_job is None:
+                abort(404)
+            result = self.sync_job.start()
+            return redirect(f"{base}/sync?started={quote(result)}", 303)
+
+        @app.route(f"{base}/sync/status")
+        def sync_status() -> Response:
+            from flask import request as flask_request
+            if self.sync_job is None:
+                abort(404)
+            try:
+                since = int(flask_request.args.get("since", "0"))
+            except ValueError:
+                since = 0
+            response = jsonify(self.sync_job.snapshot(since))
+            response.headers["Cache-Control"] = "no-store"
+            return response
 
         @app.route(f"{base}/export.js")
         def export_js() -> Response:
