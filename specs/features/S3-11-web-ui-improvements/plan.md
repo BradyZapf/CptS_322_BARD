@@ -1,0 +1,51 @@
+# S3-11 Web page easier to read and get around: plan
+
+## Scope
+
+Make the local page (S2-06/S2-07) easier to read and get around, reading only what the archive
+already holds. No change to the sync, `models.py`, a dependency, a network request, or a
+`<script>` on any page but the export page.
+
+## Files
+
+- `code/frontend/src/bard_web/server.py`: the course list, course, item, search, due and
+  coverage views. The sanitiser, the security guards, the file route and the export routes are
+  unchanged, except that the export page stops escaping titles twice and gets the shared
+  breadcrumb. No HTML or CSS in the Python: the views render templates.
+- `code/frontend/src/bard_web/templates/` (new): `base.html` (the shared layout: skip link,
+  header, breadcrumb, landmarks), `_macros.html` (an item row), and one file per page:
+  `courses`, `course`, `item`, `search`, `due`, `coverage`, `export`.
+- `code/frontend/src/bard_web/static/` (new): `css/style.css`, and `js/export.js` moved out of
+  `server.py` unchanged (its old address `/<secret>/export.js` still serves it).
+- `code/frontend/src/bard_web/browse.py` (new): reads the archive for the page: item types, due
+  and posted dates, text copies, file status, first-seen times, last sync, new items.
+- `code/backend/tests/test_s3_11_web_ui.py` (new).
+- `features/browsing_the_archive_on_the_web_page.feature` (new, the issue's Gherkin as written).
+- `docs/TraceabilityMatrix.md`: one row.
+- `pyproject.toml`: `package-data` for the templates and static files, so `pip install .`
+  (the Docker image) ships them.
+- `specs/features/S3-11-web-ui-improvements/`: requirements, plan, validation.
+
+`archive.py` stays as it is: the AI connector and the export read it, and adding discussions to
+its item list would put classmates' replies in exports (#74's decision, not this story's).
+
+## Implementation choices
+
+- **Escaping.** Flask's templates escape every value, so views pass plain text.
+  Only HTML this module builds is marked safe: the sanitised item body (as before) and the
+  highlighted snippet, which is split on the plain text and escaped piece by piece.
+- **Templates and static files in their own folders**, Flask's standard layout. Static files are
+  served under `/<secret>/static/`, so they are behind the secret like every page, and same
+  origin, so the CSP allows them.
+- **No JavaScript for the new features.** Collapsible modules use `<details>`; search filters are
+  a plain GET form.
+- **Links.** Archive paths in links are URL-quoted with the slashes kept, so a title with a space
+  or `#` still links correctly.
+- **Dates** use the computer's timezone (`astimezone()`), the same as `due` and
+  `Assignment.due_local()`, with the timezone's name after the time.
+- **Last sync and "new"** are worked out from file times and first-seen times, as requirements.md
+  "Known limits" describes. The page never writes to `index.db`; it opens it read-only.
+
+## Rollback
+
+Revert the pull request. Nothing on disk is written or migrated by this story.

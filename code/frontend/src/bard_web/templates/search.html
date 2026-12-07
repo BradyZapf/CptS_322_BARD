@@ -1,0 +1,35 @@
+{% extends "base.html" %}
+{% block content %}
+<h1>Search</h1>
+<form class="search-filters" action="{{ base }}/search" method="get">
+  <label for="search-q">Words to find
+    <input id="search-q" type="search" name="q" value="{{ q }}"></label>
+  <label for="search-course">Course
+    <select id="search-course" name="course">
+      <option value="">All courses</option>
+      {% for code in courses %}<option value="{{ code }}"{% if code == course %} selected{% endif %}>{{ code }}</option>{% endfor %}
+    </select></label>
+  <label for="search-type">Type
+    <select id="search-type" name="type">
+      <option value="">All types</option>
+      {% for value, label in kinds %}<option value="{{ value }}"{% if value == kind %} selected{% endif %}>{{ label }}</option>{% endfor %}
+    </select></label>
+  <button type="submit">Search</button>
+</form>
+{% if message %}
+  <p class="search-message" role="status">{{ message }}</p>
+{% endif %}
+{% if results %}
+  <p class="result-count" role="status">{{ results | length }} result{{ "" if results | length == 1 else "s" }}{% if capped %} (the best {{ limit }} matches){% endif %}</p>
+  <ol class="search-results">
+  {% for r in results %}
+    <li>
+      <span class="tag">{{ r.label }}</span>
+      <a href="{{ r.href }}">{{ r.title }}</a>
+      <span class="source"> &mdash; {{ r.source }}</span>
+      {% if r.snippet %}<p class="snippet">{{ r.snippet }}</p>{% endif %}
+    </li>
+  {% endfor %}
+  </ol>
+{% endif %}
+{% endblock %}

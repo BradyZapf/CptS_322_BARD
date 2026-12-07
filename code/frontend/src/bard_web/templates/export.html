@@ -1,0 +1,33 @@
+{% extends "base.html" %}
+{% block content %}
+<h1>Export {{ course_code }}</h1>
+{% if rows %}
+<p class="export-note">Tick the items to include. Nothing ticked exports the whole course.
+Each item becomes a section with its title, type, Canvas date and link.</p>
+<form id="export-form" action="{{ base }}/export/course/{{ course_code }}/document" method="get"
+      data-base="{{ base }}" data-code="{{ course_code }}">
+  <ul class="export-list">
+  {% for row in rows %}
+    <li>
+      <label>
+        <input type="checkbox" name="item" value="{{ row.local_path }}" data-size="{{ row.size }}">
+        {{ row.title }}
+        <span class="size">({{ row.type }}, {{ row.size }} chars)</span>
+      </label>
+    </li>
+  {% endfor %}
+  </ul>
+  <p class="export-total" id="export-total" data-limit="{{ size_limit }}">
+    Selected: {{ total }} of {{ limit }} characters{% if parts > 1 %} ({{ parts }} parts){% endif %}
+  </p>
+  <div class="export-buttons">
+    <button type="button" id="copy-btn">Copy</button>
+    <button type="submit" id="download-btn" formaction="{{ base }}/export/course/{{ course_code }}/document?download=1">Download .md</button>
+    <span id="export-status" role="status" aria-live="polite"></span>
+  </div>
+</form>
+<script src="{{ url_for('static', filename='js/export.js') }}"></script>
+{% else %}
+<p>Nothing in this course can be exported yet.</p>
+{% endif %}
+{% endblock %}

@@ -1,0 +1,25 @@
+{% extends "base.html" %}
+{% block content %}
+<h1>Due next</h1>
+<p class="muted">Assignments due after now, soonest first, in your computer's timezone
+({{ tz }}). The same list as <code>python -m bard due</code>.</p>
+{% if rows %}
+<div class="table-wrap">
+<table>
+  <caption>{{ rows | length }} upcoming assignment{{ "" if rows | length == 1 else "s" }}</caption>
+  <thead><tr><th scope="col">Due</th><th scope="col">Course</th><th scope="col">Assignment</th></tr></thead>
+  <tbody>
+  {% for code, item in rows %}
+    <tr>
+      <td>{{ item.due_date | local_time }}</td>
+      <td><a href="{{ base }}/course/{{ code | path_url }}">{{ code }}</a></td>
+      <td><a href="{{ base }}/item/{{ item.local_path | path_url }}">{{ item.title }}</a></td>
+    </tr>
+  {% endfor %}
+  </tbody>
+</table>
+</div>
+{% else %}
+<p>Nothing in your archive is due after now.</p>
+{% endif %}
+{% endblock %}

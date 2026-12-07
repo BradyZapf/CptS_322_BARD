@@ -28,6 +28,11 @@ bard-mcp = "bard.ai_connector:main"
 [tool.setuptools.packages.find]
 where = ["code/backend/src", "code/frontend/src"]
 
+# The web page's templates, stylesheet and script are not Python, so a plain `pip install .`
+# (the Docker image) leaves them out unless they are listed here (S3-11).
+[tool.setuptools.package-data]
+bard_web = ["templates/*.html", "static/css/*.css", "static/js/*.js"]
+
 [tool.pytest.ini_options]
 testpaths = ["code/backend/tests"]
 pythonpath = ["code/backend/src", "code/backend/tests", "code/frontend/src"]

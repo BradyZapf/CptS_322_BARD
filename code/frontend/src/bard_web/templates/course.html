@@ -1,0 +1,38 @@
+{% extends "base.html" %}
+{% from "_macros.html" import item_row, missing_row %}
+{% block content %}
+<h1>{{ c.code }}</h1>
+<p class="meta">
+  <span>{{ c.items | length }} item{{ "" if c.items | length == 1 else "s" }}</span>
+  <span>Last synced: {{ c.last_synced | local_time if c.last_synced else "unknown" }}</span>
+  {% if c.new_count %}<span>{{ c.new_count }} new since last sync</span>{% endif %}
+</p>
+<p class="export-link"><a href="{{ base }}/export/course/{{ c.code | path_url }}">Export this course &#8594;</a></p>
+{% for mod in c.modules %}
+  <details class="module" id="module-{{ loop.index }}"{% if c.modules | length <= open_limit %} open{% endif %}>
+    <summary><h2>{{ mod.title }}</h2> <span class="muted">({{ mod.entries | length }})</span></summary>
+    <ul class="item-list">
+    {% for entry in mod.entries %}
+      <li class="indent-{{ [entry.indent, 3] | min }}">
+      {% if entry.item %}{{ item_row(entry.item, base) }}
+      {% elif entry.missing %}{{ missing_row(entry.missing) }}
+      {% elif entry.item_type == "ExternalUrl" %}<span class="external">{{ entry.title }}</span>
+      {% else %}<span class="heading">{{ entry.title }}</span>{% endif %}
+      </li>
+    {% endfor %}
+    </ul>
+  </details>
+{% endfor %}
+{% if unorganised %}
+  <section class="unorganised" aria-labelledby="unorganised-h">
+    <h2 id="unorganised-h">Unorganised items</h2>
+    <p class="muted">Saved items that no module lists.</p>
+    <ul class="item-list">
+    {% for item in unorganised %}<li>{{ item_row(item, base) }}</li>{% endfor %}
+    </ul>
+  </section>
+{% endif %}
+{% if not c.modules and not unorganised %}
+  <p>No items in this course yet.</p>
+{% endif %}
+{% endblock %}

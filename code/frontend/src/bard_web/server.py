@@ -23,14 +23,27 @@ import html
 import mimetypes
 import re
 import secrets
+from datetime import datetime, timezone
 from html.parser import HTMLParser
 from pathlib import Path
+from urllib.parse import quote
 
-from flask import Flask, Response, abort, redirect, render_template_string, send_file
+from flask import Flask, Response, abort, redirect, render_template, send_file
+from markupsafe import Markup
 
 from bard.exporter import Exporter
 from bard.search_index import SearchIndex
-from bard_web.archive import course_folders, read_course
+from bard_web.archive import course_folders
+from bard_web.browse import (
+    KIND_LABELS,
+    KINDS,
+    all_course_views,
+    format_local,
+    highlight_parts,
+    kind_of_path,
+    read_course_view,
+    upcoming,
+)
 from bard_web.export import build_document, course_items
 
 # MIME types that are safe to open inline in the browser.
@@ -101,244 +114,47 @@ def _sanitise(raw_html: str) -> str:
 
 
 # ---------------------------------------------------------------------------
-# HTML rendering helpers
-# Note: the CSS shell is built with plain str.format() to avoid Jinja2
-# treating CSS curly-braces as template expressions.  Per-page content is
-# rendered with render_template_string (no CSS there, so no conflict).
+# HTML rendering (S3-11)
+# The pages are Jinja templates in templates/ (base.html is the shared layout: skip link,
+# header, breadcrumb, <main>); the stylesheet and the export script are in static/, served
+# under /<secret>/static/ because the CSP (default-src 'self') blocks inline style and script.
+# Flask escapes every value in a template, so the views pass plain text, never pre-escaped
+# text; only HTML this module builds (the sanitised item body, the highlighted snippet) is
+# marked safe.
 # ---------------------------------------------------------------------------
 
-_CSS = (
-    "body { font-family: sans-serif; max-width: 860px;"
-    " margin: 2rem auto; padding: 0 1rem; }\n"
-    "    h1   { border-bottom: 1px solid #ccc; padding-bottom: .3rem; }\n"
-    "    ul   { list-style: disc; padding-left: 1.5rem; }\n"
-    "    .back { font-size: .9rem; }\n"
-    "    .heading { color: #555; font-style: italic; }\n"
-    "    .external { color: #555; }\n"
-    "    .external::after { content: ' \u2197'; font-size: .8em; color: #999; }\n"
-    "    .unorganised { margin-top: 2rem; }\n"
-    "    .search-form { margin: 1rem 0 1.5rem; }\n"
-    "    .search-results ol { padding-left: 1.5rem; }\n"
-    "    .search-results .source { font-size: .85rem; color: #555; }\n"
-    "    .search-message { color: #555; font-style: italic; }\n"
-    "    .export-link { font-size: .9rem; }\n"
-    "    .export-list { list-style: none; padding-left: 0; }\n"
-    "    .export-list li { margin: .2rem 0; }\n"
-    "    .export-list .size { color: #555; font-size: .85rem; }\n"
-    "    .export-total { margin: 1rem 0; font-weight: bold; }\n"
-    "    .export-total.over { color: #a00; }\n"
-    "    .export-buttons button { margin-right: .5rem; }\n"
-    "    .export-note { color: #555; font-size: .9rem; }\n"
-    "    #export-status { margin-left: .5rem; color: #070; }\n"
-)
+# One place for the name, so the rename (#76) changes one line.
+APP_NAME = "BARD"
+SEARCH_LIMIT = 100  # results read from the index before the course and type filters apply
+# The main links in the header: (key for aria-current, label, path after the base).
+_NAV = [("courses", "Courses", "/"), ("due", "Due next", "/due"),
+        ("coverage", "Coverage", "/coverage"), ("search", "Search", "/search")]
+_MODULES_OPEN_LIMIT = 5  # a course with more modules than this starts with them collapsed
 
 
-def _page(title: str, body: str, base: str = "", search_query: str = "") -> str:
-    """Wrap body HTML in a minimal HTML5 shell with an optional search form."""
-    safe_title = html.escape(title)
-    safe_query = html.escape(search_query)
-    search_form = (
-        f'<form class="search-form" action="{base}/search" method="get">\n'
-        f'  <input type="search" name="q" value="{safe_query}"'
-        '   placeholder="Search your archive..." aria-label="Search">\n'
-        '  <button type="submit">Search</button>\n'
-        '</form>\n'
-    ) if base else ""
-    return (
-        "<!doctype html>\n"
-        '<html lang="en">\n'
-        "<head>\n"
-        '  <meta charset="utf-8">\n'
-        '  <meta name="viewport" content="width=device-width, initial-scale=1">\n'
-        f"  <title>{safe_title}</title>\n"
-        "  <style>\n"
-        f"    {_CSS}"
-        "  </style>\n"
-        "</head>\n"
-        "<body>\n"
-        f"{search_form}"
-        f"{body}\n"
-        "</body>\n"
-        "</html>\n"
-    )
+def _path_url(path: str) -> str:
+    """An archive path as a URL path: each part quoted, the slashes kept."""
+    return quote(path, safe="/")
 
 
-# Jinja2 sub-templates (no CSS, so {{ }} are safe as Jinja2 expressions).
-_COURSE_LIST_TMPL = """\
-<h1>BARD &#8212; Your Courses</h1>
-{% if courses %}
-<ul>
-{% for code in courses %}
-  <li><a href="{{ base }}/course/{{ code }}">{{ code }}</a></li>
-{% endfor %}
-</ul>
-{% else %}
-<p>nothing downloaded yet</p>
-{% endif %}
-"""
-
-_COURSE_VIEW_TMPL = """\
-<p class="back"><a href="{{ base }}/">&#8592; All courses</a></p>
-<h1>{{ course_code }}</h1>
-<p class="export-link"><a href="{{ base }}/export/course/{{ course_code }}">Export this course &#8594;</a></p>
-{% for mod in modules %}
-  <h2>{{ mod.title }}</h2>
-  <ul>
-  {% for entry in mod.entries %}
-    {% if entry.href %}
-      <li><a href="{{ entry.href }}">{{ entry.title }}</a></li>
-    {% elif entry.is_external %}
-      <li><span class="external">{{ entry.title }}</span></li>
-    {% else %}
-      <li><span class="heading">{{ entry.title }}</span></li>
-    {% endif %}
-  {% endfor %}
-  </ul>
-{% endfor %}
-{% if unorganised %}
-  <div class="unorganised">
-    <h2>Unorganised items</h2>
-    <ul>
-    {% for item in unorganised %}
-      <li><a href="{{ item.href }}">{{ item.title }}</a></li>
-    {% endfor %}
-    </ul>
-  </div>
-{% endif %}
-{% if not modules and not unorganised %}
-  <p>No items in this course yet.</p>
-{% endif %}
-"""
-
-_ITEM_VIEW_TMPL = """\
-<p class="back"><a href="{{ back }}">&#8592; Back</a></p>
-<h1>{{ title }}</h1>
-<hr>
-<div class="content">
-{{ content|safe }}
-</div>
-"""
-
-_SEARCH_RESULTS_TMPL = """\
-<p class="back"><a href="{{ base }}/">&#8592; All courses</a></p>
-<h1>Search</h1>
-{% if message %}
-  <p class="search-message">{{ message }}</p>
-{% endif %}
-{% if results %}
-  <ol class="search-results">
-  {% for r in results %}
-    <li>
-      <a href="{{ r.href }}">{{ r.title }}</a>
-      <span class="source"> &mdash; {{ r.source }}</span>
-      {% if r.snippet %}<br><small>{{ r.snippet }}</small>{% endif %}
-    </li>
-  {% endfor %}
-  </ol>
-{% endif %}
-"""
-
-# Export builder (S2-E / FR-08). The form carries the ticked items and the document route reads
-# them back, so Copy/Download work without inline script (CSP blocks inline JS). The buttons call
-# export.js, served from the same origin.
-_EXPORT_TMPL = """\
-<p class="back"><a href="{{ base }}/course/{{ course_code }}">&#8592; {{ course_code }}</a></p>
-<h1>Export {{ course_code }}</h1>
-{% if rows %}
-<p class="export-note">Tick the items to include. Nothing ticked exports the whole course.
-Each item becomes a section with its title, type, Canvas date and link.</p>
-<form id="export-form" action="{{ base }}/export/course/{{ course_code }}/document" method="get"
-      data-base="{{ base }}" data-code="{{ course_code }}">
-  <ul class="export-list">
-  {% for row in rows %}
-    <li>
-      <label>
-        <input type="checkbox" name="item" value="{{ row.local_path }}" data-size="{{ row.size }}">
-        {{ row.title }}
-        <span class="size">({{ row.type }}, {{ row.size }} chars)</span>
-      </label>
-    </li>
-  {% endfor %}
-  </ul>
-  <p class="export-total" id="export-total" data-limit="{{ size_limit }}">
-    Selected: {{ total }} of {{ limit }} characters{% if parts > 1 %} ({{ parts }} parts){% endif %}
-  </p>
-  <div class="export-buttons">
-    <button type="button" id="copy-btn">Copy</button>
-    <button type="submit" id="download-btn" formaction="{{ base }}/export/course/{{ course_code }}/document?download=1">Download .md</button>
-    <span id="export-status" role="status" aria-live="polite"></span>
-  </div>
-</form>
-<script src="{{ base }}/export.js"></script>
-{% else %}
-<p>Nothing in this course can be exported yet.</p>
-{% endif %}
-"""
+def _local_time(when: datetime | None) -> str:
+    return format_local(when)
 
 
-# The export page's script, served from /<secret>/export.js so the CSP (default-src 'self')
-# allows it: inline script is blocked, a same-origin file is not. It keeps the running total in
-# step with the ticked boxes and copies the assembled document to the clipboard.
-_EXPORT_JS = """\
-(function () {
-  var form = document.getElementById('export-form');
-  if (!form) { return; }
-  var totalEl = document.getElementById('export-total');
-  var limit = parseInt(totalEl.getAttribute('data-limit'), 10);
-  var base = form.getAttribute('data-base');
-  var code = form.getAttribute('data-code');
-  var status = document.getElementById('export-status');
+def _page(template: str, title: str, base: str, active: str = "",
+          crumbs: list[tuple[str, str]] | None = None, search_query: str = "",
+          **context: object) -> str:
+    """Render one page of templates/ inside the shared layout (base.html)."""
+    nav = [(key, label, f"{base}{path}") for key, label, path in _NAV]
+    return render_template(template, title=title, app_name=APP_NAME, base=base, nav=nav,
+                           active=active, crumbs=crumbs or [], query=search_query, **context)
 
-  function checked() {
-    return Array.prototype.slice
-      .call(form.querySelectorAll('input[name="item"]:checked'));
-  }
 
-  function updateTotal() {
-    var boxes = checked();
-    var rows = boxes.length
-      ? boxes
-      : Array.prototype.slice.call(form.querySelectorAll('input[name="item"]'));
-    var total = 0;
-    rows.forEach(function (b) { total += parseInt(b.getAttribute('data-size'), 10) || 0; });
-    var parts = Math.max(1, Math.ceil(total / limit));
-    var text = 'Selected: ' + total + ' of ' + limit + ' characters';
-    if (total > limit) { text += ' (' + parts + ' parts)'; }
-    totalEl.textContent = text;
-    if (total > limit) { totalEl.classList.add('over'); }
-    else { totalEl.classList.remove('over'); }
-  }
-
-  function query() {
-    return checked()
-      .map(function (b) { return 'item=' + encodeURIComponent(b.value); })
-      .join('&');
-  }
-
-  form.addEventListener('change', updateTotal);
-
-  var copyBtn = document.getElementById('copy-btn');
-  if (copyBtn) {
-    copyBtn.addEventListener('click', function () {
-      var url = base + '/export/course/' + encodeURIComponent(code) + '/document?' + query();
-      status.textContent = 'Preparing...';
-      fetch(url)
-        .then(function (r) { return r.text(); })
-        .then(function (text) {
-          if (navigator.clipboard && navigator.clipboard.writeText) {
-            return navigator.clipboard.writeText(text).then(function () {
-              status.textContent = 'Copied ' + text.length + ' characters.';
-            });
-          }
-          status.textContent = 'Clipboard not available; use Download.';
-        })
-        .catch(function () { status.textContent = 'Could not copy; use Download.'; });
-    });
-  }
-
-  updateTotal();
-})();
-"""
+def _highlight(text: str, query: str) -> Markup:
+    """The snippet with each query word in <mark>. Every piece is escaped first."""
+    return Markup("".join(
+        f"<mark>{html.escape(piece)}</mark>" if matched else html.escape(piece)
+        for piece, matched in highlight_parts(text, query)))
 
 
 # ---------------------------------------------------------------------------
@@ -379,8 +195,12 @@ class WebServer:
     # ------------------------------------------------------------------
 
     def _build_app(self) -> Flask:
-        app = Flask(__name__)
         secret = self.secret
+        # templates/ and static/ sit beside this file. Static files are served behind the
+        # secret too, so the stylesheet and script are refused without it, like every page.
+        app = Flask(__name__, static_url_path=f"/{secret}/static")
+        app.jinja_env.filters["path_url"] = _path_url
+        app.jinja_env.filters["local_time"] = _local_time
         storage = self.storage_path
 
         # ---- security guards ----
@@ -411,77 +231,31 @@ class WebServer:
 
         @app.route(f"{base}/")
         def course_list() -> str:
-            courses = course_folders(storage)
-            body = render_template_string(_COURSE_LIST_TMPL, courses=courses, base=base)
-            return _page("BARD - Your Courses", body, base=base)
+            courses = all_course_views(storage)
+            return _page("courses.html", "Your courses", base, active="courses", courses=courses)
 
         @app.route(f"{base}/course/<course_code>")
         def course_view(course_code: str) -> str:
-            if not (storage / course_code).is_dir():
+            if course_code.startswith(".") or not (storage / course_code).is_dir():
                 abort(404)
-            data = read_course(storage, course_code)
-
-            # Build a lookup: item_id -> item.  For items with the same id across
-            # different types (page vs assignment), first-write wins -- the module
-            # entry's item_type distinguishes them if needed, but ids are unique
-            # within a course in practice.
-            by_id: dict[int, dict] = {}
-            for item in data["items"]:
-                iid = item["item_id"]
-                if iid is not None and iid not in by_id:
-                    by_id[iid] = item
-
-            placed: set[str] = set()  # local_paths already placed under a module
-
-            rendered_modules: list[dict] = []
-            for mod in data["modules"]:
-                entries: list[dict] = []
-                for entry in mod["items"]:
-                    iid = entry["item_id"]
-                    if iid is None:
-                        # SubHeader = section heading; ExternalUrl = external link not stored
-                        is_external = entry["item_type"] == "ExternalUrl"
-                        entries.append({
-                            "title": html.escape(entry["title"]),
-                            "href": None,
-                            "is_external": is_external,
-                        })
-                    else:
-                        item = by_id.get(iid)
-                        if item:
-                            placed.add(item["local_path"])
-                            entries.append({
-                                "title": html.escape(item["title"]),
-                                "href": _item_href(base, item),
-                                "is_external": False,
-                            })
-                        else:
-                            # Module references an item not yet on disk
-                            entries.append({"title": html.escape(entry["title"]), "href": None, "is_external": False})
-                rendered_modules.append({"title": html.escape(mod["title"]), "entries": entries})
-
-            unorganised = [
-                {"title": html.escape(item["title"]), "href": _item_href(base, item)}
-                for item in data["items"]
-                if item["local_path"] not in placed
-            ]
-
-            body = render_template_string(
-                _COURSE_VIEW_TMPL,
-                course_code=html.escape(course_code),
-                modules=rendered_modules,
-                unorganised=unorganised,
-                base=base,
-            )
-            return _page(course_code, body, base=base)
+            view = read_course_view(storage, course_code)
+            placed = {entry["item"].local_path for mod in view.modules for entry in mod.entries
+                      if entry.get("item") is not None}
+            unorganised = [item for item in view.items if item.local_path not in placed]
+            crumbs = [("Courses", f"{base}/"), (course_code, "")]
+            return _page("course.html", course_code, base, active="courses", crumbs=crumbs,
+                         c=view, unorganised=unorganised, open_limit=_MODULES_OPEN_LIMIT)
 
         @app.route(f"{base}/item/<path:local_path>")
-        def item_view(local_path: str) -> str:
+        def item_view(local_path: str) -> Response | str:
             _guard_path(storage, local_path)
             full = storage / local_path
             if not full.is_file():
                 abort(404)
-            raw = full.read_text(encoding="utf-8")
+            try:
+                raw = full.read_text(encoding="utf-8")
+            except UnicodeDecodeError:  # an original (a PDF, an image): open it as a file
+                return redirect(f"{base}/file/{_path_url(local_path)}")
 
             # Title: first "# " line, or filename stem.
             title = full.stem
@@ -490,59 +264,112 @@ class WebServer:
                     title = line[2:].strip()
                     break
 
-            # The .md files store HTML (from Canvas).  Sanitise before display.
-            safe_content = _sanitise(raw)
-
-            # Back link: derive course_code from local_path ("CODE/kind/file.md").
             parts = local_path.split("/")
-            back = f"{base}/course/{parts[0]}" if len(parts) >= 2 else f"{base}/"
+            code = parts[0] if len(parts) >= 2 else ""
+            crumbs = [("Courses", f"{base}/")]
+            meta: dict[str, object] = {"label": KIND_LABELS.get(kind_of_path(local_path), "Page"),
+                                       "due": "", "posted": "", "first_seen": "",
+                                       "original": "", "original_name": ""}
+            if code and (storage / code).is_dir() and not code.startswith("."):
+                view = read_course_view(storage, code)
+                crumbs.append((code, f"{base}/course/{_path_url(code)}"))
+                item = next((i for i in view.items
+                             if local_path in (i.local_path, i.text_path)), None)
+                if item is not None:
+                    module = view.module_of(item.local_path)
+                    if module:
+                        number = next(n for n, m in enumerate(view.modules, start=1)
+                                      if m.title == module)
+                        crumbs.append((module, f"{base}/course/{_path_url(code)}#module-{number}"))
+                    meta.update(label=item.label, due=format_local(item.due_date),
+                                posted=item.posted, first_seen=format_local(item.first_seen))
+                    if item.text_path == local_path:  # the .md text copy of a PDF or Word file
+                        meta.update(original=item.local_path, original_name=item.title)
+            crumbs.append((title, ""))
 
-            body = render_template_string(
-                _ITEM_VIEW_TMPL,
-                title=html.escape(title),
-                content=safe_content,
-                back=back,
-            )
-            return _page(title, body, base=base)
+            # The .md files store HTML (from Canvas).  Sanitise before display.
+            return _page("item.html", title, base, crumbs=crumbs,
+                         content=Markup(_sanitise(raw)), **meta)
 
         @app.route(f"{base}/search")
         def search() -> str:
             from flask import request as flask_request
             q = flask_request.args.get("q", "").strip()
+            courses = [c for c in course_folders(storage) if not c.startswith(".")]
+            course = flask_request.args.get("course", "")
+            course = course if course in courses else ""
+            kinds = [(kind, KIND_LABELS[kind]) for _, kind, _ in KINDS]
+            kind = flask_request.args.get("type", "")
+            kind = kind if kind in KIND_LABELS else ""
             message = ""
             results: list[dict] = []
+            capped = False
 
             if not q:
                 message = "Enter a search term."
             else:
                 try:
-                    passages = SearchIndex(storage / "index.db").search(q)
+                    passages = SearchIndex(storage / "index.db").search(q, limit=SEARCH_LIMIT)
                 except Exception:
                     passages = []
-
+                capped = len(passages) == SEARCH_LIMIT
+                for p in passages:
+                    path = p.item.local_path
+                    p_kind = kind_of_path(path)
+                    if course and p.item.course_code != course:
+                        continue
+                    if kind and p_kind != kind:
+                        continue
+                    results.append({
+                        "title": p.item.title,
+                        "label": KIND_LABELS.get(p_kind, "Page"),
+                        "source": p.source(),
+                        "snippet": _highlight(p.snippet, q),
+                        "href": _result_href(base, storage, path, p_kind),
+                    })
                 if not passages:
                     message = "Nothing in your archive matches that."
-                else:
-                    for p in passages:
-                        results.append({
-                            "title": html.escape(p.item.title),
-                            "source": html.escape(p.source()),
-                            "snippet": html.escape(p.snippet),
-                            "href": f"{base}/item/{p.item.local_path}",
-                        })
+                elif not results:
+                    message = "Nothing matches with these filters. Try all courses or all types."
 
-            body = render_template_string(
-                _SEARCH_RESULTS_TMPL,
-                base=base,
-                message=message,
-                results=results,
-            )
-            return _page("Search", body, base=base, search_query=q)
+            crumbs = [("Courses", f"{base}/"), ("Search", "")]
+            return _page("search.html", "Search", base, active="search", crumbs=crumbs,
+                         search_query=q, message=message, results=results, q=q,
+                         courses=courses, course=course, kinds=kinds, kind=kind,
+                         capped=capped, limit=SEARCH_LIMIT)
+
+        @app.route(f"{base}/due")
+        def due() -> str:
+            now = datetime.now(timezone.utc)
+            rows = [(view.code, item) for view, item in upcoming(storage, now)]
+            crumbs = [("Courses", f"{base}/"), ("Due next", "")]
+            return _page("due.html", "Due next", base, active="due", crumbs=crumbs, rows=rows,
+                         tz=now.astimezone().tzname() or "local time")
+
+        @app.route(f"{base}/coverage")
+        def coverage() -> str:
+            views = all_course_views(storage)
+            kinds = [(kind, KIND_LABELS[kind]) for _, kind, _ in KINDS]
+            rows = []
+            problems = []
+            for view in views:
+                counts = {k: 0 for k, _ in kinds}
+                for item in view.items:
+                    counts[item.kind] += 1
+                    if item.status:
+                        problems.append((view.code, item))
+                problems += [(view.code, item) for item in view.missing]
+                rows.append({"code": view.code, "counts": counts, "last_synced": view.last_synced,
+                             "text_copies": sum(1 for i in view.items if i.text_path)})
+            crumbs = [("Courses", f"{base}/"), ("Coverage", "")]
+            return _page("coverage.html", "Coverage", base, active="coverage", crumbs=crumbs,
+                         courses=views, rows=rows, kinds=kinds, problems=problems)
 
         @app.route(f"{base}/export.js")
         def export_js() -> Response:
-            # Served from the same origin so the CSP (default-src 'self') allows it.
-            return Response(_EXPORT_JS, mimetype="application/javascript")
+            # S2-E's address for the export script, kept working. The file is
+            # static/js/export.js; the export page now links to it under /static/.
+            return app.send_static_file("js/export.js")
 
         @app.route(f"{base}/export/course/<course_code>")
         def export_view(course_code: str) -> str:
@@ -554,21 +381,15 @@ class WebServer:
             limit = exporter.size_limit
             parts = max(1, -(-total // limit)) if total else 1  # ceil division
             view_rows = [
-                {"local_path": r["local_path"], "title": html.escape(r["title"]),
-                 "type": html.escape(r["type"]), "size": r["size"]}
+                {"local_path": r["local_path"], "title": r["title"],
+                 "type": r["type"], "size": r["size"]}
                 for r in rows
             ]
-            body = render_template_string(
-                _EXPORT_TMPL,
-                base=base,
-                course_code=html.escape(course_code),
-                rows=view_rows,
-                total=total,
-                limit=limit,
-                size_limit=limit,
-                parts=parts,
-            )
-            return _page(f"Export {course_code}", body, base=base)
+            crumbs = [("Courses", f"{base}/"), (course_code, f"{base}/course/{_path_url(course_code)}"),
+                      ("Export", "")]
+            return _page("export.html", f"Export {course_code}", base, active="courses",
+                         crumbs=crumbs, course_code=course_code, rows=view_rows, total=total,
+                         limit=limit, size_limit=limit, parts=parts)
 
         @app.route(f"{base}/export/course/<course_code>/document")
         def export_document(course_code: str) -> Response:
@@ -631,8 +452,11 @@ def _guard_path(storage: Path, local_path: str) -> None:
         abort(404)
 
 
-def _item_href(base: str, item: dict) -> str:
-    """The URL for an item link in the course view."""
-    if item["item_type"] == "file":
-        return f"{base}/file/{item['local_path']}"
-    return f"{base}/item/{item['local_path']}"
+def _result_href(base: str, storage: Path, local_path: str, kind: str) -> str:
+    """Where a search result links. A file's text is indexed under the original's path, so open
+    its .md text copy when there is one, else the original itself; never an original as text."""
+    if kind in ("file", "submission"):
+        if (storage / (local_path + ".md")).is_file():
+            return f"{base}/item/{_path_url(local_path + '.md')}"
+        return f"{base}/file/{_path_url(local_path)}"
+    return f"{base}/item/{_path_url(local_path)}"

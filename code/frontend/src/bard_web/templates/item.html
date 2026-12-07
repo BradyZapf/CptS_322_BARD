@@ -1,0 +1,20 @@
+{% extends "base.html" %}
+{% block content %}
+<h1>{{ title }}</h1>
+<p class="meta">
+  <span class="tag">{{ label }}</span>
+  {% if due %}<span>Due {{ due }}</span>{% elif label == "Assignment" %}<span>No due date</span>{% endif %}
+  {% if posted %}<span>Posted {{ posted }}</span>{% endif %}
+  {% if first_seen %}<span>First saved by {{ app_name }} {{ first_seen }}</span>{% endif %}
+</p>
+{% if original %}
+<p class="links">
+  <a href="{{ base }}/file/{{ original | path_url }}">Open the original ({{ original_name }})</a>
+  <span class="muted">This page is its text copy.</span>
+</p>
+{% endif %}
+<hr>
+<div class="content">
+{{ content }}
+</div>
+{% endblock %}

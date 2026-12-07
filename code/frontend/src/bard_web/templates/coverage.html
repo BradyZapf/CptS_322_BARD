@@ -1,0 +1,42 @@
+{% extends "base.html" %}
+{% block content %}
+<h1>Coverage</h1>
+<p class="muted">What your archive holds now, course by course. Files Canvas would not give
+(blocked, locked or failed) are not saved, so their reasons are only in the report printed after
+each sync. A file a module lists but the archive lacks is shown below.</p>
+{% if courses %}
+<div class="table-wrap">
+<table>
+  <caption>Saved items by type</caption>
+  <thead><tr><th scope="col">Course</th>
+  {% for value, label in kinds %}<th scope="col">{{ label }}</th>{% endfor %}
+  <th scope="col">Text copies</th><th scope="col">Last synced</th></tr></thead>
+  <tbody>
+  {% for row in rows %}
+    <tr>
+      <th scope="row"><a href="{{ base }}/course/{{ row.code | path_url }}">{{ row.code }}</a></th>
+      {% for value, label in kinds %}<td>{{ row.counts[value] }}</td>{% endfor %}
+      <td>{{ row.text_copies }}</td>
+      <td>{{ row.last_synced | local_time if row.last_synced else "unknown" }}</td>
+    </tr>
+  {% endfor %}
+  </tbody>
+</table>
+</div>
+<h2>Not readable or not saved</h2>
+{% if problems %}
+<ul class="item-list">
+{% for code, item in problems %}
+  <li><a href="{{ base }}/course/{{ code | path_url }}">{{ code }}</a>
+    <span class="tag">{{ item.label }}</span> <span>{{ item.title }}</span>
+    <span class="tag status">{{ item.status }}</span>
+    <span class="status-reason">{{ item.status_reason }}</span></li>
+{% endfor %}
+</ul>
+{% else %}
+<p>Every saved PDF and Word file has a text copy, and every file a module lists is saved.</p>
+{% endif %}
+{% else %}
+<p>nothing downloaded yet</p>
+{% endif %}
+{% endblock %}
