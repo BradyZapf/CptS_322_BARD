@@ -95,7 +95,21 @@ From 2026-12-06, after the round-2 bake-off (most scans students need read are h
 - `MissingOcr`: the reason is `SCANNED_REASON + "; " + hint`.
 - Limits: `MAX_OCR_PAGES = 50`, `MAX_OCR_SECONDS = 1800` per file (tuning numbers the story owner
   can change). 1800 s covers about 40 handwritten pages at the bake-off's speed.
-- `src/bard/sync_progress.py`: `ocr_started(f)` prints `  reading <name> with OCR...`.
+- `src/bard/sync_progress.py`: `ocr_started(f)` prints `  reading <name> with OCR...`;
+  `ocr_done(f)` prints `  <name>: <status reason>` once the background read is finished.
+- **Batched pages (#117, from Ryan's #118).** `XiaomiOcrEngine.read_images()` reads several
+  page images in one left-padded `generate` call; `_strip_pad` trims each row's padding so
+  `check_finished` decides per page as before. `OcrReader.read_pdf` draws and reads
+  `OCR_BATCH_PAGES = 4` pages at a time (a tuning number), checking the time left before each
+  chunk. `batched_read` falls back to `read_image` for an engine without `read_images`.
+- **OCR in the background (#117).** `sync.py`: one `OcrWorker` (a single daemon thread; the
+  model already uses every core) runs the reads. A file's first pass gets `_OcrHandoff` as
+  its OCR reader: at the point `extract_text()` would read, it hands the read to the worker
+  and raises `OcrHandedOff`, before anything is written. `_finish_ocr()`, on the sync's own
+  thread, waits for each read in hand-over order and repeats the same `extract_text()` or
+  `check_still_readable()` pass with the result (`_OcrResult`), so `models.py` is unchanged
+  and every write, index change and report line stays on one thread, as in #110. It runs
+  before the meaning index update and before the report is returned.
 - `MIN_OCR_LETTERS = 20`, for PDFs and images alike.
 
 ## S3-12d Images of text (in Sprint 3)

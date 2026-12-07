@@ -365,7 +365,7 @@ class CanvasConnection:
             lambda: canvas.get_course(course.course_id, include=["syllabus_body"])
         )
         course.syllabus = getattr(canvas_course, "syllabus_body", None) or ""
-        all_parts = {"assignments", "pages", "files", "announcements", "submissions"}
+        all_parts = {"assignments", "pages", "files", "announcements", "submissions", "discussions"}
         requested = set(parts) if parts is not None else all_parts
         # The parallel path reads every part, so use it only when every part was chosen.
         if executor is not None and all_parts <= requested:
@@ -398,7 +398,8 @@ class CanvasConnection:
         self._link_module_items(scan.modules, page_ids, canvas_assignments)
 
         # Step 3b: discussions (#73). Course topics, then every group the student is in.
-        discussions = self._discussions(canvas, canvas_course, course)
+        discussions = (self._discussions(canvas, canvas_course, course)
+                       if "discussions" in requested else [])
 
         # Step 4: files, from the places they can be found.
         html: list[tuple[str, str]] = [

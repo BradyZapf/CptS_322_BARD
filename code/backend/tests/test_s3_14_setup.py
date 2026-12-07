@@ -1,6 +1,7 @@
 """S3-14 setup choices, bounded estimates, selected sync, and unattended scheduling."""
 
 import json
+import os
 import stat
 import sys
 from pathlib import Path
@@ -8,7 +9,7 @@ from pathlib import Path
 import pytest
 
 from bard import cli, schedule, setup
-from bard.models import CourseEstimate
+from bard.models import CourseEstimate, Discussion
 from bard.sync import SyncCoursework
 from bard.user import User
 from fakes import TOKEN, URL, FakeCanvas, SetupConnection
@@ -284,6 +285,59 @@ def test_submissions_can_be_selected_without_saving_assignment_text(archive):
     assert not (archive / "FAKE-101" / "assignments").exists()
 
 
+def test_discussions_are_not_fetched_when_the_part_is_not_chosen():
+    # #73 + S3-14: discussions must be deselectable. With discussions out of the chosen parts,
+    # get_course_items never calls the discussion_topics route and returns no discussion items.
+    # Deleting the "discussions" guard in get_course_items makes this test fail.
+    with FakeCanvas() as fc:
+        course = fc.course(1)
+        course.page("Welcome")
+        course.discussion("Week 1 intro")
+        items = fc.connection().get_course_items(course.as_course(), parts={"pages"})
+
+    paths = [path for _, path in fc.requests]
+    assert not any(isinstance(item, Discussion) for item in items)
+    assert "/api/v1/courses/1001/discussion_topics" not in paths
+
+
+def test_a_deselected_discussions_sync_saves_no_discussion(archive):
+    # The Canvas boundary filters discussions out, so sync's else-branch never receives a
+    # Discussion and saves none. Removing the filter would save the topic here and fail.
+    with FakeCanvas() as fc:
+        course = fc.course(1)
+        course.page("Welcome")
+        course.discussion("Week 1 intro")
+        choices = setup.SyncChoices(courses=[course.course_id], parts={"pages"})
+
+        report = SyncCoursework(fc.connection(), archive, choices=choices).sync()
+
+    paths = [path for _, path in fc.requests]
+    assert "/api/v1/courses/1001/discussion_topics" not in paths
+    assert not any(isinstance(item, Discussion) for item in report.courses[0].items)
+    assert not any("discussion" in entry.lower() for entry in report.entries)
+
+
+def test_interpreter_path_does_not_resolve_a_venv_symlink(tmp_path, monkeypatch):
+    # A venv's bin/python is a symlink to the base interpreter. interpreter_path must return
+    # sys.executable as-is: resolving it would follow the symlink out of the venv, and the
+    # scheduled "python -m bard sync" would fail with "No module named bard".
+    base = tmp_path / "python-real"
+    base.write_text("")
+    venv_bin = tmp_path / "venv" / "bin"
+    venv_bin.mkdir(parents=True)
+    venv_python = venv_bin / "python"
+    try:
+        venv_python.symlink_to(base)
+    except (OSError, NotImplementedError):
+        pytest.skip("this OS account cannot make symbolic links")
+    monkeypatch.setattr(schedule.sys, "executable", str(venv_python))
+
+    result = schedule.interpreter_path()
+
+    assert result == Path(str(venv_python))
+    assert result != base  # not resolved to the symlink target
+
+
 @pytest.fixture
 def scheduled_home(tmp_path, monkeypatch):
     commands: list[list[str]] = []
@@ -367,7 +421,7 @@ def test_linux_schedule_writes_owner_only_files_without_a_token(scheduled_home, 
     log = home / ".bard/sync.log"
     text = service.read_text() + timer.read_text()
     interpreter = str(schedule.interpreter_path())
-    assert f"{interpreter} -m bard sync --quiet" in text
+    assert f'{schedule._systemd_quote(interpreter)} -m bard sync --quiet' in text
     assert TOKEN not in text and TOKEN not in log.read_text()
     if sys.platform != "win32":  # POSIX file modes do not apply on Windows
         assert stat.S_IMODE(log.stat().st_mode) == 0o600
@@ -489,6 +543,7 @@ def test_disable_removes_the_macos_and_windows_entries(scheduled_home, monkeypat
     assert ["launchctl", "unload", str(plist)] in commands
 
     monkeypatch.setattr(schedule, "system_name", lambda: "Windows")
+    monkeypatch.setattr(schedule, "_windows_task_exists", lambda: True)
     schedule.disable()
     assert ["schtasks", "/Delete", "/TN", "BARD Sync", "/F"] in commands
 
@@ -597,6 +652,7 @@ def test_disable_runs_the_systemd_teardown_when_it_succeeds(scheduled_home, monk
 
 def test_windows_disable_surfaces_a_failure(scheduled_home, monkeypatch):
     monkeypatch.setattr(schedule, "system_name", lambda: "Windows")
+    monkeypatch.setattr(schedule, "_windows_task_exists", lambda: True)
     monkeypatch.setattr(schedule, "_run", lambda _args: (_ for _ in ()).throw(OSError("schtasks failed")))
 
     with pytest.raises(OSError, match="schtasks failed"):
@@ -616,3 +672,157 @@ def test_state_dir_tolerates_a_filesystem_without_chmod(scheduled_home, monkeypa
     monkeypatch.setattr(schedule.os, "chmod", lambda *a, **k: (_ for _ in ()).throw(OSError("no chmod")))
     log = schedule._log_path()  # exercises _ensure_state_dir and _log_path chmod fallbacks
     assert log.exists()
+
+
+def test_stale_lock_with_a_dead_pid_is_reclaimed(tmp_path, monkeypatch):
+    # #111/#4: a crashed quiet sync leaves sync.lock behind. The next run must notice the stored
+    # pid is gone, drop the stale lock and take it, so one crash does not disable auto-sync
+    # forever. Without the staleness check, acquire_lock returns None here and the test fails.
+    monkeypatch.setenv("BARD_CONFIG", str(tmp_path / ".bard" / "config.json"))
+    lock_file = schedule._ensure_state_dir() / "sync.lock"
+    lock_file.write_text("999999")  # a pid that is not running
+
+    monkeypatch.setattr(schedule, "_process_alive", lambda pid: False)  # pid 999999 is gone
+
+    lock = schedule.acquire_lock()
+
+    assert lock is not None
+    assert lock_file.read_text() == str(os.getpid())  # retaken by this process
+    schedule.release_lock(lock)
+
+
+def test_live_pid_lock_is_still_respected(tmp_path, monkeypatch):
+    # The fix must not steal a lock a live process holds: a lock whose pid is alive still blocks
+    # an overlapping run, exactly as before.
+    monkeypatch.setenv("BARD_CONFIG", str(tmp_path / ".bard" / "config.json"))
+    lock_file = schedule._ensure_state_dir() / "sync.lock"
+    lock_file.write_text("4242")
+
+    monkeypatch.setattr(schedule, "_process_alive", lambda pid: True)  # pid 4242 is alive
+
+    assert schedule.acquire_lock() is None
+    assert lock_file.read_text() == "4242"  # untouched
+
+
+def test_corrupt_lock_file_is_treated_as_stale(tmp_path, monkeypatch):
+    # An empty or non-integer lock file cannot name a live process, so it must not disable sync
+    # forever: it is reclaimed like a dead-pid lock.
+    monkeypatch.setenv("BARD_CONFIG", str(tmp_path / ".bard" / "config.json"))
+    lock_file = schedule._ensure_state_dir() / "sync.lock"
+    lock_file.write_text("")
+
+    lock = schedule.acquire_lock()
+
+    assert lock is not None
+    assert lock_file.read_text() == str(os.getpid())
+    schedule.release_lock(lock)
+
+
+def test_windows_schedule_off_succeeds_when_no_task_exists(tmp_path, monkeypatch):
+    # #111/#5: on Windows, schtasks /Delete exits non-zero when the task is absent, which used
+    # to make disable() re-raise and never record 'off'. A missing task must count as already
+    # off: disable succeeds and runs no /Delete. Without the fix, disable raises here.
+    deletes: list[list[str]] = []
+    monkeypatch.setattr(schedule, "system_name", lambda: "Windows")
+    monkeypatch.setattr(schedule, "_windows_task_exists", lambda: False)  # no task present
+    monkeypatch.setattr(schedule, "_run", lambda args: deletes.append(args))
+    monkeypatch.setattr(schedule, "_state_path", lambda: tmp_path / "schedule.json")
+
+    schedule.disable()  # must not raise
+
+    assert deletes == []  # no delete attempted for a missing task
+
+
+def test_cli_schedule_off_records_off_when_no_windows_task_exists(tmp_path, monkeypatch, capsys):
+    # The end-to-end path: `bard schedule off` on Windows with no task saves choices.schedule
+    # = 'off' and reports it, instead of failing with the schtasks exit code.
+    config = tmp_path / ".bard" / "config.json"
+    config.parent.mkdir()
+    config.write_text(json.dumps({"url": URL, "token": TOKEN,
+                                  "choices": {"courses": None, "parts": None, "schedule": "daily"}}))
+    user = User(tmp_path / "archive", config)
+    monkeypatch.setattr(cli, "User", lambda: user)
+    monkeypatch.setattr(schedule, "system_name", lambda: "Windows")
+    monkeypatch.setattr(schedule, "_windows_task_exists", lambda: False)
+    monkeypatch.setattr(schedule, "_state_path", lambda: tmp_path / ".bard" / "schedule.json")
+
+    assert cli.main(["schedule", "off"]) == 0
+
+    assert user.load_choices().schedule == "off"
+    assert capsys.readouterr().out == "off\n"
+
+
+def test_systemd_and_cron_are_correct_for_a_path_with_a_space(scheduled_home, monkeypatch):
+    # #111/#6: an interpreter or log path with a space must stay one argument. systemd ExecStart
+    # takes double-quoted args; cron takes shlex.quote. Without quoting, "Program Files" splits
+    # into two tokens and the scheduled sync runs the wrong command.
+    import shlex
+    home, _ = scheduled_home
+    spaced_home = home / "User Name"  # a home dir with a space, so the log path has one too
+    interpreter = Path("/opt/Program Files/bard/python")
+    monkeypatch.setattr(schedule, "interpreter_path", lambda: interpreter)
+    monkeypatch.setattr(schedule, "home_dir", lambda: spaced_home)
+
+    service = schedule._linux_service()
+    cron = schedule._cron_line("daily")
+    log = schedule._log_path()
+
+    assert " " in str(log)  # the log path really does contain a space
+
+    # systemd: the interpreter is one double-quoted token on ExecStart; the log in append:
+    # directives is read to end of line, so a space there is fine unquoted.
+    assert f'{schedule._systemd_quote(str(interpreter))} -m bard sync --quiet' in service
+    assert f"append:{log}" in service
+
+    # cron: the whole command parses back to the exact argv, with the log as one redirect target.
+    command, _, redirect = cron.partition(">>")
+    assert shlex.split(command)[-5:] == [
+        str(interpreter), "-m", "bard", "sync", "--quiet",
+    ]
+    assert shlex.split(redirect.replace("2>&1", "").replace(schedule._TAG, ""))[0] == str(log)
+
+
+def test_cron_line_quoting_round_trips_through_the_shell():
+    # The quoted cron command must parse back to the exact argv a shell would run.
+    import shlex
+    line = ("'/opt/Program Files/bard/python' -m bard sync --quiet "
+            ">> '/home/a b/.bard/sync.log' 2>&1")
+    assert shlex.split(line)[:5] == [
+        "/opt/Program Files/bard/python", "-m", "bard", "sync", "--quiet",
+    ]
+
+
+def test_setup_scans_each_course_exactly_once_across_setup_and_report(tmp_path, monkeypatch, capsys):
+    # #111/#7: setup used to scan each course two-to-three times (estimate_all in the listing,
+    # estimate_all again in the time report, plus measure_rate). The single scan must be reused:
+    # _course_files runs once per course across the whole setup+report flow, even with the speed
+    # probe accepted. Without the fix, item_calls has repeated entries and this fails.
+    conn = SetupConnection()
+    user = User(tmp_path / "archive", tmp_path / "config.json")
+    saved = []
+    # all courses, all parts, then "y" to accept the one-file speed probe.
+    answers = iter(["all", "all", "y"])
+    monkeypatch.setattr(user, "load_connection", lambda: conn)
+    monkeypatch.setattr(user, "save_choices", saved.append)
+    monkeypatch.setattr("builtins.input", lambda _: next(answers))
+
+    assert cli.setup_choices(user) == 0
+
+    # Each course's file list is fetched once, not two or three times.
+    assert conn.item_calls == [(1, None), (2, None)]
+    assert conn.fetched == [10]  # the probe still downloads exactly one in-scope file
+    assert "(measured)" in capsys.readouterr().out
+
+
+def test_retime_recomputes_durations_from_a_cached_estimate_without_rescanning():
+    # retime turns the cached rough estimate into a measured one using only arithmetic: same
+    # bytes, new rate, no call back to Canvas.
+    conn = SetupConnection()
+    estimates, _ = setup.scan_courses(conn, conn.courses[:1])  # one scan
+    conn.item_calls.clear()
+
+    measured = setup.retime(estimates, rate=500.0)
+
+    assert conn.item_calls == []  # no rescan
+    assert measured[0].rate_measured is True
+    assert measured[0].estimated_seconds == estimates[0].total_bytes / 500.0

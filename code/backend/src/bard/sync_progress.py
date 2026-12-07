@@ -72,6 +72,10 @@ class SyncProgress:
         """S3-12. OCR can take a minute or more on a long scan, so say so before it starts."""
         self._print(f"  reading {f.file_name or f.title} with OCR...")
 
+    def ocr_done(self, f: CourseFile) -> None:
+        """#117. OCR runs in the background, so say how each scan came out once it is finished."""
+        self._print(f"  {f.file_name or f.title}: {f.status_reason}")
+
     def file_done(self, f: CourseFile, unchanged: bool = False) -> None:
         """Call once per file, after its status is set. Unchanged files are counted, not listed."""
         name = f.file_name or f.title
