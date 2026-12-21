@@ -135,7 +135,7 @@ def test_the_welcome_step_says_what_bard_saves_and_that_it_stays_here(user):
     page = _get(server, client, "setup/welcome")
     for label in ("Assignments", "Pages", "Files", "Announcements", "Discussions", "Your submissions"):
         assert f"<li>{label}</li>" in page
-    assert "Everything stays on your computer" in page
+    assert "Saved on your computer" in page
     assert str(user.storage_path) in page
     assert f'href="/{server.secret}/setup/connect">Next: connect to Canvas' in page
 

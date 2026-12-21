@@ -127,7 +127,7 @@ The issue suggests splitting the story. Each slice is one pull request on top of
 ### R5: First-time setup as a wizard (#132)
 
 - The Setup tab lists five steps, each with what is set now, and every step can be opened again
-  at any time: **Welcome** (what BARD saves, where, and that everything stays on this computer),
+  at any time: **Welcome** (what BARD saves and where, and that BARD itself talks only to Canvas),
   **Connect** (R4), **Terms**, **Settings**, **First sync**. Every step page shows the steps
   with the current one marked, and Back / Next links.
 - The first visit to the course list on the user's own page, when not connected and nothing is

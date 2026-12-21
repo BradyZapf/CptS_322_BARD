@@ -10,11 +10,13 @@ course ends and can search all of it in one place.</p>
   {% for value, label in parts %}<li>{{ label }}</li>{% endfor %}
 </ul>
 <p>You choose which terms and which of these to keep in the next steps.</p>
-<h2>Everything stays on your computer</h2>
+<h2>Saved on your computer</h2>
 <ul>
   <li>Your coursework is saved in <code>{{ storage }}</code>, readable only by you.</li>
   <li>BARD only <strong>reads</strong> from Canvas. It never changes, submits or deletes anything there.</li>
-  <li>Nothing is sent anywhere else: no account, no cloud, no tracking.</li>
+  <li>BARD itself talks only to your Canvas, plus one download of its search-by-meaning model. No
+    account, no cloud, no tracking. If you let an AI tool read your coursework, what it reads goes
+    to that AI's provider.</li>
   <li>You can erase everything BARD saved at any time from this Setup page.</li>
 </ul>
 <p class="wizard-next"><a class="button-link" href="{{ base }}/setup/connect">Next: connect to Canvas</a></p>
