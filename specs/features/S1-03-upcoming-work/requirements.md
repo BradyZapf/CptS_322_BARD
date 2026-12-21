@@ -12,4 +12,4 @@
 - Changing the computer's timezone changes the clock time but not the moment
 - `User.list_upcoming_work(now)` merges all courses, soonest first
 - Work handed in outside Canvas (`external_tool`, `none`, `on_paper`) still appears, and is not called missing
-- `python -m bard due` prints the list
+- `python -m canvas_getter due` prints the list

@@ -1,4 +1,4 @@
-"""#132 / S3-10 slice (a): the launcher (`bard-launch`, the desktop shortcut) and idle shutdown.
+"""#132 / S3-10 slice (a): the launcher (`canvas-getter-launch`, the desktop shortcut) and idle shutdown.
 Spec: specs/features/S3-10-move-off-cli/ (R7).
 
 These start the real page server on 127.0.0.1 (a free port) with timings shortened to fractions
@@ -19,11 +19,11 @@ import urllib.request
 from pathlib import Path
 
 import pytest
-from bard_web import launcher
-from bard_web.server import WebServer
 
-from bard import schedule
-from bard.user import User
+from canvas_getter import schedule
+from canvas_getter.user import User
+from canvas_getter.web import launcher
+from canvas_getter.web.server import WebServer
 
 WAIT = 15
 ROOT = Path(__file__).resolve().parents[3]
@@ -38,7 +38,7 @@ def lock_home(tmp_path, monkeypatch):
 
 @pytest.fixture
 def user(tmp_path) -> User:
-    u = User(tmp_path / "BARD", tmp_path / "cfg" / "config.json")
+    u = User(tmp_path / "Canvas Getter", tmp_path / "cfg" / "config.json")
     u.storage_path.mkdir(parents=True)
     return u
 
@@ -112,7 +112,7 @@ def test_it_never_stops_while_a_sync_a_scan_or_a_download_runs(user, monkeypatch
     assert not thread.is_alive()
 
 
-def test_bard_web_and_the_public_demo_never_stop_by_themselves(user):
+def test_canvas_getter_web_and_the_public_demo_never_stop_by_themselves(user):
     server = WebServer(user.storage_path, port=0, user=user)
     assert server.idle_timeout is None
     page = server.app.test_client().get(f"/{server.secret}/setup").data.decode()
@@ -143,7 +143,7 @@ def test_a_heartbeat_resets_the_clock_and_needs_the_secret(user):
 
 
 def test_the_heartbeat_script_stops_after_the_idle_time_without_activity():
-    js = (ROOT / "code" / "frontend" / "src" / "bard_web" / "static" / "js" / "heartbeat.js").read_text()
+    js = (ROOT / "code" / "backend" / "src" / "canvas_getter" / "web" / "static" / "js" / "heartbeat.js").read_text()
     for event in ("mousemove", "keydown", "scroll", "touchstart"):
         assert f"'{event}'" in js
     assert "Date.now() - lastActive < idle" in js and "data-idle-ms" in js
@@ -183,7 +183,7 @@ def test_the_launcher_starts_the_page_opens_the_browser_and_cleans_up(user):
     if os.name == "posix":
         assert stat.S_IMODE(path.stat().st_mode) == 0o600
     with urllib.request.urlopen(opened[0] + "health", timeout=5) as r:
-        assert json.loads(r.read()) == {"app": "bard", "home": str(user.storage_path.resolve())}
+        assert json.loads(r.read()) == {"app": "canvas-getter", "home": str(user.storage_path.resolve())}
     thread.join(WAIT)  # nobody sends heartbeats: it stops by itself
     assert result["outcome"] == "stopped" and not path.exists()
 
@@ -231,9 +231,9 @@ def test_a_damaged_state_file_counts_as_not_running(tmp_path, content):
     assert launcher.read_state(path) is None
 
 
-def test_bard_launch_is_an_installed_command():
+def test_canvas_getter_launch_is_an_installed_command():
     scripts = tomllib.loads((ROOT / "pyproject.toml").read_text())["project"]["scripts"]
-    assert scripts["bard-launch"] == "bard_web.launcher:main"
+    assert scripts["canvas-getter-launch"] == "canvas_getter.web.launcher:main"
 
 
 def test_a_windowed_app_logs_to_a_file_instead_of_a_missing_console(tmp_path, monkeypatch):

@@ -35,6 +35,6 @@ Done means all of these are true.
 ## Not done / out of scope here
 
 - Classmates' discussion replies (#73): seam only, no reply items yet.
-- A `bard export` CLI subcommand: the `Exporter` is reusable, but no CLI command is added.
+- A `canvas-getter export` CLI subcommand: the `Exporter` is reusable, but no CLI command is added.
 - Course files and modules in the default document: left out (see plan.md).
 - Class meeting times/rooms, and OCR for handwritten scans (agreed out of scope on #74).

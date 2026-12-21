@@ -8,15 +8,15 @@ import pytest
 import requests
 from pypdf import PasswordType, PdfReader
 
-from bard import canvas_connection
-from bard.canvas_connection import (
+from canvas_getter import canvas_connection
+from canvas_getter.canvas_connection import (
     LOCKED_REASON,
     QUOTA_WAIT_MAX,
     CanvasUnreachable,
     NotAvailable,
     TokenRejected,
 )
-from bard.models import CourseFile, Module, Page
+from canvas_getter.models import CourseFile, Module, Page
 from fakes import (
     TOKEN,
     UNREACHABLE,

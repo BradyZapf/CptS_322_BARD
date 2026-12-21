@@ -3,8 +3,8 @@
 @NFR-02 @S1-03a
 Feature: Loading courses from the archive
   As a student who has already synced their courses
-  I want BARD to read my assignments back from the archive folder
-  So that commands like bard due work without connecting to Canvas again.
+  I want Canvas Getter to read my assignments back from the archive folder
+  So that commands like canvas-getter due work without connecting to Canvas again.
 
   Scenario: Archive with multiple course folders
     Given the archive folder contains two course subfolders
@@ -29,7 +29,7 @@ Feature: Loading courses from the archive
     Then self.courses is empty
     And no exception is raised
 
-  Scenario: bard due reads from the archive without re-syncing
+  Scenario: canvas-getter due reads from the archive without re-syncing
     Given the archive contains upcoming assignments
     And self.courses is empty at the start of list_upcoming_work
     When list_upcoming_work is called

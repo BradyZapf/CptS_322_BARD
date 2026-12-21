@@ -4,7 +4,7 @@
 
 **Issue:** #75
 
-**User story.** As a student running my own desktop AI app, I want it to read my BARD archive
+**User story.** As a student running my own desktop AI app, I want it to read my Canvas Getter archive
 directly over a pipe so that I do not have to paste anything myself, and I want it to be unable
 to change anything in Canvas or on disk.
 
@@ -12,7 +12,7 @@ to change anything in Canvas or on disk.
 
 ## What it is
 
-A read-only stdio MCP server. The user's own AI app starts BARD itself and talks to it over a
+A read-only stdio MCP server. The user's own AI app starts Canvas Getter itself and talks to it over a
 pipe (stdin/stdout). No network port is opened, so there is no token on this path (NFR-05 is
 about the web page only). Every tool reads what is already in the archive folder; none writes
 anything, and none talks to Canvas.
@@ -58,7 +58,7 @@ file and uses it once #45 lands; it does not wait on #45.
 - `archive_status` reports "unknown", not "zero", for anything disk cannot prove (honest
   reporting, mission rule 8).
 - The tool methods are plain Python, tested without the MCP SDK installed. `serve()` wires them
-  to an `mcp.server.Server` over stdio; importing `mcp` is lazy so the rest of BARD and the
+  to an `mcp.server.Server` over stdio; importing `mcp` is lazy so the rest of Canvas Getter and the
   tests do not need it.
 - The server is tested end to end (issue #129): a test starts the real server as a subprocess
   over stdio, the way an AI app starts it, against a hand-written archive, completes the MCP
@@ -82,8 +82,8 @@ The archive on disk does not record every file's final status. `list_files` and
 ## Depends on / provides
 
 - Reads: the archive folder written by the sync (`<course>/{assignments,pages,announcements,
-  modules,files}/`), and `index.db` via `SearchIndex`. Reuses `bard_web.archive.read_course`
-  and `bard_web.modules.parse_module_md` for reading the archive, and `bard.models` /
-  `bard.search_index` for types and search.
-- Provides: the `AiConnector` class and a `bard-mcp` console entry point.
+  modules,files}/`), and `index.db` via `SearchIndex`. Reuses `canvas_getter.web.archive.read_course`
+  and `canvas_getter.web.modules.parse_module_md` for reading the archive, and `canvas_getter.models` /
+  `canvas_getter.search_index` for types and search.
+- Provides: the `AiConnector` class and a `canvas-getter-mcp` console entry point.
 - Changes `models.py`: none.

@@ -22,7 +22,7 @@ the tests fake that download, so the checks download nothing real.)
   on later fetches it once more, and a failed all-terms list is reported plainly.
 - It proves setup serves a fully stored past-term course from the archive with no Canvas scan,
   that no archive (or a damaged one) means nothing stored and creates nothing, and that
-  `bard setup` is wired to it.
+  `canvas-getter setup` is wired to it.
 - It proves Linux systemd, macOS launchd, and Windows schtasks entries use the absolute
   interpreter and contain no token; Linux log files are owner-only; missing interpreter status
   and `off` work; and scheduler subprocesses are faked.

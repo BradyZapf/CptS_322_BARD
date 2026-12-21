@@ -5,8 +5,8 @@ from datetime import datetime, timezone
 
 import pytest
 
-from bard.models import Course
-from bard.user import User
+from canvas_getter.models import Course
+from canvas_getter.user import User
 from fakes import assignment
 
 

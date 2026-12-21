@@ -16,8 +16,8 @@ Every check in `validation.md` has a test; the full suite passes with and withou
    no-answer queries reach 0.574 and the weakest right answer is 0.601. 0.59 would find those
    last two paraphrases but leaves a thin margin against unrelated passages on a real archive.
    This is a tuning number and the story owner's call.
-3. **Try it on a real archive** (read-only, throwaway `BARD_HOME`, see AGENTS.md section 4): the
-   first `bard sync` embeds everything, so note how long it takes.
+3. **Try it on a real archive** (read-only, throwaway `CANVAS_GETTER_HOME`, see AGENTS.md section 4): the
+   first `canvas-getter sync` embeds everything, so note how long it takes.
 4. **Redraw the diagrams**: `VectorIndex` and `Embedder` on the class diagram, `updateVectors()`
    after the course loop on the sequence diagram.
 
@@ -28,7 +28,7 @@ Every check in `validation.md` has a test; the full suite passes with and withou
   .md copies, OCR text and discussion replies are covered with no change to the per-item code.
 - Items holding the query as typed come first in hybrid results, so an exact phrase is never
   outranked by fusion.
-- The model lives in `~/.bard/models` (`BARD_MODEL_DIR`), not in the archive: it is not
+- The model lives in `~/.canvas-getter/models` (`CANVAS_GETTER_MODEL_DIR`), not in the archive: it is not
   coursework. Erase does not remove it.
 - Export (#74) builds a document from chosen items, not from search results, so it needed no
   change.

@@ -12,6 +12,6 @@ Done means all of these are true. The pull request template has the checklist to
 - `connect --replace` keeps the old token when the new one is rejected, and `disconnect` removes only the token
 - Erase removes the new files too
 - The guide file exists after a sync and holds no token and no coursework text
-- Tried by hand with `BARD_HOME` set to a throwaway folder, never a real one: connect with a wrong token and with an address that does not exist, connect again with a saved token, replace and disconnect, run a sync, then erase
+- Tried by hand with `CANVAS_GETTER_HOME` set to a throwaway folder, never a real one: connect with a wrong token and with an address that does not exist, connect again with a saved token, replace and disconnect, run a sync, then erase
 - Pull request reviewed by one teammate and linked to its issue; the one for S2-14 says `Refs #14`, not `Closes #14`, because it only covers part of that issue
 - AI use, if any, written in the pull request

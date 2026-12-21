@@ -1,0 +1,525 @@
+"""The entity classes from the class diagram (docs/design/class.png).
+
+This file is the contract between everyone's code: every module takes and returns these
+types. Change it only in a pull request that changes nothing else, and get the whole team
+to approve it, because a change here can break every other module.
+
+UML -> Python naming: the diagram's camelCase becomes snake_case here
+(dueDate -> due_date, toText() -> to_text()). Class names stay the same.
+"""
+
+from __future__ import annotations
+
+import logging
+from abc import ABC, abstractmethod
+from collections.abc import Callable
+from dataclasses import dataclass, field
+from datetime import datetime
+from enum import StrEnum
+from pathlib import Path
+from typing import Any
+
+import docx
+from pypdf import PasswordType, PdfReader
+
+from .ocr import MIN_OCR_LETTERS, MissingOcr, count_letters
+
+# pypdf warns about fonts and slightly broken PDFs on almost every file; a sync of a real course
+# printed hundreds of lines. Real errors (ERROR and above) still show.
+logging.getLogger("pypdf").setLevel(logging.ERROR)
+
+# S2-10: only these two kinds get a .md text copy. Anything else is left alone.
+_PDF_SUFFIX = ".pdf"
+_WORD_SUFFIX = ".docx"
+
+# S2-11: why a PDF or Word file's text could not be read.
+PASSWORD_LOCKED_REASON = "locked with a password Canvas Getter does not have"  # not canvas_connection.LOCKED_REASON
+SCANNED_REASON = "no text found, probably a scan"
+NO_TEXT_REASON = "no text found"
+DAMAGED_FILE_REASON = "damaged file: could not be read"
+
+# S3-12: OCR. Images get a .md copy only when OCR finds real text in them.
+_IMAGE_SUFFIXES = (".png", ".jpg", ".jpeg")
+OCR_REASON = "read from a scan with OCR"
+OCR_NO_TEXT_REASON = "no text found, even with OCR"
+PAGES_NOT_READ = "pages not read: "  # e.g. "1 of 3 pages not read: OCR failed (ValueError)"
+# The first line of every .md made by OCR. It tells the reader the text may have mistakes, and
+# tells a later sync that this file was already OCR'd (check_still_readable).
+OCR_HEADER = "> Text read from a scan with OCR. It may contain mistakes."
+
+
+@dataclass
+class Course:
+    """One Canvas course. The folder name on disk is `code`."""
+
+    course_id: int
+    course_name: str
+    code: str  # e.g. "CPT_S-322-PULLM-1-LEC"
+    term: str  # e.g. "2026 Fall"
+    syllabus: str = ""
+    items: list[CourseItem] = field(default_factory=list)  # composition: Course 1 -- 0..* CourseItem
+
+    def upcoming_work(self, now: datetime) -> list[Assignment]:
+        """FR-07. Assignments in this course due after `now`, soonest first."""
+        return sorted(
+            (item for item in self.items
+             if isinstance(item, Assignment) and item.due_date is not None and item.due_date > now),
+            key=lambda a: a.due_date,  # type: ignore[return-value]
+        )
+
+
+@dataclass
+class CourseEstimate:
+    """A setup-time storage and rough-duration estimate. Every field has a safe default.
+    rate_measured is True when the duration used a rate measured from one real download
+    (the consented setup probe), False when it used the conservative fallback rate."""
+
+    course: Course | None = None
+    file_count: int = 0
+    total_bytes: int = 0
+    estimated_seconds: float | None = None
+    rate_measured: bool = False
+    reason: str = ""
+    # S3-14 (#114): True when the numbers come from the local archive (a past-term course that is
+    # already fully stored), not a Canvas scan; such a course has nothing left to download.
+    stored: bool = False
+
+
+@dataclass
+class StorageTotal:
+    """The combined download size and time for a set of selected courses (S3-14). Additive;
+    every field has a safe default. `complete` is False when any included course's estimate is
+    unknown, so a caller can show the total as a lower bound."""
+
+    course_count: int = 0
+    file_count: int = 0
+    total_bytes: int = 0
+    estimated_seconds: float | None = None
+    complete: bool = True
+
+
+class FileStatus(StrEnum):
+    """What happened to one file (S2-01). Prints and compares as its plain text, e.g. "saved". Blocked and locked are the instructor's choice, so the
+    report counts them as normal. Failed and unreadable are problems and are listed with a reason."""
+
+    SAVED = "saved"  # downloaded and in the archive
+    BLOCKED = "blocked"  # Canvas refused (403) or could not find it (404)
+    LOCKED = "locked"  # Canvas describes the file but gives no download link
+    FAILED = "failed"  # tried and kept failing: Canvas unreachable, or a server error
+    UNREADABLE = "unreadable"  # saved, but its text could not be read (set by the file work, S2-11)
+
+
+@dataclass
+class CourseItem(ABC):
+    """Anything inside a course.
+    Search (FR-06) and export (FR-08) only ever call to_text(), so they work on every kind."""
+
+    item_id: int
+    title: str
+    course_code: str
+    local_path: str = ""  # where the .md copy lives, relative to the archive folder
+    # When Canvas Getter first saw this item, timezone-aware UTC. Not a Canvas date: an instructor can
+    # create a whole term on setup day. Set by the sync and kept between runs; None until saved.
+    first_seen: datetime | None = None
+
+    @abstractmethod
+    def to_text(self) -> str:
+        """The readable text of this item, as saved in its .md file."""
+
+
+@dataclass
+class Submission:
+    """The user's own submission to an assignment (an assignment has at most one)."""
+
+    submission_id: int
+    submitted_at: datetime | None
+    grade: str | None = None
+    score: float | None = None
+    # The files the user handed in. Filled by the submission download (S2-12); empty until then.
+    attachments: list[CourseFile] = field(default_factory=list)
+
+    def is_late(self, due_date: datetime | None) -> bool:
+        return bool(due_date and self.submitted_at and self.submitted_at > due_date)
+
+
+@dataclass
+class Assignment(CourseItem):
+    """An assignment. due_date is always timezone-aware UTC, the way Canvas sends it."""
+
+    due_date: datetime | None = None
+    points_possible: float | None = None
+    # How it is handed in. "none" / "external_tool" / "on_paper" mean Canvas is NOT where the
+    # work goes, so "no submission" does not mean missing.
+    submission_types: list[str] = field(default_factory=list)
+    description: str = ""
+    submission: Submission | None = None
+
+    def is_graded(self) -> bool:
+        return bool(self.submission and self.submission.score is not None)
+
+    def due_local(self) -> datetime | None:
+        """FR-05. The due date in the timezone of the user's computer."""
+        return self.due_date.astimezone() if self.due_date else None
+
+    def to_text(self) -> str:
+        due = self.due_date.isoformat() if self.due_date else "no due date"
+        return f"# {self.title}\n\nDue: {due}\nPoints: {self.points_possible}\n\n{self.description}\n"
+
+
+@dataclass
+class Announcement(CourseItem):
+    posted_at: datetime | None = None
+    body: str = ""
+
+    def to_text(self) -> str:
+        return f"# {self.title}\n\n{self.body}\n"
+
+
+@dataclass
+class Page(CourseItem):
+    updated_at: datetime | None = None
+    body: str = ""
+
+    def to_text(self) -> str:
+        return f"# {self.title}\n\n{self.body}\n"
+
+
+@dataclass
+class DiscussionReply:
+    """One reply in a discussion thread (#73). A classmate's HTML, stored as sent. Its own
+    `replies` are the replies to it, so a thread keeps its shape."""
+
+    author: str  # the display name Canvas sends, or "" when it hid it (an anonymous discussion)
+    posted_at: datetime | None
+    body: str  # the message HTML, kept as Canvas sent it, same as a page or announcement body
+    replies: list[DiscussionReply] = field(default_factory=list)
+
+
+@dataclass
+class Discussion(CourseItem):
+    """A discussion topic and its replies (#73). GET only, like every other item. A course or a
+    group topic: `group_name` says which group when it came from one, "" for a course topic.
+
+    A topic that hides replies until the student posts, or whose Discussions tab is switched off,
+    is `blocked` with a reason; its own message is still kept, and the rest of the course syncs.
+    Classmates' replies are stored as sent (their HTML) so search can find them; leaving them out
+    of an export is #74's job, not this one."""
+
+    posted_at: datetime | None = None
+    body: str = ""  # the topic's own opening message HTML
+    group_name: str = ""  # "" for a course topic; the group's name for a group discussion
+    replies: list[DiscussionReply] = field(default_factory=list)
+    blocked: bool = False  # replies could not be read (hidden until you post, or tab switched off)
+    blocked_reason: str = ""
+
+    def to_text(self) -> str:
+        where = f" (group: {self.group_name})" if self.group_name else ""
+        posted = self.posted_at.isoformat() if self.posted_at else "no date"
+        lines = [f"# {self.title}{where}", "", f"Posted: {posted}", "", self.body]
+        if self.blocked:
+            lines += ["", f"Replies not available: {self.blocked_reason}"]
+        else:
+            lines.append("")
+            lines += _reply_lines(self.replies, depth=0)
+        return "\n".join(lines) + "\n"
+
+
+def _reply_lines(replies: list[DiscussionReply], depth: int) -> list[str]:
+    """One discussion thread as indented markdown, deepest replies nested under their parent."""
+    out: list[str] = []
+    indent = "  " * depth
+    for reply in replies:
+        posted = reply.posted_at.isoformat() if reply.posted_at else "no date"
+        author = reply.author or "unknown"
+        out.append(f"{indent}- **{author}** ({posted}): {reply.body}")
+        out += _reply_lines(reply.replies, depth + 1)
+    return out
+
+
+@dataclass
+class ModuleItem:
+    """One entry in a module: a file, page, assignment, link or heading. Not a CourseItem; it is
+    saved inside its Module."""
+
+    title: str
+    item_type: str  # Canvas's own word: "File", "Page", "Assignment", "ExternalUrl", "SubHeader", ...
+    indent: int = 0  # how far Canvas indents it under a heading
+    # The id of the item it points at, the same item_id Canvas Getter saves that item under, so a module
+    # can be matched to its pages, files and assignments by id, not by title. None for headings
+    # and links.
+    item_id: int | None = None
+    page_url: str = ""  # a Page item's url name; Canvas sends this instead of the page's id
+
+
+@dataclass
+class Module(CourseItem):
+    """A module (S2-02). `items` stay in the order Canvas gives them."""
+
+    items: list[ModuleItem] = field(default_factory=list)
+
+    def to_text(self) -> str:
+        lines = [f"{'  ' * i.indent}- {i.title} ({i.item_type}"
+                 + (f" {i.item_id})" if i.item_id is not None else ")") for i in self.items]
+        return f"# {self.title}\n\n" + "\n".join(lines) + "\n"
+
+
+@dataclass
+class CourseFile(CourseItem):
+    """A file (PDF, slides, ...). The original is kept; its text goes in text_path beside it."""
+
+    file_name: str = ""
+    linked_from: str = ""  # where the link was found: "files", "modules", "assignment 123", ...
+    text_path: str = ""
+    status: FileStatus | None = None  # None until the sync has tried this file
+    status_reason: str = ""  # plain words, e.g. "forbidden by the instructor (403)"
+    size: int = 0
+    updated_at: datetime | None = None
+    text: str = ""
+    # S3-12: why OCR could not read this file on this sync; "" if OCR was not tried or worked.
+    # The sync remembers it in index.db, so an unchanged file is not OCR'd again every sync.
+    ocr_tried: str = ""
+
+    def to_text(self) -> str:
+        return self.text
+
+    def is_unchanged(self, path: Path) -> bool:
+        """NFR-03. True if the copy at `path` matches this file's size and Canvas timestamp."""
+        if not path.exists() or path.stat().st_size != self.size:
+            return False
+        return self.updated_at is None or abs(path.stat().st_mtime - self.updated_at.timestamp()) < 2
+
+    def extract_text(self, path: Path, ocr: Any = None,
+                     on_ocr: Callable[[], None] | None = None) -> bool:
+        """Write the readable text to a .md beside the original (pypdf, python-docx).
+
+        The .md is named after the whole original name (e.g. "report.pdf.md"), so a PDF and a
+        Word file that share a stem never collide (S2-10). Only PDF and Word files are handled
+        (and images, with OCR); anything else is left alone and this returns False, with
+        status untouched.
+
+        A PDF or Word file whose text cannot be read (a scan, a locked PDF, a damaged file:
+        S2-11) also returns False, but sets status to UNREADABLE with a plain-words reason, and
+        writes no .md.
+
+        S3-12: `ocr` is what canvas_getter.ocr.find_engine() returned (None in older callers: no OCR).
+        PDF pages with no text are read with it, and so are PNG/JPG images. A .md made with OCR
+        starts with OCR_HEADER. `on_ocr` is called just before OCR starts (a progress line).
+        If OCR fails, `ocr_tried` says why.
+        """
+        suffix = path.suffix.lower()
+        if suffix == _PDF_SUFFIX:
+            return self._save_pdf_text(path, ocr, on_ocr)
+        if suffix in _IMAGE_SUFFIXES:
+            return self._ocr_image(path, ocr, on_ocr)
+        text, reason = self._read_text(path)
+        if text is None:
+            if reason:  # a Word file that could not be read, not just "not applicable"
+                self.status, self.status_reason = FileStatus.UNREADABLE, reason
+            return False
+        self._write_md(path, text)
+        return True
+
+    def check_still_readable(self, path: Path, ocr: Any = None, tried: str = "",
+                             on_ocr: Callable[[], None] | None = None,
+                             pages_not_read: str = "") -> bool:
+        """S2-11. On a sync where `path` is unchanged (so it is not re-downloaded and its .md,
+        if any, is not rewritten), re-check the saved original so a file that was unreadable is
+        still reported as unreadable, with its reason, instead of silently going quiet. Only
+        PDF and Word files are checked; anything else (an image, ...) is left exactly as the
+        caller already set it.
+
+        S3-12: a file whose .md was made with OCR is not read again. A scan or image that OCR
+        has not tried yet (OCR was installed after the last sync) is read with OCR now, and
+        this returns True: it wrote a new .md, so the caller should index it. `tried` is why
+        OCR failed on this same file before (remembered by the sync); it is not tried again.
+
+        NFR-03 (#110): a PDF or Word file whose text was already saved is not read again, so an
+        unchanged sync does not re-extract every PDF. The one exception is a PDF the sync
+        remembered as saved with pages not read (`pages_not_read` is that reason, or ""), or one
+        where OCR failed: it is re-checked, to report the missing pages again, or to OCR them
+        now that OCR is installed.
+        """
+        md = path.with_name(path.name + ".md")
+        if _starts_with_ocr_header(md):
+            self.status, self.status_reason = FileStatus.SAVED, OCR_REASON
+            return False
+        suffix = path.suffix.lower()
+        if suffix in _IMAGE_SUFFIXES:
+            if _can_ocr(ocr) and not tried and not md.exists():
+                return self.extract_text(path, ocr, on_ocr)
+            return False
+        has_text = md.is_file() and md.stat().st_size > 0
+        if suffix != _PDF_SUFFIX:
+            if has_text:
+                return False
+            _, reason = self._read_text(path)
+            if reason:
+                self.status, self.status_reason = FileStatus.UNREADABLE, reason
+            return False
+        if has_text and not pages_not_read and tried in ("", OCR_NO_TEXT_REASON):
+            return False  # every page was read, or its blank pages were OCR'd and are empty
+        pages, reason = _pdf_pages(path)
+        pages = pages or []
+        blank = sum(not p.strip() for p in pages)
+        if not reason and blank == len(pages):  # no text on any page (or no pages at all)
+            reason = SCANNED_REASON
+        if blank and not tried and (_can_ocr(ocr) or (reason and isinstance(ocr, MissingOcr))):
+            return self.extract_text(path, ocr, on_ocr)
+        if blank and not reason and tried == OCR_NO_TEXT_REASON:
+            return False  # its scanned pages were read and are blank (or a figure): nothing missing
+        if blank and not reason and ocr is not None:  # some pages read, some not: say so again
+            self.status_reason = _pages_not_read(blank, len(pages), tried or _no_ocr_reason(ocr))
+            return False
+        if reason == SCANNED_REASON and tried:
+            reason = tried
+        if reason:
+            self.status, self.status_reason = FileStatus.UNREADABLE, reason
+        return False
+
+    def _write_md(self, path: Path, text: str, from_ocr: bool = False) -> None:
+        self.text = text
+        body = f"{OCR_HEADER}\n\n{text}" if from_ocr else text
+        path.with_name(path.name + ".md").write_text(body, encoding="utf-8")
+
+    def _save_pdf_text(self, path: Path, ocr: Any, on_ocr: Callable[[], None] | None) -> bool:
+        """A PDF: pages with text are read with pypdf; pages without are read with OCR."""
+        pages, reason = _pdf_pages(path)
+        if pages is None:
+            self.status, self.status_reason = FileStatus.UNREADABLE, reason
+            return False
+        blank = [i for i, text in enumerate(pages) if not text.strip()]
+        if not blank:
+            if not pages:  # a PDF with no pages at all
+                self.status, self.status_reason = FileStatus.UNREADABLE, SCANNED_REASON
+                return False
+            self._write_md(path, "\n".join(pages))
+            return True
+        if _can_ocr(ocr):
+            if on_ocr:
+                on_ocr()
+            texts, why = ocr.read_pdf(path, blank)
+            if texts is not None and count_letters("".join(texts)) < MIN_OCR_LETTERS:
+                texts, why = None, OCR_NO_TEXT_REASON
+            if texts is not None:
+                for number, text in zip(blank, texts, strict=True):
+                    pages[number] = text
+                self._write_md(path, "\n".join(pages), from_ocr=True)
+                self.status, self.status_reason = FileStatus.SAVED, OCR_REASON
+                return True
+            self.ocr_tried = why
+        else:
+            why = _no_ocr_reason(ocr)
+        if len(blank) == len(pages):  # nothing at all to save
+            self.status, self.status_reason = FileStatus.UNREADABLE, why
+            return False
+        self._write_md(path, "\n".join(pages))  # the pages that do have text
+        if why == OCR_NO_TEXT_REASON:
+            # OCR read the pages with no text layer and found nothing on them: a blank page or a
+            # figure in a typed PDF. Nothing is missing, so no "pages not read" note.
+            return True
+        if ocr is not None:  # with no OCR given at all, exactly as S2-11: no note
+            self.status_reason = _pages_not_read(len(blank), len(pages), why)
+        return True
+
+    def _ocr_image(self, path: Path, ocr: Any, on_ocr: Callable[[], None] | None) -> bool:
+        """A PNG/JPG: read with OCR when OCR is installed. An image with no real text in it
+        (a photo, a diagram) is normal, so its status is left alone either way."""
+        if not _can_ocr(ocr):
+            return False
+        if on_ocr:
+            on_ocr()
+        text, why = ocr.read_image_file(path)
+        if text is not None and count_letters(text) < MIN_OCR_LETTERS:
+            text, why = None, OCR_NO_TEXT_REASON
+        if text is None:
+            self.ocr_tried = why
+            return False
+        self._write_md(path, text, from_ocr=True)
+        self.status, self.status_reason = FileStatus.SAVED, OCR_REASON
+        return True
+
+    def _read_text(self, path: Path) -> tuple[str | None, str]:
+        """The text at `path`, read but not written. (None, "") if this is not a PDF or Word
+        file. (None, reason) if it is one but its text could not be read. (text, "") on success.
+        """
+        suffix = path.suffix.lower()
+        if suffix == _PDF_SUFFIX:
+            return _pdf_text(path)
+        if suffix == _WORD_SUFFIX:
+            return _word_text(path)
+        return None, ""
+
+
+def _pages_not_read(blank: int, total: int, why: str) -> str:
+    """The reason on a PDF saved with only some of its pages: the scanned ones were not read."""
+    return f"{blank} of {total} {PAGES_NOT_READ}{why}"
+
+
+def is_partly_read(f: CourseFile) -> bool:
+    """S3-12. True if `f` was saved, but some of its pages (scans) could not be read. The sync
+    lists it in the report, like an unreadable file, so the missing pages are not hidden."""
+    return f.status != FileStatus.UNREADABLE and PAGES_NOT_READ in f.status_reason
+
+
+def _no_ocr_reason(ocr: Any) -> str:
+    """Why scanned pages were not read when there is no OCR: the S2-11 reason, plus how to turn
+    OCR on when `canvas-getter sync` looked and found none."""
+    return SCANNED_REASON + (f"; {ocr.hint}" if isinstance(ocr, MissingOcr) else "")
+
+
+def _can_ocr(ocr: Any) -> bool:
+    """True if `ocr` can really read (an OcrReader or a test fake), not None or MissingOcr."""
+    return ocr is not None and not isinstance(ocr, MissingOcr)
+
+
+def _starts_with_ocr_header(md: Path) -> bool:
+    try:
+        with md.open(encoding="utf-8") as f:
+            return f.readline().rstrip("\n") == OCR_HEADER
+    except (OSError, UnicodeDecodeError):
+        return False
+
+
+def _pdf_pages(path: Path) -> tuple[list[str] | None, str]:
+    """The text of each page ("" for a page with none), or (None, reason) if the PDF is
+    locked or damaged."""
+    try:
+        reader = PdfReader(path)
+        if reader.is_encrypted and reader.decrypt("") == PasswordType.NOT_DECRYPTED:
+            return None, PASSWORD_LOCKED_REASON  # a real password Canvas Getter was not given
+        return [page.extract_text() or "" for page in reader.pages], ""
+    except Exception:
+        return None, DAMAGED_FILE_REASON
+
+
+def _pdf_text(path: Path) -> tuple[str | None, str]:
+    pages, reason = _pdf_pages(path)
+    if pages is None:
+        return None, reason
+    text = "\n".join(pages)
+    return (text, "") if text.strip() else (None, SCANNED_REASON)
+
+
+def _word_text(path: Path) -> tuple[str | None, str]:
+    try:
+        document = docx.Document(path)
+        text = "\n".join(p.text for p in document.paragraphs)
+    except Exception:
+        return None, DAMAGED_FILE_REASON
+    return (text, "") if text.strip() else (None, NO_TEXT_REASON)
+
+
+@dataclass
+class Passage:
+    """One search result (FR-06). It quotes exactly one CourseItem."""
+
+    item: CourseItem
+    snippet: str
+    score: float
+    # S3-13: how it matched: "exact words", "similar meaning" or "exact words + meaning".
+    match: str = ""
+    key: str = ""  # the item's search_index.item_key(), so results from two rankings can be merged
+
+    def source(self) -> str:
+        """'<course> / <title>', so every result names where it came from (FR-06 scenario 1)."""
+        return f"{self.item.course_code} / {self.item.title}"

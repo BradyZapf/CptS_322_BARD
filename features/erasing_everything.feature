@@ -2,7 +2,7 @@
 # then this file.
 @FR-10 @S1-05
 Feature: Erasing everything
-  As a student who has finished with BARD
+  As a student who has finished with Canvas Getter
   I want to erase everything it has stored
   So that nothing of mine is left on the machine.
 

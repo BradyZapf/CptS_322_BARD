@@ -15,12 +15,12 @@ import stat
 from pathlib import Path
 
 import pytest
-from bard_web import extras
-from bard_web.server import WebServer
-from bard_web.setup_job import SCAN_FILE, term_order
 
-from bard import schedule
-from bard.user import User
+from canvas_getter import schedule
+from canvas_getter.user import User
+from canvas_getter.web import extras
+from canvas_getter.web.server import WebServer
+from canvas_getter.web.setup_job import SCAN_FILE, term_order
 from fakes import TOKEN, URL, FakeCanvas, text_pdf
 
 WAIT = 30
@@ -41,7 +41,7 @@ def lock_home(tmp_path, monkeypatch):
 
 @pytest.fixture
 def user(tmp_path) -> User:
-    return User(tmp_path / "BARD", tmp_path / "cfg" / "config.json")
+    return User(tmp_path / "Canvas Getter", tmp_path / "cfg" / "config.json")
 
 
 def _server(user: User | None, host: str = "127.0.0.1"):
@@ -128,10 +128,10 @@ def test_every_step_lists_all_steps_and_marks_where_you_are(user):
             assert f'href="/{server.secret}/setup/{other}"' in page, (step, other)
         assert f'href="/{server.secret}/setup/{step}" aria-current="step"' in page
         assert page.count('aria-current="step"') == 1
-        assert "python -m bard" not in page and "bard connect" not in page
+        assert "python -m canvas_getter" not in page and "canvas-getter connect" not in page
 
 
-def test_the_welcome_step_says_what_bard_saves_and_that_it_stays_here(user):
+def test_the_welcome_step_says_what_canvas_getter_saves_and_that_it_stays_here(user):
     server, client = _server(user)
     page = _get(server, client, "setup/welcome")
     for label in ("Assignments", "Pages", "Files", "Announcements", "Discussions", "Your submissions"):
@@ -168,7 +168,7 @@ def test_connecting_starts_the_course_scan_and_stays_on_connect_until_next(user)
         assert server.setup_job.wait(WAIT)
     page = _get(server, client, "setup/connect?done=connected")
     assert "as <strong>Pat Student</strong>" in page
-    assert "BARD has started counting the files in your courses" in page
+    assert "Canvas Getter has started counting the files in your courses" in page
     assert f'href="/{server.secret}/setup/terms">Next: choose terms' in page
     assert server.setup_job.state == "done"
 
@@ -177,12 +177,12 @@ def test_the_scan_is_saved_and_a_restarted_page_shows_it_without_scanning_again(
     with FakeCanvas() as fc:
         first, _ = _connected_and_scanned(fc, user)
         seen = len(fc.requests)
-        again, client = _server(user)  # the page started again (a new bard-web)
+        again, client = _server(user)  # the page started again (a new canvas-getter-web)
         page = _get(again, client, "setup/terms")
         assert len(fc.requests) == seen  # nothing asked of Canvas
     assert again.setup_job.state == "done"
     assert "Rescan my courses" in page and "Scan my courses" not in page
-    assert "Courses as of" in page and "BARD keeps this list" in page
+    assert "Courses as of" in page and "Canvas Getter keeps this list" in page
     assert "> 2026 Winter</label>" in page
     # and courses can be chosen one by one without a new scan
     resp = _post(again, client, "setup/save", {"scope": "chosen", "course": ["1002"]})
@@ -244,7 +244,7 @@ def test_a_damaged_saved_scan_is_as_if_there_was_none(user, content):
     (user.storage_path / SCAN_FILE).write_text(content, encoding="utf-8")
     server, client = _server(user)
     assert server.setup_job.state == "idle"
-    assert "BARD has not looked at your courses yet." in _get(server, client, "setup/terms")
+    assert "Canvas Getter has not looked at your courses yet." in _get(server, client, "setup/terms")
 
 
 def test_terms_are_listed_newest_first_with_their_course_count_and_size(user):
@@ -336,7 +336,7 @@ def test_a_sync_from_the_sync_tab_still_goes_to_the_sync_tab(user):
 def test_the_sync_script_never_opens_another_page_by_itself():
     # #132: the finished first sync stays on its step: the script only reloads that step (the
     # address the page gives it), never the course list, and only where asked.
-    js = (Path(__file__).resolve().parents[2] / "frontend" / "src" / "bard_web" / "static" / "js"
+    js = (Path(__file__).resolve().parents[2] / "backend" / "src" / "canvas_getter" / "web" / "static" / "js"
           / "sync.js").read_text(encoding="utf-8")
     assert "data-reload-when-done" in js and "snapshot.state === 'done'" in js
     assert "data-done-url" not in js and "setTimeout(function () { window.location" not in js
@@ -397,7 +397,7 @@ def test_the_running_total_counts_past_terms_only_when_asked(user):
     without = client.get(f"/{server.secret}/setup/total?scope=all").get_json()["total"]
     with_past = client.get(f"/{server.secret}/setup/total?scope=all&past_terms=on").get_json()["total"]
     assert without.startswith("1 course:") and with_past.startswith("2 courses:")
-    js = (Path(__file__).resolve().parents[2] / "frontend" / "src" / "bard_web" / "static" / "js"
+    js = (Path(__file__).resolve().parents[2] / "backend" / "src" / "canvas_getter" / "web" / "static" / "js"
           / "setup.js").read_text(encoding="utf-8")
     assert "past_terms=on" in js
 

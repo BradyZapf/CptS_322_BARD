@@ -8,23 +8,23 @@ a dependency, a Canvas write request, or a real scheduler test.
 
 ## Files
 
-- `code/backend/src/bard/models.py`: add default-only `CourseEstimate` and `StorageTotal`
+- `code/backend/src/canvas_getter/models.py`: add default-only `CourseEstimate` and `StorageTotal`
   (and `CourseEstimate.stored`, default False, for #114).
-- `code/backend/src/bard/setup.py`: choices (including `past_terms`), all-term course listing,
+- `code/backend/src/canvas_getter/setup.py`: choices (including `past_terms`), all-term course listing,
   sync-style file discovery estimates, stored past-term courses served from the archive
   (`stored_courses`, #114), the one-file speed probe, and the running total across selected
   courses.
-- `code/backend/src/bard/user.py`: atomic config choices round-trip.
-- `code/backend/src/bard/canvas_connection.py`: all-term listing, one Files-list estimator call,
+- `code/backend/src/canvas_getter/user.py`: atomic config choices round-trip.
+- `code/backend/src/canvas_getter/canvas_connection.py`: all-term listing, one Files-list estimator call,
   and a selected-parts argument.
-- `code/backend/src/bard/sync.py`: skip unselected courses and pass selected parts; resolve a
+- `code/backend/src/canvas_getter/sync.py`: skip unselected courses and pass selected parts; resolve a
   chosen past-term course against all terms and download it once (one-time inactive sync).
-- `code/backend/src/bard/search_index.py`: a `done_courses` table marking a past-term course's
+- `code/backend/src/canvas_getter/search_index.py`: a `done_courses` table marking a past-term course's
   one-time download (with its file count, bytes and parts), so later syncs skip it and setup
   can read it without creating index.db (`read_done_courses`).
-- `code/backend/src/bard/schedule.py`: current-user Linux, macOS, and Windows scheduler entries,
+- `code/backend/src/canvas_getter/schedule.py`: current-user Linux, macOS, and Windows scheduler entries,
   status, and overlap lock.
-- `code/backend/src/bard/cli.py`: `setup` (with the one-time past-terms question and stored
+- `code/backend/src/canvas_getter/cli.py`: `setup` (with the one-time past-terms question and stored
   courses shown from the archive), `schedule`, and `sync --quiet`.
 - `code/backend/tests/fakes.py`: only if a new fake case becomes necessary.
 - `code/backend/tests/test_s3_14_setup.py`: choices, old config, estimates, sync wiring,
@@ -61,5 +61,5 @@ passes a parts filter only when the user turned a part off, reducing conflicts w
 
 ## Rollback
 
-`bard schedule off` removes BARD's user scheduler entry. Removing the feature branch restores
+`canvas-getter schedule off` removes Canvas Getter's user scheduler entry. Removing the feature branch restores
 pre-S3-14 behavior. No scheduler or token is changed during automated tests.

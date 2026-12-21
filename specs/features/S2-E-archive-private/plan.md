@@ -23,5 +23,5 @@ No change to `models.py`, the UML, or any `features/*.feature` behaviour of othe
 ## Decided alone
 
 - The archive notice is a sync progress line (stderr), matching every other S2-03 progress line,
-  not a report entry, so `bard sync > report.txt` keeps it out of the report.
+  not a report entry, so `canvas-getter sync > report.txt` keeps it out of the report.
 - A brand-new private folder prints nothing: it is not news to the user.

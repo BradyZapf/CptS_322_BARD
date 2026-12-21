@@ -12,7 +12,7 @@ Feature: The archive and config folders are private to the user
     Then the archive folder is readable by my account only
 
   Scenario: An older, looser archive is tightened
-    Given an older BARD left my archive folder readable by other users
+    Given an older Canvas Getter left my archive folder readable by other users
     When I run a sync
     Then the system tightens the archive folder so only I can read it
     And the system tells me it did so, once

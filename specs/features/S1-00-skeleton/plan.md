@@ -2,7 +2,7 @@
 
 ## Files this story touches
 
-- everything under `code/backend/src/bard/`
+- everything under `code/backend/src/canvas_getter/`
 - `code/backend/tests/test_s1_00_sync.py`
 
 Do not change other files except to wire your code in. If `models.py` needs a change, open a

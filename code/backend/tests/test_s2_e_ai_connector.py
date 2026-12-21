@@ -30,9 +30,9 @@ from pathlib import Path
 
 import pytest
 
-from bard.ai_connector import AiConnector, PathOutsideArchive
-from bard.models import Announcement, Assignment, CourseFile, Module, ModuleItem, Page
-from bard.search_index import SearchIndex
+from canvas_getter.ai_connector import AiConnector, PathOutsideArchive
+from canvas_getter.models import Announcement, Assignment, CourseFile, Module, ModuleItem, Page
+from canvas_getter.search_index import SearchIndex
 
 # ---------------------------------------------------------------------------
 # A hand-written archive on disk
@@ -47,13 +47,13 @@ def _write(path: Path, text: str) -> None:
 def archive(tmp_path: Path) -> Path:
     """An archive with two courses, a syllabus, a module, an assignment, an announcement, a
     readable file, an unreadable PDF, and a populated search index."""
-    root = tmp_path / "BARD"
+    root = tmp_path / "Canvas Getter"
     index = SearchIndex(root / "index.db")
 
     # Course 1: CPT_S-322
     due = datetime.now(timezone.utc) + timedelta(days=3)
     asg = Assignment(item_id=101, title="Project 1", course_code="CPT_S-322",
-                     due_date=due, points_possible=100.0, description="Build BARD.")
+                     due_date=due, points_possible=100.0, description="Build Canvas Getter.")
     _write(root / "CPT_S-322" / "assignments" / "Project 1-101.md", asg.to_text())
 
     syllabus = Page(item_id=1, title="Syllabus", course_code="CPT_S-322",
@@ -258,7 +258,7 @@ def test_archive_status_counts(archive: Path) -> None:
 
 
 def test_archive_status_unknown_not_zero_on_empty(tmp_path: Path) -> None:
-    empty = tmp_path / "BARD"
+    empty = tmp_path / "Canvas Getter"
     empty.mkdir()
     status = AiConnector(empty).archive_status()
     assert status["last_sync"] == "unknown"  # honest reporting: unknown, not a fake date
@@ -340,22 +340,22 @@ def test_connector_module_does_not_import_canvas(archive: Path) -> None:
     """The connector reads only local files: it must not import or call CanvasConnection.
 
     Checked two ways: importing the connector into a fresh interpreter leaves
-    bard.canvas_connection unloaded, and the source has no import of it.
+    canvas_getter.canvas_connection unloaded, and the source has no import of it.
     """
     import subprocess
     import sys
 
     # 1. A fresh interpreter: importing the connector must not pull canvas_connection in.
     check = (
-        "import sys, bard.ai_connector;"
-        "assert 'bard.canvas_connection' not in sys.modules,"
+        "import sys, canvas_getter.ai_connector;"
+        "assert 'canvas_getter.canvas_connection' not in sys.modules,"
         "'importing the connector loaded canvas_connection'"
     )
     result = subprocess.run([sys.executable, "-c", check], capture_output=True, text=True)
     assert result.returncode == 0, result.stderr
 
     # 2. The source imports nothing from canvas_connection and names no CanvasConnection call.
-    import bard.ai_connector as mod
+    import canvas_getter.ai_connector as mod
     source = Path(mod.__file__).read_text(encoding="utf-8")
     assert "import canvas_connection" not in source
     assert "from .canvas_connection" not in source
@@ -388,7 +388,7 @@ def test_tools_work_without_mcp_installed(archive: Path, monkeypatch) -> None:
 # End to end: the real server over stdio, the way an AI app starts it (issue #129)
 # ---------------------------------------------------------------------------
 #
-# Every test above calls the tool methods directly. These start the real `bard-mcp` server as a
+# Every test above calls the tool methods directly. These start the real `canvas-getter-mcp` server as a
 # subprocess and talk to it over stdin/stdout in plain JSON-RPC, the same messages Claude Code
 # sends. They speak the wire protocol rather than use the SDK's client, so they check what an
 # AI app sees and do not move when the SDK's client API changes. If serve() breaks (an SDK
@@ -400,33 +400,33 @@ _NINE_TOOLS = {"list_courses", "list_assignments", "list_announcements", "search
 _REPO = Path(__file__).resolve().parents[3]
 
 
-def _bard_mcp_script() -> Path | None:
-    """The installed `bard-mcp` console script for this interpreter, if `pip install` made one."""
+def _canvas_getter_mcp_script() -> Path | None:
+    """The installed `canvas-getter-mcp` console script for this interpreter, if `pip install` made one."""
     scripts = Path(sys.executable).parent
-    for name in ("bard-mcp", "bard-mcp.exe"):
+    for name in ("canvas-getter-mcp", "canvas-getter-mcp.exe"):
         if (scripts / name).is_file():
             return scripts / name
     return None
 
 
 def _server_command() -> list[str]:
-    """Start the real `bard-mcp` command an AI app runs. Without an install (no console script,
-    e.g. only PYTHONPATH set) fall back to `python -m bard.ai_connector`, which runs the same
-    main(); the mapping is checked in test_bard_mcp_console_script_runs_the_served_main."""
-    script = _bard_mcp_script()
-    return [str(script)] if script else [sys.executable, "-m", "bard.ai_connector"]
+    """Start the real `canvas-getter-mcp` command an AI app runs. Without an install (no console script,
+    e.g. only PYTHONPATH set) fall back to `python -m canvas_getter.ai_connector`, which runs the same
+    main(); the mapping is checked in test_canvas_getter_mcp_console_script_runs_the_served_main."""
+    script = _canvas_getter_mcp_script()
+    return [str(script)] if script else [sys.executable, "-m", "canvas_getter.ai_connector"]
 
 
 class _StdioServer:
-    """The real BARD MCP server in a subprocess, spoken to in newline-delimited JSON-RPC."""
+    """The real Canvas Getter MCP server in a subprocess, spoken to in newline-delimited JSON-RPC."""
 
     TIMEOUT = 60  # seconds to wait for one answer: a dead or hung server fails, never hangs
 
     def __init__(self, archive: Path, stderr_path: Path) -> None:
         env = dict(os.environ)
-        env["BARD_HOME"] = str(archive)  # main() serves DEFAULT_HOME, which reads BARD_HOME
-        # Import the bard package under test, not some other installed copy of it.
-        src = [str(_REPO / "code" / "backend" / "src"), str(_REPO / "code" / "frontend" / "src")]
+        env["CANVAS_GETTER_HOME"] = str(archive)  # main() serves DEFAULT_HOME, which reads CANVAS_GETTER_HOME
+        # Import the canvas-getter package under test, not some other installed copy of it.
+        src = [str(_REPO / "code" / "backend" / "src")]
         env["PYTHONPATH"] = os.pathsep.join(src + [env.get("PYTHONPATH", "")]).rstrip(os.pathsep)
         self.stderr_path = stderr_path
         self._stderr = stderr_path.open("wb")
@@ -488,13 +488,13 @@ class _StdioServer:
 
 @pytest.fixture
 def live_server(archive: Path, tmp_path: Path):  # type: ignore[no-untyped-def]
-    server = _StdioServer(archive, tmp_path / "bard-mcp-stderr.log")
+    server = _StdioServer(archive, tmp_path / "canvas-getter-mcp-stderr.log")
     try:
         init = server.request("initialize", {
             "protocolVersion": "2025-06-18", "capabilities": {},
-            "clientInfo": {"name": "bard-e2e-test", "version": "1"}})
+            "clientInfo": {"name": "canvas-getter-e2e-test", "version": "1"}})
         assert "result" in init, f"initialize failed: {init}; stderr:\n{server.log()}"
-        assert init["result"]["serverInfo"]["name"] == "bard"
+        assert init["result"]["serverInfo"]["name"] == "canvas-getter"
         assert "tools" in init["result"]["capabilities"]
         server.notify("notifications/initialized")
         yield server
@@ -540,9 +540,9 @@ def test_real_server_over_stdio_refuses_and_reports_errors(live_server: _StdioSe
     assert live_server.request("tools/list")["result"]["tools"]
 
 
-def test_bard_mcp_console_script_runs_the_served_main() -> None:
-    """The e2e tests run `python -m bard.ai_connector`; bard-mcp must run that same main()."""
+def test_canvas_getter_mcp_console_script_runs_the_served_main() -> None:
+    """The e2e tests run `python -m canvas_getter.ai_connector`; canvas-getter-mcp must run that same main()."""
     import tomllib
 
     pyproject = tomllib.loads((_REPO / "pyproject.toml").read_text(encoding="utf-8"))
-    assert pyproject["project"]["scripts"]["bard-mcp"] == "bard.ai_connector:main"
+    assert pyproject["project"]["scripts"]["canvas-getter-mcp"] == "canvas_getter.ai_connector:main"

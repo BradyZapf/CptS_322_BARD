@@ -14,13 +14,13 @@ import json
 from pathlib import Path
 
 import pytest
-from bard_web import extras
-from bard_web.server import WebServer
 
-from bard import cli, ocr, schedule, semantic, setup
-from bard.search_index import SearchIndex
-from bard.sync import SyncCoursework
-from bard.user import User
+from canvas_getter import cli, ocr, schedule, semantic, setup
+from canvas_getter.search_index import SearchIndex
+from canvas_getter.sync import SyncCoursework
+from canvas_getter.user import User
+from canvas_getter.web import extras
+from canvas_getter.web.server import WebServer
 from fakes import TOKEN, URL, FakeCanvas, FakeEmbedder
 
 ROOT = Path(__file__).resolve().parents[3]
@@ -39,7 +39,7 @@ def lock_home(tmp_path, monkeypatch):
 
 @pytest.fixture
 def user(tmp_path) -> User:
-    u = User(tmp_path / "BARD", tmp_path / "cfg" / "config.json")
+    u = User(tmp_path / "Canvas Getter", tmp_path / "cfg" / "config.json")
     with FakeCanvas():
         assert u.connect_canvas(URL, TOKEN)
     return u
@@ -138,7 +138,7 @@ def test_each_download_shows_its_size_before_downloading(user, status):
     assert "Downloading does not turn it on." in page
 
 
-_TERMINAL_WORDS = ("pip", "python", "venv", "terminal", "bard-launch", "bard ocr", "PATH",
+_TERMINAL_WORDS = ("pip", "python", "venv", "terminal", "canvas-getter-launch", "canvas-getter ocr", "PATH",
                    "Download ZIP", "PyTorch")
 
 
@@ -157,7 +157,7 @@ def test_where_ocr_cannot_run_it_is_one_sentence_with_read_more_and_nothing_to_c
     part = " ".join(_ocr_part(_settings(server, client)).split())
     assert extras.ocr_unavailable_text(app) in part
     if app:
-        assert "not available in this version of BARD yet" in part
+        assert "not available in this version of Canvas Getter yet" in part
     assert ">Read more</a>" in part
     for word in _TERMINAL_WORDS:
         assert word not in part, word
@@ -174,7 +174,7 @@ def test_ocr_cannot_be_turned_on_where_it_cannot_run(user, status):
     resp = _post(server, client, "setup/settings", {"part": ["files"], "every": "off", "ocr": "on"})
     assert resp.status_code == 303 and "problem=ocr-unavailable" in resp.headers["Location"]
     assert user.load_choices().ocr is False
-    assert "OCR is not available in this version of BARD" in _settings(
+    assert "OCR is not available in this version of Canvas Getter" in _settings(
         server, client, "?done=settings-saved&problem=ocr-unavailable")
 
 
@@ -249,7 +249,7 @@ def test_one_download_of_each_at_a_time(user):
 
 
 def test_the_page_uses_the_commands_own_download_functions(monkeypatch):
-    # Wiring: the OCR download is `bard ocr download`'s function; the meaning one is semantic's.
+    # Wiring: the OCR download is `canvas-getter ocr download`'s function; the meaning one is semantic's.
     calls: list[str] = []
     monkeypatch.setattr(ocr, "download_and_check",
                         lambda say, again: calls.append("ocr") or 0)
@@ -292,7 +292,7 @@ def test_setup_downloads_the_meaning_model_by_itself_once_connected(user, status
 
 
 def test_connecting_starts_the_meaning_download(tmp_path, status):
-    fresh = User(tmp_path / "BARD", tmp_path / "cfg" / "config.json")
+    fresh = User(tmp_path / "Canvas Getter", tmp_path / "cfg" / "config.json")
     server, client = _server(fresh)
     said: list[str] = []
     _fake_downloads(server, said)
@@ -353,12 +353,12 @@ def test_the_line_shows_the_download_running_with_its_progress(user, status):
         part = " ".join(_meaning_part(_settings(server, client)).split())
         assert 'data-state="running"' in _settings(server, client)
         # #132: it says what it is the moment it starts, not just "downloading its model"
-        assert "Search by meaning: BARD is downloading a small helper (about 67 MB, once)" in part
+        assert "Search by meaning: Canvas Getter is downloading a small helper (about 67 MB, once)" in part
         assert 'searching "late work" also finds "extension policy"' in part
         assert "23 of about 67 MB" in part
         assert "uses keyword search; the next one adds meaning" in part
         first_sync = client.get(f"/{server.secret}/setup/first-sync").data.decode()
-        assert "Search by meaning: BARD is downloading" in first_sync and "js/settings.js" in first_sync
+        assert "Search by meaning: Canvas Getter is downloading" in first_sync and "js/settings.js" in first_sync
         snap = client.get(f"/{server.secret}/setup/download/status?kind=meaning").get_json()
         assert snap["progress"] == "23 of about 67 MB"
     finally:
@@ -385,7 +385,7 @@ def test_a_failed_meaning_download_says_syncs_still_work_and_offers_a_retry(user
 
 
 def test_the_real_meaning_download_reports_progress_and_a_failure_plainly(monkeypatch, tmp_path):
-    monkeypatch.setenv("BARD_MODEL_DIR", str(tmp_path / "m"))
+    monkeypatch.setenv("CANVAS_GETTER_MODEL_DIR", str(tmp_path / "m"))
     progress: list[str] = []
     lines: list[str] = []
 
@@ -413,7 +413,7 @@ def test_sync_uses_search_by_meaning_with_no_setting(tmp_path):
         report = SyncCoursework(fc.connection(), archive, embedder=FakeEmbedder(),
                                 choices=setup.SyncChoices()).sync()
     assert report.meaning_note.startswith("Search by meaning: embedded 1 new or changed items")
-    from bard.semantic import VectorIndex
+    from canvas_getter.semantic import VectorIndex
     assert VectorIndex(archive / "index.db").passage_count() > 0
 
 
@@ -462,7 +462,7 @@ def test_turning_ocr_on_and_off_saves_the_setting_and_keeps_the_rest(user, statu
 
 def test_the_ocr_off_reason_points_to_the_setup_page_first():
     hint = ocr.OCR_OFF_HINT
-    assert hint.index("Setup page") < hint.index("`bard ocr on`")
+    assert hint.index("Setup page") < hint.index("`canvas-getter ocr on`")
     assert "Settings" in hint and ocr.LAPTOP_WARNING in hint
 
 

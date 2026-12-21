@@ -1,6 +1,6 @@
 """S1-02a Canvas plumbing (FR-02, FR-03). Spec: specs/features/S1-02a-canvas-plumbing/
 
-How CanvasConnection turns Canvas errors into BARD's own, so the rest of the code never sees
+How CanvasConnection turns Canvas errors into Canvas Getter's own, so the rest of the code never sees
 canvasapi's exceptions, and how it lists courses and downloads files.
 
 How these tests work: they never touch the real Canvas. The `responses` library catches every
@@ -14,8 +14,8 @@ import pytest
 import requests
 import responses
 
-from bard import canvas_connection
-from bard.canvas_connection import (
+from canvas_getter import canvas_connection
+from canvas_getter.canvas_connection import (
     MAX_TRIES,
     REQUEST_TIMEOUT,
     CanvasConnection,
@@ -186,7 +186,7 @@ def test_connection_trouble_is_broken_not_not_available(failure):
 
 @responses.activate
 def test_every_request_has_a_time_limit():
-    # Without a time limit, a Canvas that never answers would hang BARD forever.
+    # Without a time limit, a Canvas that never answers would hang Canvas Getter forever.
     responses.get(USER_URL, json=FAKE_STUDENT)
 
     ask_who_am_i(CanvasConnection(URL, TOKEN))

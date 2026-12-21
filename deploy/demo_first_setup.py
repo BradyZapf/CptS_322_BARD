@@ -1,11 +1,11 @@
-"""Try BARD's first-time setup as a brand-new student, with made-up data only (#132).
+"""Try Canvas Getter's first-time setup as a brand-new student, with made-up data only (#132).
 
     .venv/bin/python deploy/demo_first_setup.py            # opens the page in your browser
     .venv/bin/python deploy/demo_first_setup.py --no-browser --port 5055
 
-Runs the real web page (bard-web) in a throwaway BARD home that starts NOT connected, against
+Runs the real web page (canvas-getter-web) in a throwaway Canvas Getter home that starts NOT connected, against
 the hand-written fake Canvas from code/backend/tests/fakes.py. Nothing here talks to a real
-Canvas or touches ~/BARD or ~/.bard: the fake answers every Canvas request in this process, the
+Canvas or touches ~/Canvas Getter or ~/.canvas-getter: the fake answers every Canvas request in this process, the
 computer's scheduler is never changed (automatic sync is only recorded), no model is downloaded
 (the Settings step's downloads are pretend),
 and the throwaway folder is deleted when you stop it with Ctrl-C.
@@ -40,11 +40,11 @@ DEMO_SIZES_MB = {"ocr": 1700, "meaning": 67}
 
 def _throwaway_home() -> Path:
     """A fresh folder for the demo's archive, config, models and scheduler files. Set before
-    bard is imported, because bard reads BARD_HOME and BARD_CONFIG when it is imported."""
-    tmp = Path(tempfile.mkdtemp(prefix="bard-demo-"))
-    os.environ["BARD_HOME"] = str(tmp / "BARD")
-    os.environ["BARD_CONFIG"] = str(tmp / ".bard" / "config.json")
-    os.environ["BARD_MODEL_DIR"] = str(tmp / ".bard" / "models")
+    canvas-getter is imported, because canvas-getter reads CANVAS_GETTER_HOME and CANVAS_GETTER_CONFIG when it is imported."""
+    tmp = Path(tempfile.mkdtemp(prefix="canvas-getter-demo-"))
+    os.environ["CANVAS_GETTER_HOME"] = str(tmp / "Canvas Getter")
+    os.environ["CANVAS_GETTER_CONFIG"] = str(tmp / ".canvas-getter" / "config.json")
+    os.environ["CANVAS_GETTER_MODEL_DIR"] = str(tmp / ".canvas-getter" / "models")
     os.environ["HF_HOME"] = str(tmp / ".cache" / "huggingface")
     os.environ["HF_HUB_OFFLINE"] = "1"  # nothing is downloaded from Hugging Face in the demo
     return tmp
@@ -116,7 +116,7 @@ def only_the_demo_canvas(answer, url: str):  # noqa: ANN001, ANN201
 def only_inside(home: Path, check):  # noqa: ANN001, ANN201
     """The folder step accepts only folders in the throwaway home. Otherwise someone trying the
     demo could pick their real archive, and its pretend sync or Erase would run on it."""
-    from bard.archive_folder import Checked
+    from canvas_getter.archive_folder import Checked
 
     def check_inside(text: str):  # noqa: ANN202
         checked = check(text)
@@ -130,7 +130,7 @@ def only_inside(home: Path, check):  # noqa: ANN001, ANN201
 
 def _no_real_scheduler() -> None:
     """Automatic sync on the demo page is recorded, never put in the computer's scheduler."""
-    from bard import schedule
+    from canvas_getter import schedule
 
     state = {"every": "off"}
     schedule.enable = lambda every: state.update(every=every)  # type: ignore[assignment]
@@ -144,9 +144,8 @@ def _fake_models(server) -> None:  # noqa: ANN001  (WebServer, imported late)
     starts by itself after connecting, as in the real app (#132)."""
     import time
 
-    from bard_web import extras
-
-    from bard import ocr, search_index, sync
+    from canvas_getter import ocr, search_index, sync
+    from canvas_getter.web import extras
     from fakes import FakeEmbedder, FakeOcr
 
     have = {"ocr": False, "meaning": False}
@@ -191,12 +190,11 @@ def main(argv: list[str] | None = None) -> int:
     tmp = _throwaway_home()
     # Closing the terminal or `kill` stops it the same way as Ctrl-C, so the folder is deleted.
     signal.signal(signal.SIGTERM, signal.default_int_handler)
-    sys.path[:0] = [str(ROOT / "code" / "backend" / "src"), str(ROOT / "code" / "frontend" / "src"),
+    sys.path[:0] = [str(ROOT / "code" / "backend" / "src"),
                     str(ROOT / "code" / "backend" / "tests")]
-    from bard_web.server import WebServer
-
-    from bard import schedule
-    from bard.user import User
+    from canvas_getter import schedule
+    from canvas_getter.user import User
+    from canvas_getter.web.server import WebServer
     from fakes import URL, FakeCanvas
 
     schedule.home_dir = lambda: tmp  # the sync lock and schedule state stay in the throwaway home
@@ -209,12 +207,12 @@ def main(argv: list[str] | None = None) -> int:
                            and server.sync_job.state == "running", args.delay)
         with fc:
             build_courses(fc)
-            user = User(tmp / "BARD", tmp / ".bard" / "config.json")
+            user = User(tmp / "Canvas Getter", tmp / ".canvas-getter" / "config.json")
             server = WebServer(user.storage_path, port=args.port, user=user)
             server.check_folder = only_inside(tmp, server.check_folder)
             _fake_models(server)
             url = server.url()
-            print("BARD first-time setup demo (made-up courses, nothing real)\n")
+            print("Canvas Getter first-time setup demo (made-up courses, nothing real)\n")
             print(f"  Open:            {url}")
             print(f"  Canvas address:  {URL}")
             print(f"  Demo token:      {DEMO_TOKEN}")

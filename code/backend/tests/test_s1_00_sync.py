@@ -3,8 +3,8 @@
 These pass on day one: SyncCoursework and SyncReport are built in the scaffold.
 """
 
-from bard.canvas_connection import CanvasUnreachable
-from bard.sync import SyncCoursework, safe_name
+from canvas_getter.canvas_connection import CanvasUnreachable
+from canvas_getter.sync import SyncCoursework, safe_name
 from fakes import FakeConnection, assignment, pdf
 
 

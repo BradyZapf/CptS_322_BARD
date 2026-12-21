@@ -4,10 +4,10 @@ Files tab is blocked (FR-02, FR-03). Spec: specs/features/S2-A-sync-and-coverage
 import pytest
 import responses
 
-from bard import canvas_connection
-from bard.canvas_connection import CanvasConnection
-from bard.models import CourseFile, FileStatus, Module, ModuleItem, Page
-from bard.sync import SyncCoursework
+from canvas_getter import canvas_connection
+from canvas_getter.canvas_connection import CanvasConnection
+from canvas_getter.models import CourseFile, FileStatus, Module, ModuleItem, Page
+from canvas_getter.sync import SyncCoursework
 from fakes import (
     TOKEN,
     URL,
@@ -104,8 +104,8 @@ def test_each_module_item_has_the_id_its_item_is_saved_under():
 
 @responses.activate
 def test_a_quiz_or_graded_discussion_points_at_its_assignment_and_ungraded_ones_at_nothing():
-    # Canvas gives a Quiz item the quiz id and a Discussion item the topic id, but BARD saves
-    # them under their assignment's id. Ungraded ones have no assignment, so BARD saves nothing.
+    # Canvas gives a Quiz item the quiz id and a Discussion item the topic id, but Canvas Getter saves
+    # them under their assignment's id. Ungraded ones have no assignment, so Canvas Getter saves nothing.
     c = course(1)
     quiz, graded = canvas_json_assignments(2)
     quiz |= {"quiz_id": 77}

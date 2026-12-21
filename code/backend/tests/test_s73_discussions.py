@@ -17,9 +17,9 @@ from pathlib import Path
 
 import pytest
 
-from bard.canvas_connection import REPLIES_HIDDEN_REASON
-from bard.models import Discussion, DiscussionReply
-from bard.search_index import SearchIndex
+from canvas_getter.canvas_connection import REPLIES_HIDDEN_REASON
+from canvas_getter.models import Discussion, DiscussionReply
+from canvas_getter.search_index import SearchIndex
 from fakes import FakeCanvas, text_pdf, word_file
 
 
@@ -226,7 +226,7 @@ def test_syncing_discussions_sends_only_get_requests(fc, archive):
     group.discussion("G", "<p>hi</p>").reply("Pat", "<p>hello</p>")
     c.discussion("C", "<p>hi</p>").reply("Sam", "<p>hey</p>")
 
-    fc.sync(archive)  # FakeCanvas raises if BARD ever sends a non-GET request
+    fc.sync(archive)  # FakeCanvas raises if Canvas Getter ever sends a non-GET request
 
     assert all(method == "GET" for method, _ in fc.requests)
     assert any(p.endswith("/discussion_topics") for _, p in fc.requests)

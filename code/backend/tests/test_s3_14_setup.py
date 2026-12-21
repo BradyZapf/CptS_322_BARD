@@ -8,12 +8,12 @@ from pathlib import Path
 
 import pytest
 
-from bard import cli, schedule, setup
-from bard.canvas_connection import NotAvailable
-from bard.models import CourseEstimate, Discussion
-from bard.search_index import SearchIndex, read_done_courses
-from bard.sync import SyncCoursework
-from bard.user import User
+from canvas_getter import cli, schedule, setup
+from canvas_getter.canvas_connection import NotAvailable
+from canvas_getter.models import CourseEstimate, Discussion
+from canvas_getter.search_index import SearchIndex, read_done_courses
+from canvas_getter.sync import SyncCoursework
+from canvas_getter.user import User
 from fakes import TOKEN, UNREACHABLE, URL, FakeCanvas, SetupConnection
 
 
@@ -497,7 +497,7 @@ def test_past_terms_choice_round_trips_and_a_bad_value_is_off(tmp_path):
 def test_setup_scan_serves_a_stored_past_course_from_the_archive(tmp_path):
     # #114: a past course already fully stored is not scanned in Canvas again. Its estimate is
     # the stored count and bytes, marked stored, with no time, and the probe never sees it.
-    archive = tmp_path / "BARD"
+    archive = tmp_path / "Canvas Getter"
     SearchIndex(archive / "index.db").mark_course_done(2, file_count=3, total_bytes=4500,
                                                        parts=setup.SYNC_PARTS)
     conn = SetupConnection()  # course 2's content is forbidden: a Canvas scan would be "unknown"
@@ -520,7 +520,7 @@ def test_setup_scan_serves_a_stored_past_course_from_the_archive(tmp_path):
 
 def test_stored_courses_is_empty_before_any_sync_and_creates_nothing(tmp_path):
     # Failure path: first-run setup has no archive yet. Nothing is stored, nothing is created.
-    archive = tmp_path / "BARD"
+    archive = tmp_path / "Canvas Getter"
 
     assert setup.stored_courses(archive) == {}
     assert not archive.exists()
@@ -530,7 +530,7 @@ def test_stored_courses_is_empty_before_any_sync_and_creates_nothing(tmp_path):
 
 
 def test_stored_courses_leaves_out_an_active_course_and_an_unfinished_one(tmp_path):
-    archive = tmp_path / "BARD"
+    archive = tmp_path / "Canvas Getter"
     index = SearchIndex(archive / "index.db")
     index.mark_course_done(2, file_count=1, total_bytes=10, parts={"files"})
     index.mark_course_done(5, file_count=1, total_bytes=10, parts={"files"})
@@ -559,7 +559,7 @@ def test_an_index_from_the_first_done_courses_version_is_upgraded(tmp_path):
 
 def test_cli_setup_shows_a_stored_course_as_already_saved_without_scanning_it(
         tmp_path, monkeypatch, capsys):
-    # #114 wiring: `bard setup` passes the archive's stored courses to the scan.
+    # #114 wiring: `canvas-getter setup` passes the archive's stored courses to the scan.
     conn = SetupConnection()
     user = User(tmp_path / "archive", tmp_path / "config.json")
     SearchIndex(user.storage_path / "index.db").mark_course_done(
@@ -703,7 +703,7 @@ def test_a_deselected_discussions_sync_saves_no_discussion(archive):
 def test_interpreter_path_does_not_resolve_a_venv_symlink(tmp_path, monkeypatch):
     # A venv's bin/python is a symlink to the base interpreter. interpreter_path must return
     # sys.executable as-is: resolving it would follow the symlink out of the venv, and the
-    # scheduled "python -m bard sync" would fail with "No module named bard".
+    # scheduled "python -m canvas_getter sync" would fail with "No module named canvas_getter".
     base = tmp_path / "python-real"
     base.write_text("")
     venv_bin = tmp_path / "venv" / "bin"
@@ -725,13 +725,13 @@ def test_interpreter_path_does_not_resolve_a_venv_symlink(tmp_path, monkeypatch)
 def scheduled_home(tmp_path, monkeypatch):
     commands: list[list[str]] = []
     monkeypatch.setattr(schedule, "home_dir", lambda: tmp_path)
-    monkeypatch.setattr(schedule, "interpreter_path", lambda: Path("/opt/bard/bin/python"))
+    monkeypatch.setattr(schedule, "interpreter_path", lambda: Path("/opt/canvas-getter/bin/python"))
     monkeypatch.setattr(schedule, "_run", lambda args: commands.append(args))
     return tmp_path, commands
 
 
 def test_quiet_sync_lock_rejects_an_overlapping_run(tmp_path, monkeypatch):
-    monkeypatch.setenv("BARD_CONFIG", str(tmp_path / ".bard" / "config.json"))
+    monkeypatch.setenv("CANVAS_GETTER_CONFIG", str(tmp_path / ".canvas-getter" / "config.json"))
 
     first = schedule.acquire_lock()
     assert first is not None
@@ -743,11 +743,11 @@ def test_quiet_sync_lock_rejects_an_overlapping_run(tmp_path, monkeypatch):
 
 
 def test_cli_quiet_sync_reports_an_overlap_without_calling_canvas(tmp_path, monkeypatch, capsys):
-    config = tmp_path / ".bard" / "config.json"
+    config = tmp_path / ".canvas-getter" / "config.json"
     config.parent.mkdir()
     config.write_text(json.dumps({"url": URL, "token": TOKEN}))
     user = User(tmp_path / "archive", config)
-    monkeypatch.setenv("BARD_CONFIG", str(config))
+    monkeypatch.setenv("CANVAS_GETTER_CONFIG", str(config))
     monkeypatch.setattr(cli, "User", lambda: user)
     lock = schedule.acquire_lock()
     assert lock is not None
@@ -761,11 +761,11 @@ def test_cli_quiet_sync_reports_an_overlap_without_calling_canvas(tmp_path, monk
 
 
 def test_cli_quiet_sync_omits_live_progress_but_writes_coverage(tmp_path, monkeypatch, capsys):
-    config = tmp_path / ".bard" / "config.json"
+    config = tmp_path / ".canvas-getter" / "config.json"
     config.parent.mkdir()
     config.write_text(json.dumps({"url": URL, "token": TOKEN}))
     user = User(tmp_path / "archive", config)
-    monkeypatch.setenv("BARD_CONFIG", str(config))
+    monkeypatch.setenv("CANVAS_GETTER_CONFIG", str(config))
     monkeypatch.setattr(cli, "User", lambda: user)
 
     with FakeCanvas() as fc:
@@ -780,7 +780,7 @@ def test_cli_quiet_sync_omits_live_progress_but_writes_coverage(tmp_path, monkey
 
 
 def test_schedule_off_removes_an_entry_even_after_disconnect(tmp_path, monkeypatch, capsys):
-    user = User(tmp_path / "archive", tmp_path / ".bard" / "config.json")
+    user = User(tmp_path / "archive", tmp_path / ".canvas-getter" / "config.json")
     monkeypatch.setattr(cli, "User", lambda: user)
     removed: list[bool] = []
     monkeypatch.setattr(schedule, "disable", lambda: removed.append(True))
@@ -799,17 +799,17 @@ def test_linux_schedule_writes_owner_only_files_without_a_token(scheduled_home, 
 
     schedule.enable("daily")
 
-    service = home / ".config/systemd/user/bard-sync.service"
-    timer = home / ".config/systemd/user/bard-sync.timer"
-    log = home / ".bard/sync.log"
+    service = home / ".config/systemd/user/canvas-getter-sync.service"
+    timer = home / ".config/systemd/user/canvas-getter-sync.timer"
+    log = home / ".canvas-getter/sync.log"
     text = service.read_text() + timer.read_text()
     interpreter = str(schedule.interpreter_path())
-    assert f'{schedule._systemd_quote(interpreter)} -m bard sync --quiet' in text
+    assert f'{schedule._systemd_quote(interpreter)} -m canvas_getter sync --quiet' in text
     assert TOKEN not in text and TOKEN not in log.read_text()
     if sys.platform != "win32":  # POSIX file modes do not apply on Windows
         assert stat.S_IMODE(log.stat().st_mode) == 0o600
     assert commands == [["systemctl", "--user", "daemon-reload"],
-                        ["systemctl", "--user", "enable", "--now", "bard-sync.timer"]]
+                        ["systemctl", "--user", "enable", "--now", "canvas-getter-sync.timer"]]
 
 
 def test_scheduler_failure_does_not_report_an_enabled_entry(scheduled_home, monkeypatch):
@@ -840,8 +840,8 @@ def test_enable_cleans_up_unit_files_when_systemctl_fails(scheduled_home, monkey
     with pytest.raises(OSError, match="scheduler command failed"):
         schedule.enable("daily")
 
-    assert not (home / ".config/systemd/user/bard-sync.service").exists()
-    assert not (home / ".config/systemd/user/bard-sync.timer").exists()
+    assert not (home / ".config/systemd/user/canvas-getter-sync.service").exists()
+    assert not (home / ".config/systemd/user/canvas-getter-sync.timer").exists()
 
 
 def test_disable_removes_unit_files_even_when_systemctl_fails(scheduled_home, monkeypatch):
@@ -849,8 +849,8 @@ def test_disable_removes_unit_files_even_when_systemctl_fails(scheduled_home, mo
     home, _ = scheduled_home
     monkeypatch.setattr(schedule, "system_name", lambda: "Linux")
     monkeypatch.setattr(schedule, "_has_user_systemd", lambda: True)
-    service = home / ".config/systemd/user/bard-sync.service"
-    timer = home / ".config/systemd/user/bard-sync.timer"
+    service = home / ".config/systemd/user/canvas-getter-sync.service"
+    timer = home / ".config/systemd/user/canvas-getter-sync.timer"
     service.parent.mkdir(parents=True)
     service.write_text("stale")
     timer.write_text("stale")
@@ -870,7 +870,7 @@ def test_mac_and_windows_schedulers_use_the_absolute_interpreter(scheduled_home,
     interpreter = str(schedule.interpreter_path())
     monkeypatch.setattr(schedule, "system_name", lambda: "Darwin")
     schedule.enable("weekly")
-    assert interpreter in (home / "Library/LaunchAgents/com.bard.sync.plist").read_text()
+    assert interpreter in (home / "Library/LaunchAgents/com.canvas-getter.sync.plist").read_text()
 
     monkeypatch.setattr(schedule, "system_name", lambda: "Windows")
     schedule.enable("daily")
@@ -879,7 +879,7 @@ def test_mac_and_windows_schedulers_use_the_absolute_interpreter(scheduled_home,
 
     create = next(command for command in commands if command[:2] == ["schtasks", "/Create"])
     assert "/XML" in create and "/F" in create
-    xml_file = home / ".bard/bard-sync.xml"
+    xml_file = home / ".canvas-getter/canvas-getter-sync.xml"
     assert Path(create[create.index("/XML") + 1]) == xml_file
     xml = xml_file.read_text()
     assert "<StartWhenAvailable>true</StartWhenAvailable>" in xml
@@ -909,14 +909,14 @@ def test_weekly_windows_task_uses_a_weekly_trigger(scheduled_home, monkeypatch):
 
     schedule.enable("weekly")
 
-    xml = (home / ".bard/bard-sync.xml").read_text()
+    xml = (home / ".canvas-getter/canvas-getter-sync.xml").read_text()
     assert "<ScheduleByWeek>" in xml and "<Monday/>" in xml
     assert "<StartWhenAvailable>true</StartWhenAvailable>" in xml
 
 
 def test_disable_removes_the_macos_and_windows_entries(scheduled_home, monkeypatch):
     home, commands = scheduled_home
-    plist = home / "Library/LaunchAgents/com.bard.sync.plist"
+    plist = home / "Library/LaunchAgents/com.canvas-getter.sync.plist"
 
     monkeypatch.setattr(schedule, "system_name", lambda: "Darwin")
     schedule.enable("daily")
@@ -928,7 +928,7 @@ def test_disable_removes_the_macos_and_windows_entries(scheduled_home, monkeypat
     monkeypatch.setattr(schedule, "system_name", lambda: "Windows")
     monkeypatch.setattr(schedule, "_windows_task_exists", lambda: True)
     schedule.disable()
-    assert ["schtasks", "/Delete", "/TN", "BARD Sync", "/F"] in commands
+    assert ["schtasks", "/Delete", "/TN", "Canvas Getter Sync", "/F"] in commands
 
 
 def test_enable_rejects_a_bad_interval_and_an_unsupported_os(scheduled_home, monkeypatch):
@@ -951,12 +951,12 @@ def test_crontab_fallback_writes_and_clears_a_tagged_line(scheduled_home, monkey
     monkeypatch.setattr(schedule, "_write_crontab", lambda content: crontab.update(text=content))
 
     schedule.enable("daily")
-    assert "# bard-sync" in crontab["text"]
+    assert "# canvas-getter-sync" in crontab["text"]
     assert "0 8 * * *" in crontab["text"]
     assert "other-job" in crontab["text"]  # untouched
 
     schedule.disable()
-    assert "# bard-sync" not in crontab["text"]
+    assert "# canvas-getter-sync" not in crontab["text"]
     assert "other-job" in crontab["text"]
 
 
@@ -1017,7 +1017,7 @@ def test_macos_enable_cleans_up_plist_on_failure(scheduled_home, monkeypatch):
     with pytest.raises(OSError, match="launchctl failed"):
         schedule.enable("daily")
 
-    assert not (home / "Library/LaunchAgents/com.bard.sync.plist").exists()
+    assert not (home / "Library/LaunchAgents/com.canvas-getter.sync.plist").exists()
 
 
 def test_disable_runs_the_systemd_teardown_when_it_succeeds(scheduled_home, monkeypatch):
@@ -1028,9 +1028,9 @@ def test_disable_runs_the_systemd_teardown_when_it_succeeds(scheduled_home, monk
 
     schedule.disable()
 
-    assert ["systemctl", "--user", "disable", "--now", "bard-sync.timer"] in commands
+    assert ["systemctl", "--user", "disable", "--now", "canvas-getter-sync.timer"] in commands
     assert ["systemctl", "--user", "daemon-reload"] in commands
-    assert not (home / ".config/systemd/user/bard-sync.timer").exists()
+    assert not (home / ".config/systemd/user/canvas-getter-sync.timer").exists()
 
 
 def test_windows_disable_surfaces_a_failure(scheduled_home, monkeypatch):
@@ -1061,7 +1061,7 @@ def test_stale_lock_with_a_dead_pid_is_reclaimed(tmp_path, monkeypatch):
     # #111/#4: a crashed quiet sync leaves sync.lock behind. The next run must notice the stored
     # pid is gone, drop the stale lock and take it, so one crash does not disable auto-sync
     # forever. Without the staleness check, acquire_lock returns None here and the test fails.
-    monkeypatch.setenv("BARD_CONFIG", str(tmp_path / ".bard" / "config.json"))
+    monkeypatch.setenv("CANVAS_GETTER_CONFIG", str(tmp_path / ".canvas-getter" / "config.json"))
     lock_file = schedule._ensure_state_dir() / "sync.lock"
     lock_file.write_text("999999")  # a pid that is not running
 
@@ -1077,7 +1077,7 @@ def test_stale_lock_with_a_dead_pid_is_reclaimed(tmp_path, monkeypatch):
 def test_live_pid_lock_is_still_respected(tmp_path, monkeypatch):
     # The fix must not steal a lock a live process holds: a lock whose pid is alive still blocks
     # an overlapping run, exactly as before.
-    monkeypatch.setenv("BARD_CONFIG", str(tmp_path / ".bard" / "config.json"))
+    monkeypatch.setenv("CANVAS_GETTER_CONFIG", str(tmp_path / ".canvas-getter" / "config.json"))
     lock_file = schedule._ensure_state_dir() / "sync.lock"
     lock_file.write_text("4242")
 
@@ -1090,7 +1090,7 @@ def test_live_pid_lock_is_still_respected(tmp_path, monkeypatch):
 def test_corrupt_lock_file_is_treated_as_stale(tmp_path, monkeypatch):
     # An empty or non-integer lock file cannot name a live process, so it must not disable sync
     # forever: it is reclaimed like a dead-pid lock.
-    monkeypatch.setenv("BARD_CONFIG", str(tmp_path / ".bard" / "config.json"))
+    monkeypatch.setenv("CANVAS_GETTER_CONFIG", str(tmp_path / ".canvas-getter" / "config.json"))
     lock_file = schedule._ensure_state_dir() / "sync.lock"
     lock_file.write_text("")
 
@@ -1117,9 +1117,9 @@ def test_windows_schedule_off_succeeds_when_no_task_exists(tmp_path, monkeypatch
 
 
 def test_cli_schedule_off_records_off_when_no_windows_task_exists(tmp_path, monkeypatch, capsys):
-    # The end-to-end path: `bard schedule off` on Windows with no task saves choices.schedule
+    # The end-to-end path: `canvas-getter schedule off` on Windows with no task saves choices.schedule
     # = 'off' and reports it, instead of failing with the schtasks exit code.
-    config = tmp_path / ".bard" / "config.json"
+    config = tmp_path / ".canvas-getter" / "config.json"
     config.parent.mkdir()
     config.write_text(json.dumps({"url": URL, "token": TOKEN,
                                   "choices": {"courses": None, "parts": None, "schedule": "daily"}}))
@@ -1127,7 +1127,7 @@ def test_cli_schedule_off_records_off_when_no_windows_task_exists(tmp_path, monk
     monkeypatch.setattr(cli, "User", lambda: user)
     monkeypatch.setattr(schedule, "system_name", lambda: "Windows")
     monkeypatch.setattr(schedule, "_windows_task_exists", lambda: False)
-    monkeypatch.setattr(schedule, "_state_path", lambda: tmp_path / ".bard" / "schedule.json")
+    monkeypatch.setattr(schedule, "_state_path", lambda: tmp_path / ".canvas-getter" / "schedule.json")
 
     assert cli.main(["schedule", "off"]) == 0
 
@@ -1142,7 +1142,7 @@ def test_systemd_and_cron_are_correct_for_a_path_with_a_space(scheduled_home, mo
     import shlex
     home, _ = scheduled_home
     spaced_home = home / "User Name"  # a home dir with a space, so the log path has one too
-    interpreter = Path("/opt/Program Files/bard/python")
+    interpreter = Path("/opt/Program Files/canvas-getter/python")
     monkeypatch.setattr(schedule, "interpreter_path", lambda: interpreter)
     monkeypatch.setattr(schedule, "home_dir", lambda: spaced_home)
 
@@ -1154,13 +1154,13 @@ def test_systemd_and_cron_are_correct_for_a_path_with_a_space(scheduled_home, mo
 
     # systemd: the interpreter is one double-quoted token on ExecStart; the log in append:
     # directives is read to end of line, so a space there is fine unquoted.
-    assert f'{schedule._systemd_quote(str(interpreter))} -m bard sync --quiet' in service
+    assert f'{schedule._systemd_quote(str(interpreter))} -m canvas_getter sync --quiet' in service
     assert f"append:{log}" in service
 
     # cron: the whole command parses back to the exact argv, with the log as one redirect target.
     command, _, redirect = cron.partition(">>")
     assert shlex.split(command)[-5:] == [
-        str(interpreter), "-m", "bard", "sync", "--quiet",
+        str(interpreter), "-m", "canvas_getter", "sync", "--quiet",
     ]
     assert shlex.split(redirect.replace("2>&1", "").replace(schedule._TAG, ""))[0] == str(log)
 
@@ -1168,10 +1168,10 @@ def test_systemd_and_cron_are_correct_for_a_path_with_a_space(scheduled_home, mo
 def test_cron_line_quoting_round_trips_through_the_shell():
     # The quoted cron command must parse back to the exact argv a shell would run.
     import shlex
-    line = ("'/opt/Program Files/bard/python' -m bard sync --quiet "
-            ">> '/home/a b/.bard/sync.log' 2>&1")
+    line = ("'/opt/Program Files/canvas-getter/python' -m canvas_getter sync --quiet "
+            ">> '/home/a b/.canvas-getter/sync.log' 2>&1")
     assert shlex.split(line)[:5] == [
-        "/opt/Program Files/bard/python", "-m", "bard", "sync", "--quiet",
+        "/opt/Program Files/canvas-getter/python", "-m", "canvas_getter", "sync", "--quiet",
     ]
 
 
@@ -1216,7 +1216,7 @@ def test_retime_recomputes_durations_from_a_cached_estimate_without_rescanning()
 
 
 def _file(i: int, size: int):
-    from bard.models import CourseFile
+    from canvas_getter.models import CourseFile
     return CourseFile(i, f"f{i}.pdf", "C", file_name=f"f{i}.pdf", size=size)
 
 
@@ -1246,7 +1246,7 @@ def test_the_estimate_counts_a_round_trip_per_file_as_well_as_the_bytes():
 
 
 def test_the_parallel_downloads_match_what_sync_really_uses():
-    from bard import sync
+    from canvas_getter import sync
     assert setup.PARALLEL_DOWNLOADS == sync.DEFAULT_MAX_WORKERS
 
 
@@ -1303,7 +1303,7 @@ def test_an_unknown_part_asks_again(tmp_path, monkeypatch, capsys):
 
 
 def test_running_setup_again_keeps_the_saved_schedule_and_settings(tmp_path, monkeypatch):
-    # #132: `bard setup` used to save choices without the saved automatic-sync setting, so the
+    # #132: `canvas-getter setup` used to save choices without the saved automatic-sync setting, so the
     # config said "off" while the computer's scheduler still ran. It is carried through now.
     conn = SetupConnection()
     user = User(tmp_path / "archive", tmp_path / "config.json")

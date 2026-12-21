@@ -2,7 +2,7 @@
 
 **Covers:** FR-02, FR-04, NFR-06, NFR-07
 
-**User story.** As a student setting up BARD, I want to select the courses and content I
+**User story.** As a student setting up Canvas Getter, I want to select the courses and content I
 want downloaded and optionally schedule that same read-only sync, so that my archive stays
 current without repeated setup or unnecessary downloads.
 
@@ -12,7 +12,7 @@ current without repeated setup or unnecessary downloads.
 
 ### R1: Course setup and estimates
 
-- `bard setup` lists all Canvas terms through `available_courses(conn)`, grouped by term in its
+- `canvas-getter setup` lists all Canvas terms through `available_courses(conn)`, grouped by term in its
   output. The course list shows each course's file count and total bytes, found the way sync
   finds files, so the numbers match what sync will download.
 - `estimate(conn, course)` counts a course's files the way sync does, through
@@ -44,7 +44,7 @@ current without repeated setup or unnecessary downloads.
   `scan_courses(..., stored=...)` serves such a course's estimate from it: the stored file count
   and bytes, `CourseEstimate.stored=True`, and no time, since nothing is left to download. It is
   left out of the files the speed probe picks from. `total_for` counts its files and bytes but
-  no time. `bard setup` passes its archive's stored courses and labels them "already saved".
+  no time. `canvas-getter setup` passes its archive's stored courses and labels them "already saved".
 - The estimate pass scans every course in one full discovery pass (the same read work as sync,
   minus downloads), with no time cap. It is as slow as a sync read and runs once at setup; a
   caller is given per-course progress so the wait is shown live, not hidden behind a hang.
@@ -59,7 +59,7 @@ current without repeated setup or unnecessary downloads.
 - Choices are stored in the existing atomic, owner-only `config.json` without changing its URL
   or token. A config from before S3-14, with no `choices` object, loads the same defaults.
   The `choices` object also holds `ocr` (S3-12f, #130: off by default); saving courses and parts
-  keeps it. `bard setup` keeps the saved `schedule` and `ocr` when it saves courses and parts
+  keeps it. `canvas-getter setup` keeps the saved `schedule` and `ocr` when it saves courses and parts
   (#132). Search by meaning has no setting (always on); an old saved `meaning` key is ignored.
   It also holds `past_terms` (#115, below).
 - A sync requests only selected content parts and skips unselected courses. A selected course
@@ -69,7 +69,7 @@ current without repeated setup or unnecessary downloads.
   as missed, because a finished course will not change. Only a selected id in no term at all is
   reported as missed with a plain reason. The one-time download is recorded per course in the
   archive's `index.db` (a `done_courses` table, with the file count, bytes and content parts it
-  saved), the same store BARD already uses for its own per-item state, so the marker survives
+  saved), the same store Canvas Getter already uses for its own per-item state, so the marker survives
   restarts. A course is recorded only when **fully stored**: a file or submission Canvas could
   not be reached for, or a part that kept failing, leaves it unrecorded so the next sync tries
   again; a blocked or locked file is permanent and does not. A stored course is fetched once
@@ -80,8 +80,8 @@ current without repeated setup or unnecessary downloads.
   as above, and does not freeze `courses`: `courses=None` still means every active course,
   including a later term's. If the all-terms list cannot be read, the sync says so as one
   missed "past-term course list" line and still syncs the active courses. A sync for one named
-  term (`bard sync --term`) does not add past terms; a course chosen one by one that is not in
-  that term is still looked up among all terms and downloaded once. The question is asked by `bard setup` (after
+  term (`canvas-getter sync --term`) does not add past terms; a course chosen one by one that is not in
+  that term is still looked up among all terms and downloaded once. The question is asked by `canvas-getter setup` (after
   "all") and by the web wizard's Terms step (S3-10 R5).
 - `CourseEstimate` and `StorageTotal` are additive shared-contract classes whose fields all
   have defaults. `total_for(estimates, selected)` sums the chosen courses' file count, total
@@ -90,14 +90,14 @@ current without repeated setup or unnecessary downloads.
 
 ### R3: Automatic sync
 
-- `bard schedule daily|weekly|off|status` uses the current user's native scheduler: a systemd
+- `canvas-getter schedule daily|weekly|off|status` uses the current user's native scheduler: a systemd
   user timer with crontab fallback on Linux, launchd on macOS, and schtasks on Windows.
-- The scheduler entry invokes the absolute Python interpreter as `-m bard sync --quiet`.
-  It contains no token. Its output appends to owner-only `~/.bard/sync.log` and quiet sync
+- The scheduler entry invokes the absolute Python interpreter as `-m canvas_getter sync --quiet`.
+  It contains no token. Its output appends to owner-only `~/.canvas-getter/sync.log` and quiet sync
   prints only the final coverage result.
-- A `~/.bard/sync.lock` prevents overlapping quiet syncs. A second run exits and writes
+- A `~/.canvas-getter/sync.lock` prevents overlapping quiet syncs. A second run exits and writes
   `already running` through the scheduler's log redirection.
-- `status` names a missing interpreter, and `off` removes BARD's entry. `enable` and `disable`
+- `status` names a missing interpreter, and `off` removes Canvas Getter's entry. `enable` and `disable`
   remove the unit, plist, or task files even when the scheduler command fails, so a failed
   schedule change cannot leave a dangling entry behind; the command's failure is still raised.
 - A run missed while the machine was off or asleep catches up when the machine is next
@@ -108,10 +108,10 @@ current without repeated setup or unnecessary downloads.
 
 ## Decisions recorded for PB-04
 
-1. **Token while BARD is closed (NFR-06):** the unattended process reads the existing owner-only
-   `~/.bard/config.json` through `User` and gives the token only to `CanvasConnection`. The
+1. **Token while Canvas Getter is closed (NFR-06):** the unattended process reads the existing owner-only
+   `~/.canvas-getter/config.json` through `User` and gives the token only to `CanvasConnection`. The
    scheduler entries, command output, and log never contain the token.
-2. **Scheduler per OS (NFR-07):** BARD writes a per-user systemd timer and service when user
+2. **Scheduler per OS (NFR-07):** Canvas Getter writes a per-user systemd timer and service when user
    systemd exists, otherwise a tagged crontab line on Linux; a per-user launchd plist on macOS;
    and a current-user schtasks entry on Windows. No system-wide scheduler or elevated privilege
    is used.

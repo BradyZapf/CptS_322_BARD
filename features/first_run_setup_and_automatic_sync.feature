@@ -2,7 +2,7 @@
 # then this file.
 @FR-02 @FR-04 @NFR-06 @NFR-07 @S3-14
 Feature: First-run setup and automatic sync
-  As a student setting up BARD
+  As a student setting up Canvas Getter
   I want to choose a read-only archive scope and optionally keep it current unattended
   So that my archive stays current without repeated setup or unnecessary downloads.
 
@@ -15,7 +15,7 @@ Feature: First-run setup and automatic sync
 
   Scenario: Measure download speed from one file the student chose to sync
     Given a connected student who allows the setup speed probe
-    When BARD measures the download speed
+    When Canvas Getter measures the download speed
     Then it downloads only the smallest file the student's choices would sync
     And it downloads no file from a course or part the student did not choose
     And declining the probe keeps a rough estimate with no download
@@ -28,12 +28,12 @@ Feature: First-run setup and automatic sync
 
   Scenario: Report a selected course Canvas no longer returns
     Given a student selected a course that is no longer active in Canvas
-    When BARD syncs
+    When Canvas Getter syncs
     Then the coverage result says that course was missed and why
 
   Scenario: Schedule a quiet sync without exposing a token
     Given a connected student enables daily automatic sync
-    When BARD writes the current platform's scheduler entry
-    Then it invokes the absolute interpreter with "-m bard sync --quiet"
+    When Canvas Getter writes the current platform's scheduler entry
+    Then it invokes the absolute interpreter with "-m canvas_getter sync --quiet"
     And no scheduler entry or log contains the Canvas token
     And a second overlapping sync reports "already running"

@@ -37,11 +37,11 @@ which tags it pushed: `latest` and `sha-<first 7 characters of the commit>`.
 
 ### 3. Railway
 1. **New Project → Deploy a Docker Image**, image `docker.io/<username>/bard-demo:latest`.
-2. **Variables:** add `BARD_WEB_SECRET` = a random string of at least 32 characters
+2. **Variables:** add `CANVAS_GETTER_WEB_SECRET` = a random string of at least 32 characters
    (for example the output of `openssl rand -hex 32`, or `python -c "import secrets; print(secrets.token_hex(32))"`).
-   Do not set `PORT`: Railway sets it, and `bard-web` listens on it.
+   Do not set `PORT`: Railway sets it, and `canvas-getter-web` listens on it.
 3. **Settings → Networking → Generate Domain.**
-4. Open `https://<your-domain>/<BARD_WEB_SECRET>/`. The root URL without the secret answers 403
+4. Open `https://<your-domain>/<CANVAS_GETTER_WEB_SECRET>/`. The root URL without the secret answers 403
    on purpose.
 5. To redeploy after a new push, use **Redeploy** in Railway (or turn on automatic image updates
    if your plan offers it).
@@ -54,12 +54,12 @@ which tags it pushed: `latest` and `sha-<first 7 characters of the commit>`.
 ## Run the image on your own computer
 ```
 docker build -t bard-demo .
-docker run --rm -p 8080:8080 -e BARD_WEB_SECRET=$(openssl rand -hex 32) bard-demo
+docker run --rm -p 8080:8080 -e CANVAS_GETTER_WEB_SECRET=$(openssl rand -hex 32) bard-demo
 ```
 Then open `http://localhost:8080/<the same secret>/`.
 
 ## Rules
-- Never copy a real archive (`~/BARD`) or `~/.bard/config.json` into the image. `.dockerignore`
+- Never copy a real archive (`~/Canvas Getter`) or `~/.canvas-getter/config.json` into the image. `.dockerignore`
   keeps them out of the build.
 - Keep the Railway logs to the team: Flask logs each request path, and the path includes the secret.
 - When a feature needs a system package, add it to the `Dockerfile` in that feature's pull
@@ -74,7 +74,7 @@ Then open `http://localhost:8080/<the same secret>/`.
 .venv/bin/python deploy/demo_first_setup.py
 ```
 
-It starts the real local page in a throwaway BARD home that is **not connected**, against the
+It starts the real local page in a throwaway Canvas Getter home that is **not connected**, against the
 hand-written fake Canvas (`code/backend/tests/fakes.py`), and opens your browser. On the Connect
 step, use the Canvas address and demo token it prints. Nothing talks to a real Canvas, the
 scheduler is never really changed, nothing is downloaded, and the throwaway home is deleted when

@@ -5,7 +5,7 @@ Three kinds of fake:
 - FakeConnection stands in for CanvasConnection, for testing the classes ABOVE it (sync).
 - canvas_json_*() build the JSON Canvas itself sends, for testing CanvasConnection with the
   `responses` library (stories S1-01, S1-02a and S1-02b).
-- FakeCanvas (S2-16) is a whole fake Canvas: a test describes courses in code and BARD talks to
+- FakeCanvas (S2-16) is a whole fake Canvas: a test describes courses in code and Canvas Getter talks to
   it through the real CanvasConnection. New tests should use this one.
 """
 
@@ -25,8 +25,8 @@ import requests
 import responses
 from pypdf import PdfReader, PdfWriter
 
-from bard import canvas_connection
-from bard.canvas_connection import (
+from canvas_getter import canvas_connection
+from canvas_getter.canvas_connection import (
     LOCKED_REASON,
     QUOTA_HEADER,
     CanvasConnection,
@@ -34,9 +34,9 @@ from bard.canvas_connection import (
     NotAvailable,
     TokenRejected,
 )
-from bard.models import Assignment, Course, CourseFile, CourseItem, FileStatus
-from bard.sync import SyncCoursework
-from bard.sync_report import SyncReport
+from canvas_getter.models import Assignment, Course, CourseFile, CourseItem, FileStatus
+from canvas_getter.sync import SyncCoursework
+from canvas_getter.sync_report import SyncReport
 
 URL = "https://canvas.example.edu"
 TOKEN = "fake-token-1234"
@@ -55,7 +55,7 @@ def assignment(i: int, course_code: str = "FAKE-101", due: datetime | None = Non
 class FakeConnection:
     """Same methods as CanvasConnection, answers from memory.
 
-    S2-01 "FakeConnection fills both": first-seen time and file status are BARD's own, set by the
+    S2-01 "FakeConnection fills both": first-seen time and file status are Canvas Getter's own, set by the
     sync and the index, never sent by Canvas, so this fake does not invent them. It fills the
     format by making every status reachable through a real sync: forbidden_files (blocked, 403),
     missing_files (blocked, 404), locked_files, failing_files (failed). pdf(status=...) and
@@ -263,7 +263,7 @@ def scanned_pdf() -> bytes:
 
 def locked_pdf(*lines: str, password: str = "secret") -> bytes:
     """text_pdf(*lines) locked with `password`. password="" makes a PDF that is encrypted but
-    opens with an empty password, which BARD should read normally (S2-11). RC4 is used because
+    opens with an empty password, which Canvas Getter should read normally (S2-11). RC4 is used because
     pypdf does it without the extra `cryptography` package."""
     writer = PdfWriter(clone_from=PdfReader(io.BytesIO(text_pdf(*lines))))
     writer.encrypt(user_password=password, owner_password="owner-only", algorithm="RC4-128")
@@ -289,7 +289,7 @@ SCAN_TEXT = "Exam 1 is on October 12 in Sloan 175. Bring a pencil and your stude
 
 
 class FakeOcr:
-    """Stands in for bard.ocr.OcrReader, so OCR tests need no OCR install and never draw a page.
+    """Stands in for canvas_getter.ocr.OcrReader, so OCR tests need no OCR install and never draw a page.
 
     Every page reads as `text` (or `pages[i]` for page i, when given), the same each time.
     `calls` records every read, so a test can check OCR was not run again. `fail` makes every
@@ -314,7 +314,7 @@ class FakeOcr:
 
 
 class FakeEngine:
-    """Stands in for one OCR engine (bard.ocr.OcrEngine), for testing OcrReader: reads any
+    """Stands in for one OCR engine (canvas_getter.ocr.OcrEngine), for testing OcrReader: reads any
     "image" as `text`, or raises `error`. `calls` counts the reads."""
 
     def __init__(self, name: str, text: str = "", error: Exception | None = None):
@@ -468,7 +468,7 @@ class FakeReply:
 class FakeDiscussion:
     """A discussion topic (#73). A course topic unless it belongs to a group. `blocked` makes a
     topic whose replies are hidden until the student posts (locked_for_user): the /view is never
-    served. `is_announcement` marks a topic BARD should skip here (it syncs as an Announcement)."""
+    served. `is_announcement` marks a topic Canvas Getter should skip here (it syncs as an Announcement)."""
 
     topic_id: int
     title: str
@@ -539,7 +539,7 @@ class FakeCourse:
         self.modules: list[tuple[int, str, list[dict]]] = []  # (module id, name, items as Canvas sends them)
 
     def as_course(self) -> Course:
-        """This course as BARD's own Course, for calling CanvasConnection.get_course_items."""
+        """This course as Canvas Getter's own Course, for calling CanvasConnection.get_course_items."""
         return Course(course_id=self.course_id, course_name=self.name, code=self.code, term=self.term)
 
     def block(self, *tabs: str) -> FakeCourse:
@@ -601,7 +601,7 @@ class FakeCourse:
                    is_announcement: bool = False) -> FakeDiscussion:
         """A course discussion topic (#73). Call .reply(author, body) on it to add replies.
         blocked=True hides its replies until the student posts (its /view is never served).
-        is_announcement=True marks a topic BARD should skip here (it syncs as an Announcement)."""
+        is_announcement=True marks a topic Canvas Getter should skip here (it syncs as an Announcement)."""
         d = FakeDiscussion(self.canvas._new_id(), title, message, canvas=self.canvas,
                            blocked=blocked, is_announcement=is_announcement)
         self.discussions.append(d)
@@ -628,7 +628,7 @@ class _Fault:
 
 
 class FakeCanvas:
-    """A fake Canvas that BARD reaches through the real CanvasConnection (S2-16).
+    """A fake Canvas that Canvas Getter reaches through the real CanvasConnection (S2-16).
 
         with FakeCanvas() as fc:
             c = fc.course(1).block("files")
@@ -661,7 +661,7 @@ class FakeCanvas:
 
     def course(self, n: int = 1, term: str = "2026 Fall", active: bool = True) -> FakeCourse:
         """Course n gets id 1000+n and code FAKE-n0n, like fakes.course(n). active=False is a
-        finished course, left out when BARD asks for the current term."""
+        finished course, left out when Canvas Getter asks for the current term."""
         c = FakeCourse(self, n, term, active)
         self.courses.append(c)
         return c
@@ -711,9 +711,9 @@ class FakeCanvas:
             self.requests.append((request.method or "", url.path))
             fault = self._fault_for(url.path)
         if request.method != "GET":
-            raise AssertionError(f"BARD sent {request.method} {url.path}: Canvas may only be read (GET)")
+            raise AssertionError(f"Canvas Getter sent {request.method} {url.path}: Canvas may only be read (GET)")
         if f"{url.scheme}://{url.netloc}" != URL:
-            raise AssertionError(f"BARD called {url.netloc}, which is not the user's Canvas")
+            raise AssertionError(f"Canvas Getter called {url.netloc}, which is not the user's Canvas")
 
         if fault is not None:
             return self._error(fault.status)

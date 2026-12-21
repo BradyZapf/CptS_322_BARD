@@ -1,13 +1,13 @@
-# Getting started on BARD
+# Getting started on Canvas Getter
 
-**Just want to use BARD?** You don't need anything on this page. Follow the
+**Just want to use Canvas Getter?** You don't need anything on this page. Follow the
 [README](README.md): download the installer, click past the "unknown app" warning (the README
-shows how on Windows, macOS and Linux), open the BARD shortcut, and the setup page in your
+shows how on Windows, macOS and Linux), open the Canvas Getter shortcut, and the setup page in your
 browser walks you through connecting Canvas, picking terms and your first sync. No terminal.
 
-**This page is for working on BARD itself** (the team, and anyone who wants to build it).
+**This page is for working on Canvas Getter itself** (the team, and anyone who wants to build it).
 
-BARD downloads your Canvas coursework to your own computer so you can search it and point
+Canvas Getter downloads your Canvas coursework to your own computer so you can search it and point
 your own AI tool at it. It only reads from Canvas, and the app itself sends network requests
 only to your school's Canvas (plus the search-by-meaning model, downloaded once during setup, and
 any OCR model you ask for). What you let an AI tool read is sent to that AI's provider; that part
@@ -35,9 +35,9 @@ You should see a few tests passed and the rest skipped, each with the reason "no
 That is the starting point: your job is to turn skips into passes. (On Windows a few extra tests
 skip because they only apply to Linux and macOS; CI checks those.)
 
-Search by meaning (S3-13) comes with BARD: `pip install -e ".[dev]"` installs fastembed, and the
+Search by meaning (S3-13) comes with Canvas Getter: `pip install -e ".[dev]"` installs fastembed, and the
 model (about 67 MB) is downloaded by the web page's first-time setup right after connecting, or
-with `bard semantic download`. There is no setting to turn it off. Tests never download it.
+with `canvas-getter semantic download`. There is no setting to turn it off. Tests never download it.
 
 Optional: OCR for scanned PDFs and images (S3-12), with the Xiaomi-OCR-0 model on your CPU. The
 README's [Reading scanned files (OCR)](README.md#reading-scanned-files-ocr) section explains it
@@ -47,17 +47,17 @@ for students, including why the installed app cannot run it.
    macOS get the CPU build on their own.
 2. `pip install -e ".[dev,ocr]"` (Python 3.11 to 3.13).
 3. Download the model once: on the web page's Setup → Settings step (**Download**), or
-   `bard ocr download`: it downloads the model (about 1.7 GB, into
+   `canvas-getter ocr download`: it downloads the model (about 1.7 GB, into
    `~/.cache/huggingface`) and reads a test image to prove it works. A sync never downloads.
-4. Turn it on (Setup → Settings, or `bard ocr on`): OCR on sync is off until you turn it on; installing it never turns it on.
+4. Turn it on (Setup → Settings, or `canvas-getter ocr on`): OCR on sync is off until you turn it on; installing it never turns it on.
    Not recommended on laptops: it is slow and keeps the CPU busy. To change it
-   for one sync only: `bard sync --ocr` or `bard sync --no-ocr`. `bard ocr status` says which.
+   for one sync only: `canvas-getter sync --ocr` or `canvas-getter sync --no-ocr`. `canvas-getter ocr status` says which.
    The web page's Sync button follows the saved setting. A sync after turning it on reads the
    scans skipped while it was off, without downloading them again.
 
-Reading a scan takes about 20 to 45 seconds a page and about 4.5 GB of memory. Without OCR, BARD
+Reading a scan takes about 20 to 45 seconds a page and about 4.5 GB of memory. Without OCR, Canvas Getter
 works as before: scans are reported as unreadable with how to turn OCR on (or, with OCR off,
-that it is turned off and `bard ocr on` turns it on). Nothing installs OCR for you. The tests that
+that it is turned off and `canvas-getter ocr on` turns it on). Nothing installs OCR for you. The tests that
 need the real model skip with the reason "real OCR model: not installed on this computer" (CI
 always runs them).
 
@@ -114,12 +114,12 @@ Personal preferences go in `CLAUDE.local.md` or `AGENTS.local.md`, which are git
 
 | You want | Look at |
 |---|---|
-| what BARD is, and the rules no change may break | `specs/constitution/mission.md` |
+| what Canvas Getter is, and the rules no change may break | `specs/constitution/mission.md` |
 | the chosen tools and the folder layout | `specs/constitution/tech-stack.md` |
 | the design | `docs/design/` (use case, class, collaboration, sequence diagrams) |
 | a story's details | `specs/features/<story>/` |
 | who owns a story, and its status | the GitHub issue and the board |
-| the code | `code/backend/src/bard/` (one file per class) |
+| the code | `code/backend/src/canvas_getter/` (one file per class) |
 | a story's tests | `code/backend/tests/` |
 | the expected behaviour in Gherkin | `features/` |
 | which requirement is tested where | `docs/TraceabilityMatrix.md` |

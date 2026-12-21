@@ -1,11 +1,11 @@
 # Build the unsigned installers (#132) on a version tag or by hand (Actions -> Installers ->
 # Run workflow), and upload them as workflow artifacts:
-#   Linux:   BARD-linux.tar.gz (unpack, run install.sh)
-#   Windows: BARD-setup.exe    (Inno Setup, per-user, desktop shortcut)
-#   macOS:   BARD.dmg          (drag BARD.app to Applications), built twice (#132): for Apple
+#   Linux:   CanvasGetter-linux.tar.gz (unpack, run install.sh)
+#   Windows: CanvasGetter-setup.exe    (Inno Setup, per-user, desktop shortcut)
+#   macOS:   CanvasGetter.dmg          (drag CanvasGetter.app to Applications), built twice (#132): for Apple
 #            chips (M1 and later, macos-latest) and for Intel Macs (macos-15-intel; GitHub retired
-#            macos-13), as the artifacts BARD-macOS-apple-chip and BARD-macOS-intel
-# Python is bundled; OCR and search by meaning are not (see packaging/bard.spec).
+#            macos-13), as the artifacts CanvasGetter-macOS-apple-chip and CanvasGetter-macOS-intel
+# Python is bundled; OCR and search by meaning are not (see packaging/canvas-getter.spec).
 name: Installers
 
 on:
@@ -23,20 +23,20 @@ jobs:
       matrix:
         include:
           - os: ubuntu-latest
-            artifact: BARD-Linux
+            artifact: CanvasGetter-Linux
           - os: windows-latest
-            artifact: BARD-Windows
+            artifact: CanvasGetter-Windows
           - os: macos-latest
-            artifact: BARD-macOS-apple-chip
+            artifact: CanvasGetter-macOS-apple-chip
           - os: macos-15-intel
-            artifact: BARD-macOS-intel
+            artifact: CanvasGetter-macOS-intel
     runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
         with:
           python-version: "3.11"
-      - name: Install BARD with the build tools
+      - name: Install Canvas Getter with the build tools
         run: python -m pip install ".[build]"
 
       - name: Linux bundle
@@ -46,31 +46,31 @@ jobs:
         if: runner.os == 'Linux'
         run: |
           T=$(mktemp -d)
-          tar -C "$T" -xzf dist/BARD-linux.tar.gz
-          XDG_DATA_HOME="$T/data" BARD_DESKTOP_DIR="$T/desk" sh "$T/BARD-linux/install.sh"
-          test -x "$T/data/bard-app/BARD/BARD"
-          grep -q "Exec=" "$T/data/applications/bard.desktop"
-          BARD_HOME="$T/home" BARD_CONFIG="$T/cfg/config.json" "$T/data/bard-app/BARD/BARD" --help
+          tar -C "$T" -xzf dist/CanvasGetter-linux.tar.gz
+          XDG_DATA_HOME="$T/data" CANVAS_GETTER_DESKTOP_DIR="$T/desk" sh "$T/CanvasGetter-linux/install.sh"
+          test -x "$T/data/canvas-getter-app/CanvasGetter/CanvasGetter"
+          grep -q "Exec=" "$T/data/applications/canvas-getter.desktop"
+          CANVAS_GETTER_HOME="$T/home" CANVAS_GETTER_CONFIG="$T/cfg/config.json" "$T/data/canvas-getter-app/CanvasGetter/CanvasGetter" --help
 
       - name: Windows installer
         if: runner.os == 'Windows'
         shell: pwsh
         run: |
-          python -m PyInstaller --noconfirm --clean --distpath dist/pyinstaller --workpath build/pyinstaller packaging/bard.spec
+          python -m PyInstaller --noconfirm --clean --distpath dist/pyinstaller --workpath build/pyinstaller packaging/canvas-getter.spec
           choco install innosetup --no-progress -y
-          & "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe" packaging\windows\bard.iss
+          & "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe" packaging\windows\canvas-getter.iss
 
       - name: macOS disk image
         if: runner.os == 'macOS'
         run: |
-          python -m PyInstaller --noconfirm --clean --distpath dist/pyinstaller --workpath build/pyinstaller packaging/bard.spec
+          python -m PyInstaller --noconfirm --clean --distpath dist/pyinstaller --workpath build/pyinstaller packaging/canvas-getter.spec
           sh packaging/macos/build_dmg.sh
 
       - uses: actions/upload-artifact@v4
         with:
           name: ${{ matrix.artifact }}
           path: |
-            dist/BARD-linux.tar.gz
-            dist/BARD-setup.exe
-            dist/BARD.dmg
+            dist/CanvasGetter-linux.tar.gz
+            dist/CanvasGetter-setup.exe
+            dist/CanvasGetter.dmg
           if-no-files-found: error

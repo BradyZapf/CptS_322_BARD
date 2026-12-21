@@ -1,7 +1,7 @@
 # S3-10 Move off the CLI: validation (slice c, sync)
 
 Done means every check below passes without a real Canvas account, real token, real coursework
-or the real `~/.bard` lock. The syncs in the tests are real syncs against the hand-written
+or the real `~/.canvas-getter` lock. The syncs in the tests are real syncs against the hand-written
 FakeCanvas; the scheduler lock lives in a throwaway home.
 
 - `test_s3_10_move_off_cli.py` passes, and so do the CLI tests that print a sync's report
@@ -18,7 +18,7 @@ FakeCanvas; the scheduler lock lives in a throwaway home.
   `test_a_sync_from_another_site_is_refused`, `test_post_is_refused_everywhere_but_the_sync_action`,
   `test_the_csrf_token_is_fresh_each_run_and_is_not_the_secret`, `test_the_form_carries_the_csrf_token`,
   `test_no_sync_without_a_local_user`, `test_no_response_ever_contains_the_token`,
-  `test_bard_web_on_this_computer_can_sync`, `test_the_public_demo_cannot_sync`, and in S2-09
+  `test_canvas_getter_web_on_this_computer_can_sync`, `test_the_public_demo_cannot_sync`, and in S2-09
   `test_post_to_the_sync_action_without_the_csrf_token_is_refused`
 - R2 sync from the page (Gherkin "Sync from the page") ->
   `test_pressing_sync_runs_a_real_sync_and_shows_progress_then_the_report`,
@@ -88,7 +88,7 @@ FakeCanvas; the scheduler lock lives in a throwaway home.
   `test_the_first_visit_opens_the_wizard`, `test_a_connected_user_gets_the_course_list`,
   `test_someone_who_disconnected_keeps_their_course_list`, `test_the_public_demo_never_opens_the_wizard`;
   steps: `test_every_step_lists_all_steps_and_marks_where_you_are`,
-  `test_the_welcome_step_says_what_bard_saves_and_that_it_stays_here`,
+  `test_the_welcome_step_says_what_canvas_getter_saves_and_that_it_stays_here`,
   `test_the_setup_tab_shows_each_step_and_what_is_set_now`;
   scan once: `test_connecting_starts_the_course_scan_and_lands_on_terms`,
   `test_the_scan_is_saved_and_a_restarted_page_shows_it_without_scanning_again`,
@@ -129,28 +129,28 @@ FakeCanvas; the scheduler lock lives in a throwaway home.
   `test_the_ocr_off_reason_points_to_the_setup_page_first`;
   safe: `test_settings_actions_need_the_csrf_token_and_this_site`, `test_an_unknown_kind_is_refused`,
   `test_the_public_demo_has_no_settings_actions`, `test_the_settings_script_writes_text_never_html`,
-  `test_status_checks_look_on_disk_only`; `bard setup` keeping the schedule:
+  `test_status_checks_look_on_disk_only`; `canvas-getter setup` keeping the schedule:
   `test_running_setup_again_keeps_the_saved_schedule_and_settings` (test_s3_14_setup.py).
 - R7 launcher and idle shutdown (#132, `test_s3_10_launcher.py`) -> idle:
   `test_with_no_heartbeat_the_server_stops_by_itself`,
   `test_heartbeats_keep_it_running_and_it_stops_once_they_stop`,
   `test_it_never_stops_while_a_sync_a_scan_or_a_download_runs` (3 cases),
-  `test_bard_web_and_the_public_demo_never_stop_by_themselves`,
+  `test_canvas_getter_web_and_the_public_demo_never_stop_by_themselves`,
   `test_pages_of_a_server_that_stops_when_idle_send_heartbeats`,
   `test_a_heartbeat_resets_the_clock_and_needs_the_secret`,
   `test_the_heartbeat_script_stops_after_the_idle_time_without_activity`; launcher:
   `test_the_launcher_starts_the_page_opens_the_browser_and_cleans_up`,
   `test_a_second_launch_only_opens_the_browser_to_the_running_page`, `test_a_stale_state_file_is_replaced`,
   `test_a_page_for_another_archive_is_not_reused`, `test_a_damaged_state_file_counts_as_not_running`,
-  `test_bard_launch_is_an_installed_command`, `test_a_windowed_app_logs_to_a_file_instead_of_a_missing_console`,
+  `test_canvas_getter_launch_is_an_installed_command`, `test_a_windowed_app_logs_to_a_file_instead_of_a_missing_console`,
   `test_main_uses_the_users_archive`.
 - R8 installers (#132, `test_s3_10_installers.py`) -> scheduled command:
-  `test_a_python_install_is_scheduled_as_python_dash_m_bard`,
+  `test_a_python_install_is_scheduled_as_python_dash_m_canvas_getter`,
   `test_the_installed_app_is_scheduled_as_the_program_itself`,
   `test_every_scheduler_uses_the_same_command` (2 cases); entry point:
   `test_the_app_runs_a_command_it_is_given`, `test_the_app_with_no_command_opens_the_page`,
-  `test_the_app_opens_the_same_archive_as_python_dash_m_bard`,
-  `test_the_app_honors_bard_home_and_bard_config`, `test_the_launcher_and_the_cli_use_the_same_defaults`;
+  `test_the_app_opens_the_same_archive_as_python_dash_m_canvas_getter`,
+  `test_the_app_honors_canvas_getter_home_and_canvas_getter_config`, `test_the_launcher_and_the_cli_use_the_same_defaults`;
   build files: `test_pyinstaller_is_a_build_only_extra`, `test_the_bundle_has_search_by_meaning_and_leaves_out_ocr`,
   `test_search_by_meaning_is_a_main_dependency`,
   `test_the_windows_installer_is_per_user_with_a_desktop_shortcut`,
@@ -160,7 +160,7 @@ FakeCanvas; the scheduler lock lives in a throwaway home.
   `test_without_a_desktop_folder_only_the_menu_entry_is_written`,
   `test_an_incomplete_download_is_refused_plainly`,
   `test_remove_deletes_the_app_and_shortcuts_but_keeps_the_archive`,
-  `test_remove_refuses_a_folder_not_named_bard_app`. SIGTERM: `test_main_uses_the_users_archive`
+  `test_remove_refuses_a_folder_not_named_canvas_getter_app`. SIGTERM: `test_main_uses_the_users_archive`
   (test_s3_10_launcher.py). Not-connected schedule text on the page:
   `test_not_connected_the_page_points_to_connect_and_the_cli_to_the_command` (test_s3_10_web_setup.py).
 - R9 everything is expected (#132, `test_s3_10_setup_fixes.py`) -> Connect:
@@ -187,7 +187,7 @@ FakeCanvas; the scheduler lock lives in a throwaway home.
   `test_the_file_manager_is_started_with_the_folder_as_one_argument` (2 cases); course list:
   `test_the_course_list_shows_names_where_files_are_and_when_each_was_synced`; key banner:
   `test_a_key_that_stops_working_shows_a_banner_until_reconnecting`; closed tab and address:
-  `test_a_tab_left_open_says_bard_closed_instead_of_a_browser_error`,
+  `test_a_tab_left_open_says_canvas_getter_closed_instead_of_a_browser_error`,
   `test_the_launcher_reuses_the_same_address_so_bookmarks_keep_working`,
   `test_a_taken_port_gets_a_new_one_but_keeps_the_secret`,
   `test_a_damaged_address_file_gets_a_fresh_secret` (2 cases); demo:
@@ -216,7 +216,7 @@ FakeCanvas; the scheduler lock lives in a throwaway home.
   the computer's folder window, the shortcut and the demo. The folder window itself (zenity,
   kdialog, osascript, PowerShell) is replaced in the tests and needs a try on each system.
 - By hand on Linux: build, unpack and install into temp folders, launch with a temporary HOME:
-  health answers for `$HOME/BARD`, the first page is the welcome step, SIGTERM removes the state file.
+  health answers for `$HOME/Canvas Getter`, the first page is the welcome step, SIGTERM removes the state file.
 - Windows and macOS installers: only built in CI, not run by hand yet.
 - Demo, by hand: `deploy/demo_first_setup.py` runs the page against the fake Canvas in a
   throwaway home that starts not connected. Its paced first sync (all current courses, 46

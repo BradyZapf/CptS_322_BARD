@@ -26,15 +26,15 @@ index, which S3-07 export, S3-08 MCP and S3-13 semantic search read like any oth
 
 ## Rules (from the mission)
 
-- OCR runs on the user's computer only. No cloud OCR service: BARD sends nothing anywhere
+- OCR runs on the user's computer only. No cloud OCR service: Canvas Getter sends nothing anywhere
   (rule 2), and no network call during a sync or a search (rule 6, NFR-02).
 - OCR reads text that is already on the page. It writes nothing of its own, so it fits rule 4
-  ("BARD does not answer questions or write text"). The model can misread a word as another
+  ("Canvas Getter does not answer questions or write text"). The model can misread a word as another
   real word, so every OCR .md keeps the line saying it may contain mistakes (team, 2026-12-06).
-- The model is downloaded once, only by `bard ocr download`, never during a sync or a search
+- The model is downloaded once, only by `canvas-getter ocr download`, never during a sync or a search
   (rule 6). The model's revision is pinned in `ocr.py`.
-- OCR is optional to install: `pip install .[ocr]`, then `bard ocr download`. Without them,
-  BARD works exactly as today. Nothing installs or downloads OCR on its own (#130).
+- OCR is optional to install: `pip install .[ocr]`, then `canvas-getter ocr download`. Without them,
+  Canvas Getter works exactly as today. Nothing installs or downloads OCR on its own (#130).
 - Tests use hand-made scans only, never real coursework (rule 7).
 
 ## S3-12a Choose the OCR engine (spike)
@@ -91,10 +91,10 @@ index, which S3-07 export, S3-08 MCP and S3-13 semantic search read like any oth
   existing S2-11 test passes unchanged
 - When OCR is turned on (S3-12f) but not installed, or the model is not downloaded, a scan's reason is the S2-11 reason
   followed by how to turn OCR on ("no text found, probably a scan; OCR is not installed, see
-  `pip install ".[ocr]"`, then `bard ocr download`", or "...; the OCR model is not downloaded
-  yet, run `bard ocr download` once"). Finding OCR loads nothing: it checks the packages import
+  `pip install ".[ocr]"`, then `canvas-getter ocr download`", or "...; the OCR model is not downloaded
+  yet, run `canvas-getter ocr download` once"). Finding OCR loads nothing: it checks the packages import
   and the model is on disk
-- `bard ocr download` downloads the model, then reads a drawn check image with it, and says in
+- `canvas-getter ocr download` downloads the model, then reads a drawn check image with it, and says in
   plain words if either step fails
 - On a later sync, an unchanged scan that already has an OCR .md is not OCR'd again, keeps its
   `saved` status and OCR reason, and its .md is not rewritten (same idea as S2-10, NFR-03)
@@ -141,7 +141,7 @@ index, which S3-07 export, S3-08 MCP and S3-13 semantic search read like any oth
 - Tests that need the real model skip with a clear reason when it is not installed (the reason
   is on conftest.py's skip allowlist)
 - CI installs OCR and the model on all three systems, and the real-model tests run and pass on
-  each; there a missing model fails them (`BARD_REQUIRE_OCR=1`) instead of skipping
+  each; there a missing model fails them (`CANVAS_GETTER_REQUIRE_OCR=1`) instead of skipping
 - The public demo image (#99) builds its demo archive with OCR, and its smoke test finds a phrase
   that is only in a scanned demo file
 
@@ -154,21 +154,21 @@ asked for it, even on a computer that has OCR installed.
 
 - A saved setting `ocr`, kept with the other sync choices in the config file, is off by default.
   Anything other than `true` there means off
-- `bard ocr on` / `bard ocr off` change it and keep the token and other choices; `bard ocr status`
+- `canvas-getter ocr on` / `canvas-getter ocr off` change it and keep the token and other choices; `canvas-getter ocr status`
   says which it is. Installing OCR never turns it on. Turning it on installs and downloads nothing: if the extra or the model is
   missing, it says how to get them. Without a connection it saves nothing and says why
 - A sync runs OCR only when the setting is on and the engine is installed. With it off, the
   engine is never looked for or called, even when installed
-- `bard sync --ocr` / `--no-ocr` override the setting for that one sync (also with `--quiet`, the
+- `canvas-getter sync --ocr` / `--no-ocr` override the setting for that one sync (also with `--quiet`, the
   scheduled sync) and do not change it
 - The web page's Sync button follows the saved setting
 - With OCR off, a scan is `unreadable` (a mixed PDF: saved with "pages not read") with the S2-11
-  reason followed by "OCR is turned off, turn it on with `bard ocr on` (or `bard sync --ocr` for
+  reason followed by "OCR is turned off, turn it on with `canvas-getter ocr on` (or `canvas-getter sync --ocr` for
   one sync); not recommended on laptops: it is slow and keeps the CPU busy", and the coverage
-  report lists it. `bard ocr on` and the `--help` text say the same about laptops
+  report lists it. `canvas-getter ocr on` and the `--help` text say the same about laptops
 - A later sync with OCR on reads the scans (and images) skipped while it was off, even though the
   files are unchanged, with no full re-sync and no new download; they are then searchable
-- Saving choices again (`bard setup`, the web Setup page) keeps the OCR setting
+- Saving choices again (`canvas-getter setup`, the web Setup page) keeps the OCR setting
 - #132: the Setup page's Settings step explains OCR for a student who is not technical (why it
   is valuable, when to consider it, the cost, that it is experimental) with a Read more link
   to the README's "Reading scanned files (OCR)" section, then the download (size first) and the

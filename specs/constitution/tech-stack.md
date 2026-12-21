@@ -22,7 +22,7 @@ To change a choice, open an issue labelled `decision` first.
 ## Layout
 
 ```
-code/backend/src/bard/   the package: one file per class in the class diagram
+code/backend/src/canvas_getter/   the package: one file per class in the class diagram
 code/backend/tests/      one test file per story, named after its spec folder
 code/frontend/           the web page (later)
 features/                Gherkin behaviour specs, tagged @FR-nn @S1-nn

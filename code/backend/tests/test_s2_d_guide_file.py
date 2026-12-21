@@ -6,13 +6,12 @@ token is really in play and the call in sync.py is really exercised: remove it a
 
 import os
 
-from bard_web.archive import course_folders
-
-from bard import ai_guide
-from bard.ai_connector import AiConnector
-from bard.models import OCR_HEADER, FileStatus
-from bard.search_index import SearchIndex
-from bard.sync import SyncCoursework
+from canvas_getter import ai_guide
+from canvas_getter.ai_connector import AiConnector
+from canvas_getter.models import OCR_HEADER, FileStatus
+from canvas_getter.search_index import SearchIndex
+from canvas_getter.sync import SyncCoursework
+from canvas_getter.web.archive import course_folders
 from fakes import TOKEN, FakeCanvas, text_pdf
 
 GUIDE = ai_guide.GUIDE_NAME
@@ -153,9 +152,9 @@ def test_the_product_name_comes_from_one_constant(monkeypatch):
     monkeypatch.setattr(ai_guide, "PRODUCT_NAME", "Some Other Name")
     text = ai_guide.guide_text()
     assert "Some Other Name" in text
-    # BARD_HOME, ~/BARD and the repo URL are the folder setting, default folder and repo name
-    rest = text.replace("BARD_HOME", "").replace("~/BARD", "").replace(ai_guide.PROJECT_URL, "")
-    assert "BARD" not in rest
+    # CANVAS_GETTER_HOME, ~/Canvas Getter and the repo URL are the folder setting, default folder and repo name
+    rest = text.replace("CANVAS_GETTER_HOME", "").replace("~/Canvas Getter", "").replace(ai_guide.PROJECT_URL, "")
+    assert "Canvas Getter" not in rest
 
 
 def test_an_unchanged_guide_is_not_rewritten(archive):
@@ -206,7 +205,7 @@ def test_the_guide_is_not_a_course_or_a_search_result(archive):
 
 
 def test_a_guide_that_cannot_be_written_does_not_undo_the_sync(archive, monkeypatch):
-    from bard import sync as sync_module
+    from canvas_getter import sync as sync_module
 
     def broken(archive_dir):
         raise OSError("read-only folder")
@@ -229,7 +228,7 @@ def test_user_facing_docs_do_not_promise_that_nothing_leaves_the_computer():
 
     root = Path(__file__).resolve().parents[3]
     pages = [root / "README.md", root / "GETTING_STARTED.md",
-             *(root / "code/frontend/src/bard_web/templates").glob("*.html")]
+             *(root / "code/backend/src/canvas_getter/web/templates").glob("*.html")]
     for page in pages:
         text = " ".join(page.read_text(encoding="utf-8").lower().split())
         for claim in ("nothing leaves", "everything stays on", "never leaves your"):

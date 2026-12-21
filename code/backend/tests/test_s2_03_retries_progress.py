@@ -10,8 +10,8 @@ import pytest
 import requests
 import responses
 
-from bard import canvas_connection, cli
-from bard.canvas_connection import (
+from canvas_getter import canvas_connection, cli
+from canvas_getter.canvas_connection import (
     LOW_QUOTA,
     QUOTA_HEADER,
     QUOTA_LEAK_PER_SECOND,
@@ -20,8 +20,8 @@ from bard.canvas_connection import (
     CanvasConnection,
     CanvasUnreachable,
 )
-from bard.sync import GIVE_UP_AFTER, SyncCoursework
-from bard.sync_progress import SyncProgress
+from canvas_getter.sync import GIVE_UP_AFTER, SyncCoursework
+from canvas_getter.sync_progress import SyncProgress
 from fakes import TOKEN, URL, FakeConnection, assignment, course, pdf
 from test_s1_02b_course_contents import serve_course
 

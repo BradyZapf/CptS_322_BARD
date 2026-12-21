@@ -17,11 +17,11 @@ from pathlib import Path
 
 import pytest
 import requests
-from bard_web import extras
-from bard_web.server import WebServer
 
-from bard import cli, last_sync, schedule
-from bard.user import User
+from canvas_getter import cli, last_sync, schedule
+from canvas_getter.user import User
+from canvas_getter.web import extras
+from canvas_getter.web.server import WebServer
 from fakes import TOKEN, URL, FakeCanvas, text_pdf
 
 WAIT = 30
@@ -38,7 +38,7 @@ def nothing_real(tmp_path, monkeypatch):
 
 @pytest.fixture
 def user(tmp_path) -> User:
-    return User(tmp_path / "BARD", tmp_path / "cfg" / "config.json")
+    return User(tmp_path / "Canvas Getter", tmp_path / "cfg" / "config.json")
 
 
 @pytest.fixture
@@ -189,7 +189,7 @@ def test_a_failure_after_this_pages_own_sync_still_shows(connected_user):
 def test_this_pages_own_failed_sync_is_not_said_twice(connected_user, monkeypatch):
     def offline(self):
         raise requests.ConnectionError("no internet")
-    monkeypatch.setattr("bard.canvas_connection.CanvasConnection.verify_token", offline)
+    monkeypatch.setattr("canvas_getter.canvas_connection.CanvasConnection.verify_token", offline)
     server, client = _server(connected_user)
     _post(server, client, "sync")
     assert server.sync_job.wait(WAIT)
@@ -224,7 +224,7 @@ def test_every_sync_records_how_it_ended_and_nothing_private(connected_user, mon
 
     def offline(self):
         raise requests.ConnectionError("no internet")
-    monkeypatch.setattr("bard.canvas_connection.CanvasConnection.verify_token", offline)
+    monkeypatch.setattr("canvas_getter.canvas_connection.CanvasConnection.verify_token", offline)
     with pytest.raises(requests.ConnectionError):
         cli.run_sync(connected_user)
     assert last_sync.read(connected_user.config_file).state == last_sync.FAILED

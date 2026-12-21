@@ -58,7 +58,7 @@ pay the model's first-run cost.
 | Time per page (warm) | **0.3 to 1.6 s** | **10 to 30 s**, up to 55 s for the 2-page file (see below) |
 | Extra install from pip | about 24 MB (`pytesseract` 56 KB, `pypdfium2` 8 MB, Pillow 16 MB) | about 280 MB (OpenCV 113 MB, ONNX Runtime 54 MB, NumPy 56 MB, RapidOCR and its models 32 MB, ...) |
 | Separate install | Yes, on every system (below). Its own size was not measured here | None |
-| Works offline | Yes | Yes: tested with the network blocked. Its config lists download links for other models, but the default models ship inside the package. Switching models would download from modelscope.cn, so BARD must stick to the bundled ones |
+| Works offline | Yes | Yes: tested with the network blocked. Its config lists download links for other models, but the default models ship inside the package. Switching models would download from modelscope.cn, so Canvas Getter must stick to the bundled ones |
 | CI and Docker (#99) | An `apt-get install tesseract-ocr` step | Nothing extra |
 
 **About the timings:**
@@ -104,7 +104,7 @@ Tesseract then refused to run.
 - it reads columns in the right order
 - it adds about 24 MB from pip instead of about 280 MB
 
-With the default (no OCR), BARD still installs with pip alone, so NFR-07 is kept. OCR is the opt-in
+With the default (no OCR), Canvas Getter still installs with pip alone, so NFR-07 is kept. OCR is the opt-in
 that needs the extra step.
 
 The case for RapidOCR is "no separate install, and better on bad photocopies". If the team
@@ -159,9 +159,9 @@ What it confirms and what is new:
 ### Team decision (2026-11-30)
 
 - **Both engines, side by side.** Each page is read by Tesseract and RapidOCR at the same time,
-  and BARD keeps the text with more real words. A tie goes to Tesseract. This uses each engine's
+  and Canvas Getter keeps the text with more real words. A tie goes to Tesseract. This uses each engine's
   strength: RapidOCR wins photos, bad photocopies and numbered lists (more words), and Tesseract
-  wins two-column pages (same words, right order). If only one engine works, BARD uses that one.
+  wins two-column pages (same words, right order). If only one engine works, Canvas Getter uses that one.
 - **The cost, accepted:** a page takes as long as the slower engine (RapidOCR: 1 to 30 s a page,
   depending on the machine), and the `[ocr]` extra is about 300 MB from pip plus the Tesseract
   program.
@@ -186,7 +186,7 @@ pages: Xiaomi-OCR-0 87.5% word F1, GLM-OCR 88.7%, RapidOCR 59.4%, Tesseract abou
 - **Accurate over fast:** about 20 to 45 s a page on a laptop CPU and about 4.5 GB of memory
   while reading. The time limit goes to **1800 s** per file.
 - **torch is approved** as part of the `[ocr]` extra, and so is a **one-time model download**
-  (about 1.7 GB) by `bard ocr download`, never during a sync.
+  (about 1.7 GB) by `canvas-getter ocr download`, never during a sync.
 - **On by default** once installed: no opt-in or quality setting.
 - The demo archive is built with OCR in the Dockerfile's first stage; the image Railway runs
   carries neither torch nor the model.

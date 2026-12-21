@@ -2,7 +2,7 @@
 
 **Covers:** FR-02, FR-04
 
-**User story.** As a student, I want BARD to download everything I can see in Canvas and to tell me what is new and what is missing, so that I can trust my archive is the whole course, and when it is not, I know where to look in Canvas myself.
+**User story.** As a student, I want Canvas Getter to download everything I can see in Canvas and to tell me what is new and what is missing, so that I can trust my archive is the whole course, and when it is not, I know where to look in Canvas myself.
 
 **Gherkin:** `features/complete_download_of_a_course.feature`, `features/files_linked_inside_a_course.feature`, `features/coverage_report.feature`
 
@@ -53,7 +53,7 @@ Blocked and locked are the instructor's choice, so the report counts them as nor
 
 ### While the sync runs
 
-- While `python -m bard sync` runs, the terminal shows which course it is on, each part of the course as it is read (files, modules, assignments, pages, announcements), and each file as it is downloaded
+- While `python -m canvas_getter sync` runs, the terminal shows which course it is on, each part of the course as it is read (files, modules, assignments, pages, announcements), and each file as it is downloaded
 - A running count of saved, unchanged and failed files is shown; unchanged files are counted and not listed one by one
 - A file that is skipped or fails is shown at once, with its reason
 - The progress is printed separately from the final report, so saving the report to a file does not include the progress lines, and the report is still printed at the end

@@ -3,11 +3,11 @@
 
 from datetime import datetime, timedelta, timezone
 
-from bard import cli
-from bard.coverage_report import BLOCKED_IS_NORMAL, Outcome, build_coverage, render
-from bard.models import Course, CourseFile, FileStatus, Page
-from bard.sync import SyncCoursework
-from bard.user import User
+from canvas_getter import cli
+from canvas_getter.coverage_report import BLOCKED_IS_NORMAL, Outcome, build_coverage, render
+from canvas_getter.models import Course, CourseFile, FileStatus, Page
+from canvas_getter.sync import SyncCoursework
+from canvas_getter.user import User
 from fakes import FakeConnection, assignment, course, pdf, seen, text_pdf
 
 
@@ -149,7 +149,7 @@ def test_a_part_that_kept_failing_is_an_error_with_its_reason():
 def test_a_course_refused_as_a_whole_is_one_row_marked_not_accessible(archive):
     class Refusing(FakeConnection):
         def get_course_items(self, c):
-            from bard.canvas_connection import NotAvailable
+            from canvas_getter.canvas_connection import NotAvailable
             raise NotAvailable("forbidden by the instructor (403)")
 
     report = SyncCoursework(Refusing({"c1": []}), archive).sync()
@@ -195,7 +195,7 @@ def test_the_sync_hands_its_courses_to_the_report(archive):
 
 
 def _cli_user(tmp_path, monkeypatch, connection):
-    user = User(tmp_path / "BARD", tmp_path / "cfg" / "config.json")
+    user = User(tmp_path / "Canvas Getter", tmp_path / "cfg" / "config.json")
     monkeypatch.setattr(user, "load_connection", lambda: connection)
     monkeypatch.setattr(cli, "User", lambda: user)
 
@@ -246,8 +246,8 @@ def _course_with(*items):
 import pytest  # noqa: E402
 import responses  # noqa: E402
 
-from bard import canvas_connection  # noqa: E402
-from bard.canvas_connection import CanvasConnection, CanvasUnreachable, NotAvailable  # noqa: E402
+from canvas_getter import canvas_connection  # noqa: E402
+from canvas_getter.canvas_connection import CanvasConnection, CanvasUnreachable, NotAvailable  # noqa: E402
 from fakes import TOKEN, URL, canvas_json_file, canvas_json_module_item, canvas_json_page  # noqa: E402
 from test_s2_02_modules_files_fallback import BLOCKED, serve  # noqa: E402
 

@@ -4,14 +4,14 @@ Gherkin: features/exporting_part_of_the_archive.feature
 
 Covers the backend Exporter and the web export UI:
 
-  Backend (bard.exporter.Exporter)
+  Backend (canvas_getter.exporter.Exporter)
     - one document from a selection, each item a section with title/type/date/link
     - the size is known before copying (item_size, Selection.total_size)
     - over the limit: export() raises SelectionTooLarge; export_parts() splits into numbered parts
     - the assignment shortcut pre-fills description + same-module pages + matching announcements
     - classmates' replies stay behind a seam (off by default, no effect yet)
 
-  Web UI (bard_web.export + the export routes)
+  Web UI (canvas_getter.web.export + the export routes)
     - an "Export this course" link on the course page
     - the export builder lists items with sizes and a running total
     - the document route returns Markdown; ?download=1 sets Content-Disposition: attachment
@@ -27,8 +27,8 @@ from datetime import datetime, timezone
 
 import pytest
 
-from bard.exporter import Exporter, Selection, SelectionTooLarge
-from bard.models import Announcement, Assignment, Course, Module, ModuleItem, Page
+from canvas_getter.exporter import Exporter, Selection, SelectionTooLarge
+from canvas_getter.models import Announcement, Assignment, Course, Module, ModuleItem, Page
 
 UTC = timezone.utc
 
@@ -259,12 +259,12 @@ def test_selection_dataclass_defaults_are_independent():
 
 
 # ===========================================================================
-# Web UI: the export routes and bard_web.export
+# Web UI: the export routes and canvas_getter.web.export
 # ===========================================================================
 
 def _make_server(tmp_path):
-    from bard_web.server import WebServer
-    storage = tmp_path / "BARD"
+    from canvas_getter.web.server import WebServer
+    storage = tmp_path / "Canvas Getter"
     storage.mkdir()
     server = WebServer(storage)
     return server, server.app.test_client()
@@ -288,11 +288,11 @@ def _populate(storage, course_code="CSCI-101"):
         "# Exam moved\n\nThe exam is now Friday.\n", encoding="utf-8")
 
 
-# ---- bard_web.export ------------------------------------------------------
+# ---- canvas_getter.web.export ------------------------------------------------------
 
 def test_course_items_reads_exportable_items_with_sizes(tmp_path):
-    from bard_web.export import course_items
-    storage = tmp_path / "BARD"
+    from canvas_getter.web.export import course_items
+    storage = tmp_path / "Canvas Getter"
     storage.mkdir()
     _populate(storage)
     rows = course_items(storage, "CSCI-101")
@@ -302,8 +302,8 @@ def test_course_items_reads_exportable_items_with_sizes(tmp_path):
 
 
 def test_build_document_whole_course_includes_every_item(tmp_path):
-    from bard_web.export import build_document
-    storage = tmp_path / "BARD"
+    from canvas_getter.web.export import build_document
+    storage = tmp_path / "Canvas Getter"
     storage.mkdir()
     _populate(storage)
     parts = build_document(storage, "CSCI-101", chosen=set())
@@ -314,8 +314,8 @@ def test_build_document_whole_course_includes_every_item(tmp_path):
 
 
 def test_build_document_honours_the_selection(tmp_path):
-    from bard_web.export import build_document
-    storage = tmp_path / "BARD"
+    from canvas_getter.web.export import build_document
+    storage = tmp_path / "Canvas Getter"
     storage.mkdir()
     _populate(storage)
     chosen = {"CSCI-101/pages/Welcome-7.md"}
@@ -326,8 +326,8 @@ def test_build_document_honours_the_selection(tmp_path):
 
 def test_build_document_includes_item_title_and_metadata(tmp_path):
     # The section carries the item's own # Title (from to_text) plus the export metadata header.
-    from bard_web.export import build_document
-    storage = tmp_path / "BARD"
+    from canvas_getter.web.export import build_document
+    storage = tmp_path / "Canvas Getter"
     storage.mkdir()
     _populate(storage)
     doc = "\n".join(build_document(storage, "CSCI-101", {"CSCI-101/pages/Welcome-7.md"}))
@@ -448,7 +448,7 @@ def test_export_document_write_method_is_refused(tmp_path):
 def test_exported_assignment_keeps_its_real_due_date_and_points(tmp_path):
     """The saved .md already carries 'Due:' and 'Points:'; the export must read them back, not
     write a second 'Due: no due date / Points: None' header above the real one."""
-    from bard_web.export import build_document
+    from canvas_getter.web.export import build_document
     base = tmp_path / "CSCI-101" / "assignments"
     base.mkdir(parents=True)
     (base / "Homework 2-6001.md").write_text(

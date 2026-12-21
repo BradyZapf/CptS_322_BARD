@@ -6,7 +6,7 @@ connected; Terms' one way forward saves; Settings has one Save that stays; the f
 sync stays with a "Setup complete" summary), nothing happens out of nowhere (a progress bar, the
 search helper says what it is, the demo's sync takes visible time), OCR offers nothing it cannot
 do, the Connect page is written for someone who never heard of a token, and the address and the
-"BARD has closed" message survive between launches. Canvas is the hand-written FakeCanvas; the
+"Canvas Getter has closed" message survive between launches. Canvas is the hand-written FakeCanvas; the
 scheduler and the file manager are recorders.
 """
 
@@ -21,18 +21,18 @@ import time
 from pathlib import Path
 
 import pytest
-from bard_web import extras, launcher
-from bard_web.server import WebServer
-from bard_web.sync_job import SyncJob
 
-from bard import cli, ocr, schedule
-from bard.cli import SyncOutcome
-from bard.user import User
+from canvas_getter import cli, ocr, schedule
+from canvas_getter.cli import SyncOutcome
+from canvas_getter.user import User
+from canvas_getter.web import extras, launcher
+from canvas_getter.web.server import WebServer
+from canvas_getter.web.sync_job import SyncJob
 from fakes import TOKEN, URL, FakeCanvas, text_pdf
 
 WAIT = 30
 ROOT = Path(__file__).resolve().parents[3]
-STATIC = ROOT / "code" / "frontend" / "src" / "bard_web" / "static"
+STATIC = ROOT / "code" / "backend" / "src" / "canvas_getter" / "web" / "static"
 
 
 @pytest.fixture(autouse=True)
@@ -55,7 +55,7 @@ def no_real_models(monkeypatch):
 
 @pytest.fixture
 def user(tmp_path) -> User:
-    return User(tmp_path / "BARD", tmp_path / "cfg" / "config.json")
+    return User(tmp_path / "Canvas Getter", tmp_path / "cfg" / "config.json")
 
 
 def _server(user: User | None, host: str = "127.0.0.1"):
@@ -114,11 +114,11 @@ def test_connect_is_written_for_someone_who_never_heard_of_a_token(user):
     page = " ".join(_get(server, client, "setup/connect").split())
     assert "access key" in page and "Canvas access key" in page
     assert page.count("&ldquo;token&rdquo;") == 1  # Canvas's word, said once
-    # what it can see, and that BARD only reads
+    # what it can see, and that Canvas Getter only reads
     assert "can see everything you can see in Canvas" in page
-    assert "BARD only <strong>reads</strong>" in page
-    # an end date, and that BARD says when it stops working
-    assert "For the expiry date, pick one" in page and "BARD tells you" in page
+    assert "Canvas Getter only <strong>reads</strong>" in page
+    # an end date, and that Canvas Getter says when it stops working
+    assert "For the expiry date, pick one" in page and "Canvas Getter tells you" in page
     assert "leave the date empty" not in page
     # any Canvas link works
     assert "copy the address from the bar at the top" in page and "Any Canvas page works" in page
@@ -133,7 +133,7 @@ def test_connect_is_written_for_someone_who_never_heard_of_a_token(user):
 def test_the_connect_script_explains_an_empty_address_and_shows_the_address_it_will_use():
     js = (STATIC / "js" / "connect.js").read_text()
     assert "event.preventDefault()" in js and "hint.hidden = false" in js and "input.focus()" in js
-    assert "BARD will use: " in js
+    assert "Canvas Getter will use: " in js
     assert "token.type = show.checked ? 'text' : 'password'" in js
     for unsafe in ("innerHTML", "outerHTML", "insertAdjacentHTML", "document.write", "eval("):
         assert unsafe not in js
@@ -168,7 +168,7 @@ def test_connect_stays_on_connect_says_who_and_says_what_the_helper_download_is(
             assert "Connected to <strong>https://canvas.example.edu</strong> as <strong>Pat Student</strong>" in page
             assert "Next: choose terms" in page
             # the background download is on the page the moment it starts, saying what it is
-            assert "Search by meaning: BARD is downloading a small helper" in page
+            assert "Search by meaning: Canvas Getter is downloading a small helper" in page
             assert "js/settings.js" in page
         finally:
             gate.set()
@@ -277,7 +277,7 @@ def test_the_ocr_download_reports_mb_and_a_web_retry(monkeypatch):
     progress: list[str] = []
     lines: list[str] = []
     assert extras._download_ocr(lines.append, progress.append, every=0.05) is False
-    assert told["again"] == extras.RETRY_BUTTON and "bard ocr download" not in lines[-1]
+    assert told["again"] == extras.RETRY_BUTTON and "canvas-getter ocr download" not in lines[-1]
     assert any(p.startswith("300 of about 1700 MB") for p in progress)
     assert progress[-1] == ""  # cleared when it ends
 
@@ -391,7 +391,7 @@ def test_open_folder_opens_only_the_archive_folder(user):
     resp = _post(server, client, "open-folder", {"then": "first-sync", "path": "/etc"})
     assert resp.headers["Location"].endswith("/setup/first-sync?folder=opened#setup-complete")
     assert server.opened == [user.storage_path]  # type: ignore[attr-defined]
-    assert "Your BARD folder is open in a new window." in _get(server, client, "setup/first-sync?folder=opened")
+    assert "Your Canvas Getter folder is open in a new window." in _get(server, client, "setup/first-sync?folder=opened")
     resp = _post(server, client, "open-folder")
     assert resp.headers["Location"].endswith(f"/{server.secret}/?folder=opened")
     # it needs the CSRF token, and the public demo has none
@@ -414,12 +414,12 @@ def test_a_failed_open_says_so(user):
 @pytest.mark.parametrize("platform, expected", [("linux", ["xdg-open"]), ("darwin", ["open"])])
 def test_the_file_manager_is_started_with_the_folder_as_one_argument(monkeypatch, tmp_path,
                                                                     platform, expected):
-    from bard_web import server as server_module
+    from canvas_getter.web import server as server_module
     started: list[list[str]] = []
     monkeypatch.setattr(server_module.sys, "platform", platform)
     monkeypatch.setattr(server_module.subprocess, "Popen", lambda args: started.append(args))
-    assert server_module.open_in_file_manager(tmp_path / "my BARD; rm -rf") is True
-    assert started == [expected + [str(tmp_path / "my BARD; rm -rf")]]
+    assert server_module.open_in_file_manager(tmp_path / "my Canvas Getter; rm -rf") is True
+    assert started == [expected + [str(tmp_path / "my Canvas Getter; rm -rf")]]
 
     def missing(args):
         raise FileNotFoundError("xdg-open")
@@ -463,12 +463,12 @@ def test_a_key_that_stops_working_shows_a_banner_until_reconnecting(user):
     assert "stopped working" not in _get(server, client, "setup")
 
 
-# ------------------------------------------------------------------ BARD closed; same address
+# ------------------------------------------------------------------ Canvas Getter closed; same address
 
 
-def test_a_tab_left_open_says_bard_closed_instead_of_a_browser_error():
+def test_a_tab_left_open_says_canvas_getter_closed_instead_of_a_browser_error():
     js = (STATIC / "js" / "heartbeat.js").read_text()
-    assert "'BARD closed after ' + minutes" in js and "Open it again from the BARD shortcut" in js
+    assert "'Canvas Getter closed after ' + minutes" in js and "Open it again from the Canvas Getter shortcut" in js
     assert "failures >= 2" in js  # one lost answer is not enough
     assert "if (wasQuiet) { beat(); }" in js  # checks as soon as someone comes back
     assert "textContent" in js and "innerHTML" not in js and "style=" not in js
@@ -496,7 +496,7 @@ def _launch_once(user: User) -> WebServer:
 
 @pytest.fixture
 def launch_user(tmp_path) -> User:
-    u = User(tmp_path / "BARD", tmp_path / "cfg" / "config.json")
+    u = User(tmp_path / "Canvas Getter", tmp_path / "cfg" / "config.json")
     u.storage_path.mkdir(parents=True)
     return u
 
@@ -574,7 +574,7 @@ def test_the_installers_build_for_intel_macs_too_with_distinct_names():
     names = [line.split(":", 1)[1].strip() for line in flow.splitlines()
              if line.strip().startswith("artifact:")]
     assert len(names) == len(set(names)) == 4
-    assert "BARD-macOS-apple-chip" in names and "BARD-macOS-intel" in names
+    assert "CanvasGetter-macOS-apple-chip" in names and "CanvasGetter-macOS-intel" in names
     assert "name: ${{ matrix.artifact }}" in flow
 
 

@@ -11,15 +11,15 @@ import pytest
 import responses
 from responses import matchers
 
-from bard import canvas_connection
-from bard.canvas_connection import (
+from canvas_getter import canvas_connection
+from canvas_getter.canvas_connection import (
     ANNOUNCEMENTS_FROM,
     ANNOUNCEMENTS_TO,
     CanvasConnection,
     TokenRejected,
 )
-from bard.models import Announcement, Assignment, CourseFile, Page, Submission
-from bard.sync import SyncCoursework
+from canvas_getter.models import Announcement, Assignment, CourseFile, Page, Submission
+from canvas_getter.sync import SyncCoursework
 from fakes import (
     TOKEN,
     URL,
@@ -285,7 +285,7 @@ def test_a_busy_canvas_is_retried_so_calls_go_through_the_wrapper():
 
 
 @responses.activate
-def test_a_rejected_token_comes_out_as_bards_own_error():
+def test_a_rejected_token_comes_out_as_canvas_getters_own_error():
     # canvasapi would raise InvalidAccessToken; going through _call makes it TokenRejected.
     c = course(1)
     responses.get(f"{URL}/api/v1/courses/{c.course_id}/assignments", status=401,

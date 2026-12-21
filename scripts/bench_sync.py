@@ -20,8 +20,8 @@ from urllib.parse import urlparse
 
 sys.path.insert(0, str(Path(__file__).parents[1] / "code" / "backend" / "tests"))
 
-from bard.models import CourseFile  # noqa: E402
-from bard.sync import SyncCoursework  # noqa: E402
+from canvas_getter.models import CourseFile  # noqa: E402
+from canvas_getter.sync import SyncCoursework  # noqa: E402
 from fakes import FakeCanvas, text_pdf  # noqa: E402
 
 REQUEST_LATENCY = 0.150
@@ -94,7 +94,7 @@ def run(workers: int) -> None:
 
     CourseFile.extract_text = timed_extract  # type: ignore[method-assign]
     try:
-        with tempfile.TemporaryDirectory(prefix="bard-bench-") as directory:
+        with tempfile.TemporaryDirectory(prefix="canvas-getter-bench-") as directory:
             started = time.perf_counter()
             with canvas:
                 connection = canvas.connection()

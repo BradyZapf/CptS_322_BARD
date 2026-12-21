@@ -1,6 +1,6 @@
 """S3-10 Move off the CLI, slice (f): setup from the web page (NFR-05, FR-02, FR-04).
 Spec: specs/features/S3-10-move-off-cli/ (R3)
-Backend: S3-14 (bard.setup, User.save_choices, bard.schedule), unchanged here.
+Backend: S3-14 (canvas_getter.setup, User.save_choices, canvas_getter.schedule), unchanged here.
 
 The scans here are real: the page runs S3-14's scan against the hand-written FakeCanvas. The
 scheduler is never really changed: its enable/disable functions are replaced by recorders.
@@ -14,13 +14,13 @@ import threading
 from pathlib import Path
 
 import pytest
-from bard_web import setup_job
-from bard_web.server import WebServer
-from bard_web.setup_job import CRASHED, NOT_CONNECTED, SetupJob, size_text, time_text
 
-from bard import cli, schedule, setup
-from bard.models import Course, CourseEstimate
-from bard.user import User
+from canvas_getter import cli, schedule, setup
+from canvas_getter.models import Course, CourseEstimate
+from canvas_getter.user import User
+from canvas_getter.web import setup_job
+from canvas_getter.web.server import WebServer
+from canvas_getter.web.setup_job import CRASHED, NOT_CONNECTED, SetupJob, size_text, time_text
 from fakes import TOKEN, URL, FakeCanvas, text_pdf
 
 WAIT = 30  # seconds; a fake scan takes well under one
@@ -28,7 +28,7 @@ WAIT = 30  # seconds; a fake scan takes well under one
 
 @pytest.fixture(autouse=True)
 def lock_home(tmp_path, monkeypatch):
-    """The scheduler's files live under a throwaway home, never the real ~/.bard."""
+    """The scheduler's files live under a throwaway home, never the real ~/.canvas-getter."""
     home = tmp_path / "home"
     home.mkdir()
     monkeypatch.setattr(schedule, "home_dir", lambda: home)
@@ -37,7 +37,7 @@ def lock_home(tmp_path, monkeypatch):
 
 @pytest.fixture
 def user(tmp_path) -> User:
-    return User(tmp_path / "BARD", tmp_path / "cfg" / "config.json")
+    return User(tmp_path / "Canvas Getter", tmp_path / "cfg" / "config.json")
 
 
 @pytest.fixture
@@ -205,7 +205,7 @@ def test_not_connected_disables_the_scan_and_says_how_to_connect(user):
     server, client = _server(user)
     page = _page(server, client)
     assert "Not connected to Canvas yet." in page and f'href="/{server.secret}/setup/connect"' in page
-    assert "python -m bard connect" not in page  # #132: the page, not the terminal
+    assert "python -m canvas_getter connect" not in page  # #132: the page, not the terminal
     assert '<button type="submit" class="primary" disabled>Scan my courses</button>' in page
     _post(server, client, "scan")  # a forged press still cannot scan
     assert server.setup_job.wait(WAIT)
@@ -437,9 +437,9 @@ def test_not_connected_the_page_points_to_connect_and_the_cli_to_the_command(use
     _post(server, client, "schedule", {"every": "weekly"})  # not connected
     page = _settings(server, client, "?done=schedule")
     assert f'<p class="status-reason" role="status">{NOT_CONNECTED}</p>' in page
-    assert "python -m bard" not in page
+    assert "python -m canvas_getter" not in page
     assert cli.set_schedule(user, "weekly") == 1
-    assert capsys.readouterr().out.strip() == "Not connected yet. Run: python -m bard connect"
+    assert capsys.readouterr().out.strip() == "Not connected yet. Run: python -m canvas_getter connect"
     assert scheduler == []
 
 
@@ -568,7 +568,7 @@ def test_the_header_and_the_sync_page_link_to_setup(user):
 def test_the_scan_never_downloads_a_file(user, monkeypatch):
     # Setup only counts. The one-file speed probe (S3-14) is not offered on the page.
     fetched: list[int] = []
-    from bard.canvas_connection import CanvasConnection
+    from canvas_getter.canvas_connection import CanvasConnection
     real_fetch = CanvasConnection.fetch_file
 
     def recording_fetch(self, file_id):

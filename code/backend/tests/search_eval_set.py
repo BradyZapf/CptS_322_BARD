@@ -13,9 +13,9 @@ from __future__ import annotations
 from dataclasses import dataclass
 from pathlib import Path
 
-from bard.models import Announcement, Assignment, CourseItem, Page
-from bard.search_index import SearchIndex, item_key
-from bard.semantic import Embedder, VectorIndex
+from canvas_getter.models import Announcement, Assignment, CourseItem, Page
+from canvas_getter.search_index import SearchIndex, item_key
+from canvas_getter.semantic import Embedder, VectorIndex
 
 BIO, SWE, HIST = "BIO-110", "CPTS-322", "HIST-105"
 

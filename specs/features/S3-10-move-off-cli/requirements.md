@@ -6,7 +6,7 @@
 see what's due, search, erase) from a graphical interface, so that I can use the app without
 typing commands.
 
-**Gherkin:** `features/using_bard_without_a_terminal.feature`.
+**Gherkin:** `features/using_canvas_getter_without_a_terminal.feature`.
 
 **Decision.** Extend the local web page (it exists and runs on all three OSes) rather than build
 a desktop window. Actions use POST to their own route, guarded as R1 says.
@@ -40,7 +40,7 @@ The issue suggests splitting the story. Each slice is one pull request on top of
   time. It is not the secret, and it is not in any address.
 - When the browser sends an `Origin` header, it must be the page's own origin (403 otherwise).
 - The secret in the address is still required: a request without it is refused.
-- Actions exist only on the user's own page: `bard-web` gives the page the `User` only when it
+- Actions exist only on the user's own page: `canvas-getter-web` gives the page the `User` only when it
   listens on 127.0.0.1. The public demo (another address) gets no user and can only browse;
   its Sync page says syncing is not available, and the action routes answer 404.
 - No response, header or log line from the page contains the Canvas token. The page never
@@ -53,7 +53,7 @@ The issue suggests splitting the story. Each slice is one pull request on top of
 - The header links to a Sync page. Its Sync now button starts a sync with the saved connection
   and the choices from setup (S3-14), and the page shows progress while it runs, then the report
   and the coverage report.
-- The sync is `bard.cli.run_sync`, the function the `sync` command now also uses, so the page
+- The sync is `canvas_getter.cli.run_sync`, the function the `sync` command now also uses, so the page
   shows exactly the report the CLI prints and no logic is copied.
 - The button returns at once (Post/Redirect/Get) and the sync runs in the background. The page
   fetches new progress lines once a second with a same-origin script (`static/js/sync.js`) that
@@ -71,9 +71,9 @@ The issue suggests splitting the story. Each slice is one pull request on top of
 ### R3: Setup from the page (slice f)
 
 - The header links to a Setup page; the Sync page links to it where it mentions the choices.
-  It does what `bard setup` and `bard schedule` do, through the same S3-14 functions
+  It does what `canvas-getter setup` and `canvas-getter schedule` do, through the same S3-14 functions
   (`available_courses`, `scan_courses`, `total_for`, `User.save_choices`) and, for the
-  schedule, `bard.cli.change_schedule`, which the `schedule` command now also uses. No setup
+  schedule, `canvas_getter.cli.change_schedule`, which the `schedule` command now also uses. No setup
   logic is copied into the page.
 - Scan my courses lists every term's courses and counts each one's files and size the way sync
   finds them (S3-14 R1). The scan runs in the background (Post/Redirect/Get): each course
@@ -102,21 +102,21 @@ The issue suggests splitting the story. Each slice is one pull request on top of
 
 ### R4: Connect, disconnect and erase from the page (slices b and e, #132)
 
-- The Setup page says whether BARD is connected, to which Canvas and as whom (the name Canvas
+- The Setup page says whether Canvas Getter is connected, to which Canvas and as whom (the name Canvas
   gave at connect time, saved beside the token; never the token), and links to a Connect page.
   Nothing on the page tells the user to run a command.
 - Connect: the school's Canvas address, a "Get my access key" link that opens
   `<address>/profile/settings` in a new tab, three short steps, and the token in a password
-  box (R9 says how the page words it). It goes through `cli.check_and_save_token`, the function `bard connect` uses: the address
+  box (R9 says how the page words it). It goes through `cli.check_and_save_token`, the function `canvas-getter connect` uses: the address
   is cut down to `https://host` (a bare host name gets https; anything else is refused before
   Canvas is asked), the token is saved only after Canvas accepts it, a failed replace keeps the
   old token, and "could not reach Canvas" (ConnectionError, Timeout) and "did not answer like
   Canvas" (403, 500, ...) never say "rejected" (#17). A replace keeps the saved sync choices.
 - The token is only in the POST body. It is never in an address, a redirect, a log line or a
   page sent back; after a failure the form keeps the address and asks for the token again.
-- Disconnect goes through `cli.remove_token` (what `bard disconnect` says, including the
+- Disconnect goes through `cli.remove_token` (what `canvas-getter disconnect` says, including the
   revoke reminder); the archive is kept.
-- Erase goes through the same checks as `bard erase`: an unsafe folder is refused first, the
+- Erase goes through the same checks as `canvas-getter erase`: an unsafe folder is refused first, the
   page lists what will be deleted (`cli.erase_preview`), nothing happens unless the user types
   yes, and every outcome but "nothing to erase" and "not confirmed" ends with the revoke
   reminder (`cli.erase_confirmed`). A partial erase lists what could not be removed and says
@@ -127,7 +127,7 @@ The issue suggests splitting the story. Each slice is one pull request on top of
 ### R5: First-time setup as a wizard (#132)
 
 - The Setup tab lists six steps, each with what is set now, and every step can be opened again
-  at any time: **Welcome** (what BARD saves and where, and that BARD itself talks only to Canvas),
+  at any time: **Welcome** (what Canvas Getter saves and where, and that Canvas Getter itself talks only to Canvas),
   **Folder** (R11),
   **Connect** (R4), **Terms**, **Settings**, **First sync**. Every step page shows the steps
   with the current one marked, and Back / Next links.
@@ -167,11 +167,11 @@ The issue suggests splitting the story. Each slice is one pull request on top of
 - Settings shows what to download (the parts), automatic sync (R3), OCR, and one quiet line for
   search by meaning.
 - **Search by meaning is always included and always on (#132 revised).** There is no setting
-  for it (no switch on the page, no `SyncChoices.meaning`, no `bard semantic on|off`; an old
+  for it (no switch on the page, no `SyncChoices.meaning`, no `canvas-getter semantic on|off`; an old
   saved `"meaning"` key is ignored). Its model (about 67 MB) downloads by itself, once, in the
   background, as soon as the user has connected: on Connect, and on any setup step while it is
   missing and no download of it ran yet in this page's run (`DownloadJob.start_meaning_if_missing`),
-  with the same function as `bard semantic download`. While it runs the line shows progress
+  with the same function as `canvas-getter semantic download`. While it runs the line shows progress
   ("23 of about 67 MB", from the bytes on disk) and that a sync before it finishes uses keyword
   search. Ready: "Search by meaning: ready." If it fails: the line says syncs still work and
   search finds the exact words until it is downloaded, shows why, and offers **Retry download**
@@ -183,7 +183,7 @@ The issue suggests splitting the story. Each slice is one pull request on top of
   and CPU-heavy, a big first sync can take hours on a laptop), that it is still experimental, and a **Read more** link to the README's "Reading scanned files (OCR)"
   section on GitHub. Then two separate halves:
   - **Download:** a button that says the size first (about 1.7 GB, the one size the page gives)
-    and runs `bard ocr download`'s own function (`ocr.download_and_check`) in the background,
+    and runs `canvas-getter ocr download`'s own function (`ocr.download_and_check`) in the background,
     with live progress in MB and the time left (bytes in the Hugging Face cache, like search by
     meaning's), and a failure that says to click Download again, never a command
     (`static/js/settings.js`, text only).
@@ -192,32 +192,32 @@ The issue suggests splitting the story. Each slice is one pull request on top of
   - Without OCR's Python packages (always so in the installed app, `sys.frozen`) there is no
     download button and no on/off box (409 if either is forced; a saved "on" can still be
     turned off). The page says in one sentence that reading scanned files is not available in
-    this version (or, in a Python install, this copy) of BARD, with a Read more link. It never
+    this version (or, in a Python install, this copy) of Canvas Getter, with a Read more link. It never
     shows terminal or pip steps (#132 walkthrough).
 - OCR's off reason (`ocr.OCR_OFF_HINT`) names the Setup page's Settings step first, and the
   commands second.
-- `bard setup` keeps the saved schedule and OCR setting when it saves.
+- `canvas-getter setup` keeps the saved schedule and OCR setting when it saves.
 
 ### R7: The launcher and idle shutdown (slice a, #132)
 
-- `bard-launch` (a `[project.scripts]` entry; what the installers' desktop shortcut runs): if
-  BARD's page for this archive is already running, it only opens the browser to it; if not, it
+- `canvas-getter-launch` (a `[project.scripts]` entry; what the installers' desktop shortcut runs): if
+  Canvas Getter's page for this archive is already running, it only opens the browser to it; if not, it
   starts the page on 127.0.0.1 on a free port, waits until it answers, and opens the browser.
 - A running page is found through a state file beside the config (`web-<archive hash>.json`:
   port, process id, the address's secret part, archive), owner-only, and trusted only when its
   health address answers with this archive. A stale, damaged or other-archive file is
   replaced. The file is removed when the page stops.
-- The same address every launch (#132), so a bookmark works whenever BARD runs: the port and
+- The same address every launch (#132), so a bookmark works whenever Canvas Getter runs: the port and
   secret are kept in `web-address-<archive hash>.json` beside the config (owner-only, kept when
   the page stops) and reused; a port taken by another program gets a free one and keeps the
   secret. A missing or damaged file gets a new secret.
-- Idle shutdown, only for a page the launcher started (`bard-web` and the public demo never
+- Idle shutdown, only for a page the launcher started (`canvas-getter-web` and the public demo never
   stop by themselves): every open page sends a heartbeat every 30 s while there was mouse,
   keyboard, touch or scroll activity in the last 5 minutes (`static/js/heartbeat.js`); the
-  server stops when no heartbeat came for 5 minutes. So closing every BARD tab, or leaving them
+  server stops when no heartbeat came for 5 minutes. So closing every Canvas Getter tab, or leaving them
   untouched, stops it. It never stops while a sync, a scan or a model download runs, and that
   work counts as activity. A page left open checks as soon as someone uses it again, and if
-  BARD has stopped (two checks with no answer) it covers itself with "BARD has closed": it
+  Canvas Getter has stopped (two checks with no answer) it covers itself with "Canvas Getter has closed": it
   closed after 5 minutes without use, open it again from the shortcut (#132), instead of the
   browser's "This site can't be reached" on the next click. The timings are WebServer arguments, so tests use fractions of a
   second.
@@ -226,27 +226,27 @@ The issue suggests splitting the story. Each slice is one pull request on top of
 
 ### R8: Installers (#132)
 
-- One program per OS, Python bundled, built with PyInstaller (`packaging/bard.spec`, one
+- One program per OS, Python bundled, built with PyInstaller (`packaging/canvas-getter.spec`, one
   folder; `pyinstaller` is the build-only `[build]` extra, never a runtime dependency). Search by
   meaning is bundled (fastembed, ONNX Runtime, NumPy, tokenizers, huggingface_hub, Pillow; about
   120 MB more unpacked); its model is not (setup downloads it, R6). OCR is not bundled
   (PyTorch is gigabytes); the Settings step explains what to do instead. The entry point calls
   `multiprocessing.freeze_support()` so the page's helper process works in the frozen app.
-- Linux: `sh packaging/linux/build.sh` makes `dist/BARD-linux.tar.gz`; its `install.sh` (no
-  sudo) puts the app in `~/.local/share/bard-app`, a menu entry in
+- Linux: `sh packaging/linux/build.sh` makes `dist/CanvasGetter-linux.tar.gz`; its `install.sh` (no
+  sudo) puts the app in `~/.local/share/canvas-getter-app`, a menu entry in
   `~/.local/share/applications` and a shortcut on the Desktop; `install.sh --remove` takes
   them away and keeps the archive and settings. Built and smoke-tested locally.
-- Windows: `BARD-setup.exe` (Inno Setup, `packaging/windows/bard.iss`), per user, no
-  administrator prompt, Start menu entry and desktop shortcut. macOS: `BARD.dmg` holding
-  `BARD.app` (`packaging/macos/build_dmg.sh`), built twice: for Apple chips (`macos-latest`,
-  artifact `BARD-macOS-apple-chip`) and for Intel Macs (`macos-15-intel`, artifact
-  `BARD-macOS-intel`; GitHub retired `macos-13`). Both are built only by
+- Windows: `CanvasGetter-setup.exe` (Inno Setup, `packaging/windows/canvas-getter.iss`), per user, no
+  administrator prompt, Start menu entry and desktop shortcut. macOS: `CanvasGetter.dmg` holding
+  `CanvasGetter.app` (`packaging/macos/build_dmg.sh`), built twice: for Apple chips (`macos-latest`,
+  artifact `CanvasGetter-macOS-apple-chip`) and for Intel Macs (`macos-15-intel`, artifact
+  `CanvasGetter-macOS-intel`; GitHub retired `macos-13`). Both are built only by
   `.github/workflows/installers.yml` (on a `v*` tag or by hand), which also builds and
   smoke-tests Linux and uploads all three. Unsigned: README.md explains the SmartScreen and
   Gatekeeper warnings.
 - The program is the launcher (R7): double-clicked it opens the page for the same archive as
-  `python -m bard` (`~/BARD`, or `BARD_HOME`/`BARD_CONFIG` if set); given a command it runs
-  it, so automatic sync is scheduled as `BARD sync --quiet` (`schedule.sync_arguments`).
+  `python -m canvas_getter` (`~/Canvas Getter`, or `CANVAS_GETTER_HOME`/`CANVAS_GETTER_CONFIG` if set); given a command it runs
+  it, so automatic sync is scheduled as `Canvas Getter sync --quiet` (`schedule.sync_arguments`).
 - A kill or logging out (SIGTERM) stops the page like Ctrl-C, so its state file is removed.
 
 ### R9: Everything is expected (#132, Ryan's try and the first-time student walkthrough)
@@ -256,9 +256,9 @@ No step moves on by itself, and nothing happens out of nowhere without visible f
 - **Connect** stays on Connect after a good key: "Connected to <address> as <name>", a note that
   the course count has started, and Next: choose terms. The page calls the token an **access
   key** ("token", Canvas's word, said once), says that anyone with it can see everything the
-  student can see in Canvas and that BARD only reads, suggests an expiry date (BARD says when it
+  student can see in Canvas and that Canvas Getter only reads, suggests an expiry date (Canvas Getter says when it
   stops working), says to paste any Canvas link from the browser (the address is cut down to its
-  first part; the script shows "BARD will use: ..."), and has "I don't see + New Access Token"
+  first part; the script shows "Canvas Getter will use: ..."), and has "I don't see + New Access Token"
   help (the school turned keys off). "Get my access key" with no address says to paste it first
   and focuses the box instead of doing nothing. A rejected key gets the likely reasons
   (`cli.REJECTED_REASONS`: partly copied, expired or deleted, keys turned off), the same in the
@@ -304,7 +304,7 @@ No step moves on by itself, and nothing happens out of nowhere without visible f
   make an access key, an internet connection.
 - **Automatic sync** says when it runs, the scheduler's own times (every day at 8 AM, or every
   Monday at 8 AM), and what happens when the computer was asleep or off then.
-- **How the last sync ended** is written by every sync (`cli.run_sync`: the page, `bard sync`,
+- **How the last sync ended** is written by every sync (`cli.run_sync`: the page, `canvas-getter sync`,
   the scheduler) to `last-sync.json` beside the config: running, done, failed or key rejected,
   the process id, when it started and ended. Owner-only; never a token, a course or an error
   text. A failure to write it never stops a sync. "Running" with no such process means the sync
@@ -321,18 +321,18 @@ No step moves on by itself, and nothing happens out of nowhere without visible f
 
 ### R11: The user chooses where the coursework is saved (#132)
 
-- **Folder step**, between Welcome and Connect: the suggested folder (`~/BARD`) is filled in. The
+- **Folder step**, between Welcome and Connect: the suggested folder (`~/Canvas Getter`) is filled in. The
   user keeps it, types another address, or presses **Choose folder**, which opens the computer's own
   folder window and only fills in the box. **Use this folder** saves and stays, saying where the
   coursework goes, how many saved courses are already there, and to keep the folder where it is.
-- **What may be chosen** (`archive_folder.check`): a new folder, an empty one, or an archive BARD
-  made (its `index.db` has BARD's search table). Refused, with a `BARD` folder inside it offered when that
+- **What may be chosen** (`archive_folder.check`): a new folder, an empty one, or an archive Canvas Getter
+  made (its `index.db` has Canvas Getter's search table). Refused, with a `Canvas Getter` folder inside it offered when that
   would work: a folder with other files, a whole drive, the home folder and those around it, the
-  shared folders (Documents, Desktop, Downloads, ...) even when empty, BARD's settings folder, and a
+  shared folders (Documents, Desktop, Downloads, ...) even when empty, Canvas Getter's settings folder, and a
   folder inside another archive. Erase deletes this folder, so none of these may ever be it.
 - The choice is saved in `archive-folder.json` beside the config (owner-only), so it survives
   disconnecting. The page, every command, the scheduled sync and the AI connector use it.
-  `BARD_HOME` still wins, and then the step says so and is locked.
+  `CANVAS_GETTER_HOME` still wins, and then the step says so and is locked.
 - **Changing it later** (Settings, First sync and the Setup tab link here) moves no files. It waits
   while a sync or scan runs, here or in the scheduler. The course scan is kept, and the shortcut
   and a bookmark still open the same page.
@@ -340,20 +340,20 @@ No step moves on by itself, and nothing happens out of nowhere without visible f
   syncs and commands stop and say so, the archive pages lead to the Folder step, and the AI
   connector does not start. A damaged choice is treated the same, never as "nothing chosen".
 - **Erase** checks a chosen folder again: it refuses one that is missing or holds files that are not
-  BARD's. After an erase the default folder is back in use.
+  Canvas Getter's. After an erase the default folder is back in use.
 - On a drive that cannot limit who reads a folder, the step says so.
 - The demo only accepts folders inside its throwaway home. The public demo has no Folder step.
 
 ## Known limits of this slice
 
 - #132: a running AI connector keeps the folder it started with; the step says to restart the AI tool.
-- #132: files the user adds to a BARD folder themselves are deleted by Erase (it lists them first).
+- #132: files the user adds to a Canvas Getter folder themselves are deleted by Erase (it lists them first).
 
 - Setup's one-file speed probe (S3-14 `measure_rate_from`) is not on the page: it downloads a
   real file and needs the user's consent, so the page's times use S3-14's rough 1 MB/s rate and
-  say so. `bard setup` still offers the probe.
+  say so. `canvas-getter setup` still offers the probe.
 - The saved scan is not redone by itself: new courses show up after Rescan.
-- The sync runs inside the page's process: closing `bard-web` mid-sync stops it. What was saved
+- The sync runs inside the page's process: closing `canvas-getter-web` mid-sync stops it. What was saved
   stays, as with an interrupted CLI sync.
 - #132: a cut-off sync is recognised by its process id. If another program has that id by then,
   the sync counts as running and no banner shows until the next sync.
@@ -366,10 +366,10 @@ No step moves on by itself, and nothing happens out of nowhere without visible f
 
 ## Depends on / provides
 
-- Depends on: `SyncCoursework` and the coverage report (through `bard.cli.run_sync`),
+- Depends on: `SyncCoursework` and the coverage report (through `canvas_getter.cli.run_sync`),
   `User.load_connection` and `load_choices` (S3-14), the scheduler lock (`schedule.acquire_lock`,
   S3-14), and S3-11's shared layout.
 - Slice (f) depends on S3-14's setup functions, `User.save_choices`/`load_choices`, and the
-  scheduler (`bard.schedule` through `bard.cli.change_schedule`).
+  scheduler (`canvas_getter.schedule` through `canvas_getter.cli.change_schedule`).
 - Provides: the action rules (R1) and `WebServer(user=...)` for slices (a), (b) and (e).
-  `bard.cli.run_sync` and `SyncOutcome` for any other front end.
+  `canvas_getter.cli.run_sync` and `SyncOutcome` for any other front end.
