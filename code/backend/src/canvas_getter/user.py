@@ -19,12 +19,13 @@ from typing import TYPE_CHECKING
 from . import archive_folder, last_sync
 from .canvas_connection import CanvasConnection, TokenRejected
 from .models import Assignment, Course
+from .names import ARCHIVE_FOLDER, CONFIG_FOLDER
 
 if TYPE_CHECKING:
     from .setup import SyncChoices
 
-DEFAULT_HOME = Path(os.environ.get("CANVAS_GETTER_HOME", Path.home() / "Canvas Getter"))
-CONFIG_FILE = Path(os.environ.get("CANVAS_GETTER_CONFIG", Path.home() / ".canvas-getter" / "config.json"))
+DEFAULT_HOME = Path(os.environ.get("CANVAS_GETTER_HOME", Path.home() / ARCHIVE_FOLDER))
+CONFIG_FILE = Path(os.environ.get("CANVAS_GETTER_CONFIG", Path.home() / CONFIG_FOLDER / "config.json"))
 
 
 def secure_dir(path: Path, strict: bool = True) -> bool:

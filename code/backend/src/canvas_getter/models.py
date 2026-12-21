@@ -33,7 +33,8 @@ _PDF_SUFFIX = ".pdf"
 _WORD_SUFFIX = ".docx"
 
 # S2-11: why a PDF or Word file's text could not be read.
-PASSWORD_LOCKED_REASON = "locked with a password Canvas Getter does not have"  # not canvas_connection.LOCKED_REASON
+# not canvas_connection.LOCKED_REASON
+PASSWORD_LOCKED_REASON = "locked with a password Canvas Getter does not have"
 SCANNED_REASON = "no text found, probably a scan"
 NO_TEXT_REASON = "no text found"
 DAMAGED_FILE_REASON = "damaged file: could not be read"

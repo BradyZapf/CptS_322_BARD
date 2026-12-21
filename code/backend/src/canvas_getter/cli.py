@@ -1,6 +1,6 @@
 """The command line. Plays the SyncCourseworkUI <<boundary>> role until the web page exists.
 
-    python -m canvas_getter connect [--replace]   FR-01  (S1-01, S2-17)
+    python -m canvas_getter connect [--replace]  FR-01  (S1-01, S2-17)
     python -m canvas_getter disconnect       FR-01  (S2-17)
     python -m canvas_getter sync [--term T] [--ocr | --no-ocr]  FR-02  (S1-00 + S1-02a, S1-02b; #130)
     python -m canvas_getter due              FR-07  (S1-03)
@@ -29,6 +29,7 @@ import requests
 from . import last_sync, ocr, schedule, setup
 from .canvas_connection import CanvasUnreachable, NotAvailable
 from .coverage_report import build_coverage, render
+from .names import SLUG
 from .search_index import SearchIndex
 from .semantic import (
     INSTALL_HINT,
@@ -54,8 +55,8 @@ SAVED_TOKEN_REJECTED = ("Canvas did not accept your saved token: it expired or w
 
 
 def show_progress(line: str) -> None:
-    """S2-03. Progress goes to stderr, so `canvas-getter sync > report.txt` keeps it out of the report
-    (`2> progress.txt` saves only the progress)."""
+    """S2-03. Progress goes to stderr, so `canvas-getter sync > report.txt` keeps it out of the
+    report (`2> progress.txt` saves only the progress)."""
     print(line, file=sys.stderr, flush=True)
 
 
@@ -87,7 +88,8 @@ def run_sync(user: User, progress: Callable[[str], None] | None = None,
              term: str | None = None, use_ocr: bool | None = None) -> SyncOutcome:
     """Run one sync with the saved connection and choices, and build its report texts. Shared by
     the CLI and the web page so neither copies the other's logic (S3-10). `use_ocr` overrides
-    the saved OCR setting for this sync (#130: `canvas-getter sync --ocr` / `--no-ocr`); None follows it."""
+    the saved OCR setting for this sync (#130: `canvas-getter sync --ocr` / `--no-ocr`); None
+    follows it."""
     conn = user.load_connection()
     if conn is None:
         return SyncOutcome(connected=False)
@@ -358,8 +360,8 @@ def canvas_address(text: str) -> str | None:
 
 def check_and_save_token(user: User, url: str, token: str) -> tuple[bool, list[str]]:
     """FR-01, S2-17, #132. Check a token with Canvas and save it only if Canvas accepts it.
-    Returns (connected, the lines to show). Shared by `canvas-getter connect` and the web page, so both
-    say the same. A failed replace keeps the old token, and the token is never in a line."""
+    Returns (connected, the lines to show). Shared by `canvas-getter connect` and the web page,
+    so both say the same. A failed replace keeps the old token, and the token is never in a line."""
     had_token = user.config_file.exists()
     address = canvas_address(url)
     lines: list[str] = []
@@ -453,8 +455,8 @@ def erase_preview(user: User, max_entries: int = 20) -> str | None:
 def erase_confirmed(user: User) -> tuple[bool, list[str]]:
     """FR-10, S2-14, #132. Erase after the user confirmed: the refusal check again, then
     delete_all_data, with what it could not remove as lines. Every outcome ends with the revoke
-    reminder, because removing the file never cancels the token in Canvas. Shared by `canvas-getter
-    erase` and the web page."""
+    reminder, because removing the file never cancels the token in Canvas. Shared by
+    `canvas-getter erase` and the web page."""
     refusal = user.erase_refusal()
     if refusal:
         return False, [refusal, REVOKE_HINT]
@@ -526,8 +528,8 @@ def semantic(user: User, action: str) -> int:
         except Exception as e:
             print(f"Could not download the model: {e}")
             return 1
-        print(f"Done: the model is in {where}. Run  canvas-getter semantic rebuild  (or the next  canvas-getter sync ) "
-              "to index your archive.")
+        print(f"Done: the model is in {where}. Run  canvas-getter semantic rebuild  "
+              "(or the next  canvas-getter sync ) to index your archive.")
         return 0
     embedder, reason = load_embedder()
     vectors = VectorIndex(user.storage_path / "index.db")
@@ -535,9 +537,11 @@ def semantic(user: User, action: str) -> int:
         if embedder is None:
             print(reason)
             return 0
-        built_with = vectors.model()
+        note = ""
+        if vectors.model() not in (None, embedder.model_name):
+            note = " (built with another model: run  canvas-getter semantic rebuild )"
         print(f"Search by meaning is on: model {embedder.model_name}, {vectors.passage_count()} passages "
-              f"indexed{'' if built_with in (None, embedder.model_name) else ' (built with another model: run  canvas-getter semantic rebuild )'}.")
+              f"indexed{note}.")
         return 0
     # rebuild
     if embedder is None:
@@ -552,7 +556,7 @@ def semantic(user: User, action: str) -> int:
 
 
 def main(argv: list[str] | None = None) -> int:
-    p = argparse.ArgumentParser(prog="canvas-getter", description="Your Canvas coursework, on your computer.")
+    p = argparse.ArgumentParser(prog=SLUG, description="Your Canvas coursework, on your computer.")
     sub = p.add_subparsers(dest="cmd", required=True)
     c = sub.add_parser("connect")
     c.add_argument("--replace", action="store_true", help="put in a new token instead of the saved one")

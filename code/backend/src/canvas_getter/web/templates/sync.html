@@ -4,12 +4,13 @@
 {% block content %}
 <h1>Sync</h1>
 {% if not available %}
-<p>Syncing is not available on this page. On your own computer, start Canvas Getter's page with
+<p>Syncing is not available on this page. On your own computer, start the page with
 <code>canvas-getter-web</code>, or run <code>python -m canvas_getter sync</code>.</p>
 {% else %}
 {% if note %}<p class="notice" role="status">{{ note }}</p>{% endif %}
 <p class="muted">Downloads new and changed coursework from Canvas, using the courses and parts
-you chose in <a href="{{ base }}/setup">Setup</a>. Canvas Getter only reads from Canvas; it never changes anything there.</p>
+you chose in <a href="{{ base }}/setup">Setup</a>. Canvas Getter only reads from Canvas; it never
+changes anything there.</p>
 {% if not connected %}
 <p class="status-reason">Not connected to Canvas yet. <a href="{{ base }}/setup/connect">Connect to Canvas</a> first.</p>
 {% endif %}

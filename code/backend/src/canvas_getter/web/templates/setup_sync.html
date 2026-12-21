@@ -33,7 +33,7 @@
   {% endif %}
   {% if complete.missed %}
   <h3>Could not get</h3>
-  <p class="muted">Usually an instructor's choice (a locked or hidden file), not a problem with Canvas Getter.</p>
+  <p class="muted">Usually an instructor's choice (a locked or hidden file), not a problem with the app.</p>
   <ul class="missed-list">
     {% for what, reason in complete.missed %}<li>{{ what }}: {{ reason }}</li>{% endfor %}
     {% if complete.more_missed %}<li>and {{ complete.more_missed }} more (see the Coverage page)</li>{% endif %}

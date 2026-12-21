@@ -29,9 +29,9 @@ inside `index.db`, hybrid search behind the existing `SearchIndex.search()`, and
 4. **Mission rule 4:** an embedding model turns text into numbers; it does not generate text,
    and search still returns real passages. `mission.md` rule 4 says so.
 5. **Rules 2 and 6:** the model runs on the user's computer. It is downloaded once into
-   `~/.canvas-getter/models` (`CANVAS_GETTER_MODEL_DIR` to change it), never during a sync or a search: by the
-   web page's first-time setup, in the background, right after connecting (#132, S3-10 R6), or
-   by `canvas-getter semantic download`. Embedding never calls a network service.
+   `~/.canvas-getter/models` (`CANVAS_GETTER_MODEL_DIR` to change it), never during a sync or a
+   search: by the web page's first-time setup, in the background, right after connecting (#132,
+   S3-10 R6), or by `canvas-getter semantic download`. Embedding never calls a network service.
 6. **Roadmap:** search by meaning moves out of the Icebox.
 
 ## S3-13a Choose the model and store (spike)
@@ -65,9 +65,10 @@ inside `index.db`, hybrid search behind the existing `SearchIndex.search()`, and
 - The index records which model built it. A different model rebuilds the whole index
   instead of mixing vectors
 - `canvas-getter semantic rebuild` rebuilds the vector index from the archive
-- Without fastembed or the model, the sync works as before, and its report ends with one
-  line saying search by meaning is off and how to fix it (#132: the model comes from the Setup
-  page, which downloads it after connecting and retries on request, or `canvas-getter semantic download`)
+- Without fastembed or the model, the sync works as before, and its report ends with one line
+  saying search by meaning is off and how to fix it (#132: the model comes from the Setup page,
+  which downloads it after connecting and retries on request, or
+  `canvas-getter semantic download`)
 - #132: there is no setting to turn search by meaning off; a sync embeds whenever the model is
   there
 - With the model, the report says how many items were embedded

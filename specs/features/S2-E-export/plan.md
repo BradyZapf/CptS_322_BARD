@@ -1,7 +1,8 @@
 # S2-E Export part of the archive: plan
 
-Builds the exporter (`code/backend/src/canvas_getter/exporter.py`, a stub until now) and the web export UI,
-to satisfy `features/exporting_part_of_the_archive.feature` and the agreed scope on issue #74.
+Builds the exporter (`code/backend/src/canvas_getter/exporter.py`, a stub until now) and the web
+export UI, to satisfy `features/exporting_part_of_the_archive.feature` and the agreed scope on
+issue #74.
 
 ## Stories
 
@@ -30,9 +31,9 @@ See `validation.md`. Proved by `pytest code/backend/tests/test_s2_e_export.py`.
   (`to_text()`, `local_path`, the per-kind date). Nothing in the shared contract is touched.
 - **The item's title comes from its own `to_text()`** (which already starts with `# Title`); the
   export header adds only type, date and link, so the title is not duplicated.
-- **The link is the local path**, not a Canvas URL. Canvas Getter stores no Canvas URL on an item, and
-  mission rule 8 (honest reporting) says not to invent one. The archive is local, so a local path
-  is the truthful "link".
+- **The link is the local path**, not a Canvas URL. Canvas Getter stores no Canvas URL on an item,
+  and mission rule 8 (honest reporting) says not to invent one. The archive is local, so a local
+  path is the truthful "link".
 - **Files and modules are left out of the default document.** A file's readable text already lives
   in a `.md` the sync wrote (searched and shown elsewhere); a module is a table of contents, not
   content. The student adds a file from the browse view if they want its text.
@@ -45,15 +46,15 @@ See `validation.md`. Proved by `pytest code/backend/tests/test_s2_e_export.py`.
   items in the archive yet, changes nothing. When #73 lands it supplies the items and flips the
   flag; this module's shape does not change.
 - **The assignment shortcut guesses conservatively** (same-module pages + title-matching
-  announcements), per the research note (`drafts/canvas-getter-elicit/74-research.md`): those are the layers
-  past sessions actually used. Worksheets/handouts are files, whose role Canvas Getter cannot tell apart
-  without reading, so they are added by hand rather than guessed.
+  announcements), per the research note for #74: those are the layers past sessions actually used.
+  Worksheets/handouts are files, whose role Canvas Getter cannot tell apart without reading, so
+  they are added by hand rather than guessed.
 
 ## What I want the reviewer to decide
 
 - Is the local path the right "link" in each item header, or should the export carry the Canvas
   web URL (which would mean storing it on `CourseItem` in a separate `models.py` change)?
-- Should there be a `canvas-getter export` CLI subcommand reusing `Exporter`, or is the web page enough for
-  this story?
+- Should there be a `canvas-getter export` CLI subcommand reusing `Exporter`, or is the web page
+  enough for this story?
 - Should the assignment shortcut also pull in course files that the module lists (e.g. a worksheet
   explicitly placed in the module), rather than leaving all files to manual add?

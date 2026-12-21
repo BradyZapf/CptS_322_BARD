@@ -1,8 +1,7 @@
 # End-to-End / Integration Tests
 
-Tests that exercise the system across backend and frontend (as opposed to unit
-tests, which live alongside their respective code in `code/backend/tests/` and
-`code/frontend/tests/`).
+Tests that exercise the whole system (as opposed to the unit tests, including the web page's,
+which live in `code/backend/tests/`).
 
 ## Running
 Instructions for running the end-to-end test suite.

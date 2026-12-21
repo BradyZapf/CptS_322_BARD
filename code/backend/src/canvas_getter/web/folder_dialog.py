@@ -13,9 +13,11 @@ import shutil
 import subprocess
 import sys
 
+from canvas_getter.names import APP_NAME
+
 PICKED, CANCELLED, UNAVAILABLE = "picked", "cancelled", "unavailable"
 TIMEOUT = 600.0  # seconds the window may stay open; then it counts as cancelled
-_PROMPT = "Where should Canvas Getter keep your coursework?"
+_PROMPT = f"Where should {APP_NAME} keep your coursework?"
 _MAC = f'POSIX path of (choose folder with prompt "{_PROMPT}")'
 # TopMost, or the window opens behind the browser
 _WINDOWS = ("Add-Type -AssemblyName System.Windows.Forms;"

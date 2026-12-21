@@ -1,16 +1,16 @@
 """OCR and search by meaning on the Setup page (#132).
 
-**Search by meaning** is part of Canvas Getter: fastembed is a main dependency and the installer bundles
-it, and there is no setting for it. Its model (about 67 MB) is downloaded once, in the
+**Search by meaning** is always included: fastembed is a main dependency and the installer
+bundles it, and there is no setting for it. Its model (about 67 MB) is downloaded once, in the
 background, as soon as the user has connected to Canvas (the page starts it on connect and on
 any setup step while it is missing), so it is ready for the first sync. If the download fails,
 syncs and keyword search still work, and the Settings step says so with a retry.
 
 **OCR** stays opt-in, because it needs PyTorch (gigabytes, never bundled):
 - **Downloaded or not.** The model is fetched once, on request, by the same function
-  `canvas-getter ocr download` uses (`ocr.download_and_check`), in the background, with its progress in
-  MB and the time left. The page cannot install OCR's Python packages: without them (always in
-  the installed app) it says in one sentence that OCR is not available in this version, with a
+  `canvas-getter ocr download` uses (`ocr.download_and_check`), in the background, with its
+  progress in MB and the time left. The page cannot install OCR's Python packages: without them
+  (always in the installed app) it says in one sentence that OCR is not available in this version, with a
   Read more link, and never shows terminal steps; it cannot be downloaded or turned on there.
 - **On or off.** A saved setting (`SyncChoices.ocr`), off by default. Downloading never turns
   it on, and the page says it is not recommended on laptops (#130).
@@ -35,7 +35,7 @@ REPO_URL = "https://github.com/BradyZapf/CptS_322_BARD"
 OCR_README_ANCHOR = "reading-scanned-files-ocr"  # GitHub's id for README "## Reading scanned files (OCR)"
 OCR_READ_MORE = f"{REPO_URL}#{OCR_README_ANCHOR}"
 
-# What the page says when this copy of Canvas Getter cannot run search by meaning: only a broken install.
+# What the page says when search by meaning cannot run here: only a broken install.
 MEANING_MISSING_TEXT = semantic.INSTALL_HINT
 
 Say = Callable[[str], None]
@@ -48,14 +48,14 @@ def installed_app() -> bool:
 
 
 def ocr_unavailable_text(app: bool) -> str:
-    """#132: one plain sentence for a copy of Canvas Getter that cannot run OCR (its Python packages are
+    """#132: one plain sentence for a copy that cannot run OCR (its Python packages are
     missing: always so in the installed app). Never terminal steps: Read more (the README) has
     them for people who want to set it up from the code."""
     if app:
-        return ("Reading scanned files is not available in this version of Canvas Getter yet. Everything "
-                "else works; scanned files are kept and listed on the Coverage page.")
-    return ("Reading scanned files is not available in this copy of Canvas Getter: its OCR parts are not "
-            "installed. Everything else works; Read more says how to add them.")
+        return ("Reading scanned files is not available in this version of Canvas Getter yet. "
+                "Everything else works; scanned files are kept and listed on the Coverage page.")
+    return ("Reading scanned files is not available in this copy of Canvas Getter: its OCR parts "
+            "are not installed. Everything else works; Read more says how to add them.")
 
 
 SIZES = {"ocr": ocr.MODEL_DOWNLOAD_SIZE, "meaning": semantic.MODEL_DOWNLOAD_SIZE}
@@ -152,7 +152,7 @@ def _download_ocr(say: Say, progress: Say, every: float = 1.0) -> bool:
 
 def _download_meaning(say: Say, progress: Say, every: float = 1.0) -> bool:
     say(f"Downloading the search-by-meaning model ({semantic.MODEL_DOWNLOAD_SIZE}). This is the "
-        "only time Canvas Getter downloads it; your coursework is not sent anywhere.")
+        "only time it is downloaded; your coursework is not sent anywhere.")
     # the library says nothing while it downloads: count the bytes on disk
     done = _watch(progress, semantic.downloaded_mb, semantic.MODEL_DOWNLOAD_MB, every)
     try:
@@ -195,8 +195,8 @@ class DownloadJob:
             if self.state[kind] == RUNNING:
                 return False
             self.state[kind], self.lines[kind], self.progress[kind] = RUNNING, [], ""
-            thread = threading.Thread(target=self._work, args=(kind,), name=f"canvas-getter-web-download-{kind}",
-                                      daemon=True)
+            thread = threading.Thread(target=self._work, args=(kind,),
+                                      name=f"canvas-getter-web-download-{kind}", daemon=True)
             self._threads[kind] = thread
             thread.start()
         return True

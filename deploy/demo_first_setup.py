@@ -3,12 +3,12 @@
     .venv/bin/python deploy/demo_first_setup.py            # opens the page in your browser
     .venv/bin/python deploy/demo_first_setup.py --no-browser --port 5055
 
-Runs the real web page (canvas-getter-web) in a throwaway Canvas Getter home that starts NOT connected, against
-the hand-written fake Canvas from code/backend/tests/fakes.py. Nothing here talks to a real
-Canvas or touches ~/Canvas Getter or ~/.canvas-getter: the fake answers every Canvas request in this process, the
-computer's scheduler is never changed (automatic sync is only recorded), no model is downloaded
-(the Settings step's downloads are pretend),
-and the throwaway folder is deleted when you stop it with Ctrl-C.
+Runs the real web page (canvas-getter-web) in a throwaway home folder that starts NOT connected,
+against the hand-written fake Canvas from code/backend/tests/fakes.py. Nothing here talks to a
+real Canvas or touches "~/Canvas Getter" or ~/.canvas-getter: the fake answers every Canvas
+request in this process, the computer's scheduler is never changed (automatic sync is only
+recorded), no model is downloaded (the Settings step's downloads are pretend), and the throwaway
+folder is deleted when you stop it with Ctrl-C.
 
 The fake Canvas answers a little slowly while a sync runs (DEMO_DELAY a request), so the first
 sync takes about 15 to 20 seconds and its progress bar visibly fills in, as a real one would;
@@ -40,7 +40,8 @@ DEMO_SIZES_MB = {"ocr": 1700, "meaning": 67}
 
 def _throwaway_home() -> Path:
     """A fresh folder for the demo's archive, config, models and scheduler files. Set before
-    canvas-getter is imported, because canvas-getter reads CANVAS_GETTER_HOME and CANVAS_GETTER_CONFIG when it is imported."""
+    canvas_getter is imported, because it reads CANVAS_GETTER_HOME and CANVAS_GETTER_CONFIG when it
+    is imported."""
     tmp = Path(tempfile.mkdtemp(prefix="canvas-getter-demo-"))
     os.environ["CANVAS_GETTER_HOME"] = str(tmp / "Canvas Getter")
     os.environ["CANVAS_GETTER_CONFIG"] = str(tmp / ".canvas-getter" / "config.json")

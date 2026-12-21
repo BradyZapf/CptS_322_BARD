@@ -11,12 +11,22 @@ import subprocess
 import sys
 from collections.abc import Callable
 from contextlib import suppress
+from functools import partial
 from pathlib import Path
 
-_TAG = "# canvas-getter-sync"
-_SERVICE = "canvas-getter-sync.service"
-_TIMER = "canvas-getter-sync.timer"
-_PLIST = "com.canvas-getter.sync.plist"
+from .names import (
+    APP_NAME,
+    CONFIG_FOLDER,
+    CRON_TAG,
+    LAUNCHD_LABEL,
+    SLUG,
+    SYSTEMD_SERVICE,
+    SYSTEMD_TIMER,
+    WINDOWS_TASK,
+)
+
+_TAG = CRON_TAG
+_PLIST = f"{LAUNCHD_LABEL}.plist"
 
 
 def home_dir() -> Path:
@@ -32,8 +42,8 @@ def interpreter_path() -> Path:
 
 def sync_arguments() -> list[str]:
     """What follows the interpreter in the scheduled command. #132: the installed app is one
-    program (PyInstaller), not a Python with a `canvas-getter` module, so it is run as `Canvas Getter sync
-    --quiet` (canvas_getter.web.launcher hands `sync` to the CLI)."""
+    program (PyInstaller), not a Python with a `canvas_getter` module, so it is run as
+    `CanvasGetter sync --quiet` (canvas_getter.web.launcher hands `sync` to the CLI)."""
     if getattr(sys, "frozen", False):
         return ["sync", "--quiet"]
     return ["-m", "canvas_getter", "sync", "--quiet"]
@@ -45,7 +55,7 @@ def system_name() -> str:
 
 def _state_dir() -> Path:
     configured = os.environ.get("CANVAS_GETTER_CONFIG")
-    return Path(configured).parent if configured else home_dir() / ".canvas-getter"
+    return Path(configured).parent if configured else home_dir() / CONFIG_FOLDER
 
 
 def _ensure_state_dir() -> Path:
@@ -93,13 +103,17 @@ def _run(args: list[str]) -> None:
         raise OSError(f"scheduler command failed: {args[0]}")
 
 
-def _windows_task_exists() -> bool:
-    """True when the "Canvas Getter Sync" scheduled task is present. schtasks /Query exits non-zero when
-    the task does not exist, so disable can skip the delete and still record 'off' rather than
-    treating a missing task as a failure."""
-    result = subprocess.run(["schtasks", "/Query", "/TN", "Canvas Getter Sync"], check=False,
+def _task_scheduler_has(task: str) -> bool:
+    result = subprocess.run(["schtasks", "/Query", "/TN", task], check=False,
                             stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
     return result.returncode == 0
+
+
+def _windows_task_exists() -> bool:
+    """True when our scheduled task is present. schtasks /Query exits non-zero when the task does
+    not exist, so disable can skip the delete and still record 'off' rather than treating a
+    missing task as a failure."""
+    return _task_scheduler_has(WINDOWS_TASK)
 
 
 def _has_user_systemd() -> bool:
@@ -112,7 +126,7 @@ def _has_user_systemd() -> bool:
 
 def _linux_paths() -> tuple[Path, Path]:
     folder = home_dir() / ".config" / "systemd" / "user"
-    return folder / _SERVICE, folder / _TIMER
+    return folder / SYSTEMD_SERVICE, folder / SYSTEMD_TIMER
 
 
 def _command(quote: Callable[[str], str]) -> str:
@@ -131,7 +145,7 @@ def _systemd_quote(value: str) -> str:
 def _linux_service() -> str:
     log = _log_path()
     return f"""[Unit]
-Description=Canvas Getter automatic Canvas sync
+Description={APP_NAME} automatic Canvas sync
 
 [Service]
 Type=oneshot
@@ -144,7 +158,7 @@ StandardError=append:{log}
 def _linux_timer(every: str) -> str:
     calendar = "*-*-* 08:00:00" if every == "daily" else "Mon *-*-* 08:00:00"
     return f"""[Unit]
-Description=Canvas Getter automatic Canvas sync
+Description={APP_NAME} automatic Canvas sync
 
 [Timer]
 OnCalendar={calendar}
@@ -186,7 +200,7 @@ def _enable_linux(every: str) -> None:
     timer.write_text(_linux_timer(every), encoding="utf-8")
     if _has_user_systemd():
         _run(["systemctl", "--user", "daemon-reload"])
-        _run(["systemctl", "--user", "enable", "--now", _TIMER])
+        _run(["systemctl", "--user", "enable", "--now", SYSTEMD_TIMER])
     else:
         _set_crontab(every)
 
@@ -198,7 +212,7 @@ def _enable_macos(every: str) -> None:
     path.write_text(f"""<?xml version=\"1.0\" encoding=\"UTF-8\"?>
 <!DOCTYPE plist PUBLIC \"-//Apple//DTD PLIST 1.0//EN\" \"http://www.apple.com/DTDs/PropertyList-1.0.dtd\">
 <plist version=\"1.0\"><dict>
-<key>Label</key><string>com.canvas-getter.sync</string>
+<key>Label</key><string>{LAUNCHD_LABEL}</string>
 <key>ProgramArguments</key><array><string>{interpreter_path()}</string>{"".join(f"<string>{a}</string>" for a in sync_arguments())}</array>
 <key>StartCalendarInterval</key><dict><key>Hour</key><integer>8</integer>{day}</dict>
 <key>StandardOutPath</key><string>{_log_path()}</string>
@@ -244,9 +258,59 @@ def _windows_task_xml(every: str) -> str:
 
 
 def _enable_windows(every: str) -> None:
-    xml_file = _ensure_state_dir() / "canvas-getter-sync.xml"
+    xml_file = _ensure_state_dir() / f"{SLUG}-sync.xml"
     xml_file.write_text(_windows_task_xml(every), encoding="utf-8")
-    _run(["schtasks", "/Create", "/TN", "Canvas Getter Sync", "/XML", str(xml_file), "/F"])
+    _run(["schtasks", "/Create", "/TN", WINDOWS_TASK, "/XML", str(xml_file), "/F"])
+
+
+def _remove_old_bard_sync() -> None:
+    """Remove the automatic sync an older version set up, when this program was called BARD (#76).
+    Left alone, that job would keep running unseen. This is the only code that knows the old name.
+
+    It looks first and changes nothing when there is nothing old. Every step runs even if one
+    before it failed; the first failure is raised at the end, as in disable()."""
+    failures: list[OSError] = []
+
+    def attempt(step: Callable[[], None]) -> None:
+        try:
+            step()
+        except OSError as error:
+            failures.append(error)
+
+    name = system_name()
+    if name == "Linux":
+        # Checked even where systemd runs now: BARD used cron if it did not at the time.
+        try:
+            lines = _read_crontab().splitlines()
+        except OSError:  # no crontab program, so no old line either
+            lines = []
+        kept = [line for line in lines if "# bard-sync" not in line]
+        if kept != lines:
+            attempt(lambda: _write_crontab("\n".join(kept) + ("\n" if kept else "")))
+        folder = home_dir() / ".config" / "systemd" / "user"
+        units = [folder / "bard-sync.timer", folder / "bard-sync.service"]
+        if any(unit.exists() for unit in units):
+            systemd = _has_user_systemd()
+            if systemd:
+                attempt(lambda: _run(["systemctl", "--user", "disable", "--now", "bard-sync.timer"]))
+            for unit in units:
+                attempt(partial(unit.unlink, missing_ok=True))
+            if systemd:
+                attempt(lambda: _run(["systemctl", "--user", "daemon-reload"]))
+    elif name == "Darwin":
+        plist = home_dir() / "Library" / "LaunchAgents" / "com.bard.sync.plist"
+        if plist.exists():
+            attempt(lambda: _run(["launchctl", "unload", str(plist)]))
+            attempt(partial(plist.unlink, missing_ok=True))
+    elif name == "Windows":
+        try:
+            found = _task_scheduler_has("BARD Sync")
+        except OSError:  # no schtasks program, so no old task either
+            found = False
+        if found:
+            attempt(lambda: _run(["schtasks", "/Delete", "/TN", "BARD Sync", "/F"]))
+    if failures:
+        raise failures[0]
 
 
 def enable(every: str) -> None:
@@ -259,6 +323,7 @@ def enable(every: str) -> None:
         raise ValueError("schedule must be daily or weekly")
     name = system_name()
     try:
+        _remove_old_bard_sync()
         if name == "Linux":
             _enable_linux(every)
         elif name == "Darwin":
@@ -282,12 +347,19 @@ def disable() -> None:
     behind. The last such failure is re-raised after cleanup so the caller still learns of it."""
     name = system_name()
     failure: OSError | None = None
+    try:
+        _remove_old_bard_sync()
+    except OSError as error:
+        failure = error
     if name == "Linux":
         service, timer = _linux_paths()
         try:
             if _has_user_systemd():
-                _run(["systemctl", "--user", "disable", "--now", _TIMER])
-                _run(["systemctl", "--user", "daemon-reload"])
+                # Without our unit files sync is already off, and systemctl would fail on the
+                # unknown timer: that is the case when only an old BARD entry was there.
+                if service.exists() or timer.exists():
+                    _run(["systemctl", "--user", "disable", "--now", SYSTEMD_TIMER])
+                    _run(["systemctl", "--user", "daemon-reload"])
             else:
                 _set_crontab(None)
         except OSError as error:
@@ -308,7 +380,7 @@ def disable() -> None:
             # the task does not exist, which would wrongly block 'off' from being recorded. Skip
             # the delete when the task is absent; a real delete failure still surfaces.
             if _windows_task_exists():
-                _run(["schtasks", "/Delete", "/TN", "Canvas Getter Sync", "/F"])
+                _run(["schtasks", "/Delete", "/TN", WINDOWS_TASK, "/F"])
         except OSError as error:
             failure = error
     _state_path().unlink(missing_ok=True)

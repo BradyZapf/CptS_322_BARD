@@ -1,8 +1,8 @@
 """`canvas-getter-launch`: what the desktop shortcut runs (#132).
 
-If Canvas Getter's page is already running for this archive, open the browser to it. If not, start it on
+If the page is already running for this archive, open the browser to it. If not, start it on
 127.0.0.1 (a free port), wait until it answers, and open the browser. The page then stops by
-itself when no Canvas Getter tab has been open, or used, for IDLE_SECONDS (see WebServer), never while a
+itself when no tab of it has been open, or used, for IDLE_SECONDS (see WebServer), never while a
 sync, a scan or a download runs.
 
 A small state file beside the config (owner-only, it holds the page's secret address) says
@@ -34,6 +34,7 @@ import webbrowser
 from collections.abc import Callable
 from pathlib import Path
 
+from canvas_getter.names import SLUG
 from canvas_getter.user import User, secure_dir
 from canvas_getter.web.server import LOCAL_HOST, WebServer
 
@@ -112,7 +113,7 @@ def is_running(state: dict, home: Path) -> bool:
             answer = json.loads(response.read().decode())
     except (OSError, ValueError, urllib.error.URLError):
         return False
-    return answer.get("app") == "canvas-getter" and answer.get("home") == str(home.resolve())
+    return answer.get("app") == SLUG and answer.get("home") == str(home.resolve())
 
 
 def wait_until_running(state: dict, home: Path, timeout: float = START_TIMEOUT) -> bool:
@@ -128,9 +129,9 @@ def launch(user: User, open_browser: Callable[[str], object] = webbrowser.open,
            idle_timeout: float = IDLE_SECONDS, heartbeat_every: float | None = None,
            idle_check_every: float = 5.0, warm_up: bool = True,
            on_server: Callable[[WebServer], None] | None = None) -> str:
-    """Open Canvas Getter's page, starting it first if it is not running. Returns "opened" when a page
-    was already running (returns at once), or "stopped" after a page this call started has
-    stopped (idle, or Ctrl-C). The keyword arguments are for tests (short timings)."""
+    """Open the page in the browser, starting it first if it is not running. Returns "opened"
+    when a page was already running (returns at once), or "stopped" after a page this call
+    started has stopped (idle, or Ctrl-C). The keyword arguments are for tests (short timings)."""
     path = state_file(user)
     state = read_state(path)
     if state is not None and is_running(state, user.storage_path):
@@ -200,8 +201,8 @@ def quiet_output(log_dir: Path) -> None:
 
 
 def main(argv: list[str] | None = None) -> int:
-    """Open Canvas Getter's page. With a command after it (`Canvas Getter sync --quiet`, what the computer's
-    scheduler runs for automatic sync in the installed app), run that command instead."""
+    """Open the page in the browser. With a command after it (`CanvasGetter sync --quiet`, what
+    the computer's scheduler runs for automatic sync in the installed app), run that instead."""
     argv = sys.argv[1:] if argv is None else argv
     if argv:
         from canvas_getter import cli
@@ -210,8 +211,8 @@ def main(argv: list[str] | None = None) -> int:
     signal.signal(signal.SIGTERM, signal.default_int_handler)
     user = User()
     quiet_output(user.config_file.parent)
-    print("Opening Canvas Getter in your browser. This window can stay in the background; Canvas Getter stops by "
-          "itself a few minutes after you close its tab.")
+    print("Opening Canvas Getter in your browser. It stops by itself a few minutes after you close "
+          "its tab. This window can stay in the background.")
     launch(user)
     return 0
 

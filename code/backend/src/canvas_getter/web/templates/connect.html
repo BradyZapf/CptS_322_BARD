@@ -1,8 +1,8 @@
 {% extends "base.html" %}
 {# #132 (S3-10 slice b): connect to Canvas from the page, written for someone who has never heard
    of a token: it is called an access key ("token" once, Canvas's word), the page says what it
-   can see and that Canvas Getter only reads, suggests an end date, and helps when the school has turned
-   keys off. After connecting the page stays here, saying who is connected; only Next moves on.
+   can see and that Canvas Getter only reads, suggests an end date, and helps when the school has
+   turned keys off. After connecting the page stays here, saying who is connected; only Next moves on.
    The key goes only in the POST body: it is never put back in this form, an address or a
    message. connect.js points "Get my access key" at the address typed above it, and shows the
    key while typed if asked. #}
@@ -22,12 +22,12 @@
 {% else %}
 <p>Canvas Getter needs two things: your school's <strong>Canvas address</strong> and a <strong>Canvas
 access key</strong> (Canvas calls it a &ldquo;token&rdquo;). An access key is like a password
-made just for Canvas Getter.</p>
+made just for this app.</p>
 <ul>
   <li>Anyone who has the key can see everything you can see in Canvas: your courses, grades and
-  messages. Canvas Getter keeps it on this computer, readable by you alone.</li>
+  messages. It is kept on this computer, readable by you alone.</li>
   <li>Canvas Getter only <strong>reads</strong>. It never changes, submits or posts anything in Canvas.</li>
-  <li>You can delete the key in Canvas at any time, and Canvas Getter stops working until you make a new one.</li>
+  <li>You can delete the key in Canvas at any time. Syncing then stops until you make a new one.</li>
 </ul>
 {% endif %}
 
@@ -40,8 +40,8 @@ made just for Canvas Getter.</p>
            placeholder="https://wsu.instructure.com" value="{{ url }}" size="40"
            aria-describedby="canvas-url-help canvas-url-seen"><br>
     <span id="canvas-url-help" class="muted">Open Canvas in another tab of your browser, copy the
-    address from the bar at the top, and paste it here. Any Canvas page works; Canvas Getter keeps only the
-    first part.</span>
+    address from the bar at the top, and paste it here. Any Canvas page works; only the first part
+    is kept.</span>
     <span id="canvas-url-seen" class="muted" role="status" aria-live="polite"></span></p>
 
   <ol class="token-steps">
@@ -51,13 +51,14 @@ made just for Canvas Getter.</p>
       <span id="token-link-hint" class="status-reason" role="alert" hidden>Paste your Canvas address above first.</span></li>
     <li>Scroll to <strong>Approved Integrations</strong> and press <strong>+ New Access Token</strong>.
       For Purpose, type <em>Canvas Getter</em>. For the expiry date, pick one, like the end of the term:
-      when it stops working, Canvas Getter tells you and you make a new one here. Press <strong>Generate Token</strong>.</li>
+      when it stops working, Canvas Getter tells you and you make a new one here.
+      Press <strong>Generate Token</strong>.</li>
     <li>Copy the whole key Canvas shows (it shows it only once) and paste it below.</li>
   </ol>
   <details class="muted">
     <summary>I don't see &ldquo;+ New Access Token&rdquo;</summary>
-    <p>Your school has turned access keys off for students. Canvas Getter cannot connect without one; ask
-    your school's Canvas help desk whether students can make access tokens.</p>
+    <p>Your school has turned access keys off for students. Canvas Getter cannot connect without
+    one; ask your school's Canvas help desk whether students can make access tokens.</p>
   </details>
 
   <p><label for="canvas-token">Canvas access key</label><br>
@@ -81,7 +82,7 @@ made just for Canvas Getter.</p>
 
 <section class="setup-section" aria-labelledby="erase-link-h">
   <h2 id="erase-link-h">Erase everything</h2>
-  <p class="muted">Deletes all coursework Canvas Getter downloaded and the saved access key.
+  <p class="muted">Deletes all downloaded coursework and the saved access key.
   <a href="{{ base }}/setup/erase">Erase everything&#8230;</a></p>
 </section>
 <p class="wizard-next"><a href="{{ base }}/setup/welcome">Back</a>{% if account %} &middot; <a class="button-link" href="{{ base }}/setup/terms">Next: choose terms</a>{% endif %}</p>

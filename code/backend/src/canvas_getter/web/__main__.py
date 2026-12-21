@@ -5,9 +5,9 @@ random secret each time, and shows the archive in CANVAS_GETTER_HOME (default ~/
 
 The public demo container (Dockerfile) sets these environment variables instead:
   CANVAS_GETTER_WEB_HOST    address to listen on ("0.0.0.0" inside a container)
-  PORT             port to listen on (Railway and similar platforms set this)
+  PORT                      port to listen on (Railway and similar platforms set this)
   CANVAS_GETTER_WEB_SECRET  fixed secret for the URL, so the public link survives a redeploy;
-                   at least 32 characters
+                            at least 32 characters
 """
 
 from __future__ import annotations
@@ -15,6 +15,7 @@ from __future__ import annotations
 import os
 import sys
 
+from canvas_getter.names import APP_NAME
 from canvas_getter.user import User
 from canvas_getter.web.server import WebServer
 
@@ -37,7 +38,8 @@ def settings_from_env(env: dict[str, str]) -> dict[str, object]:
     if host != "127.0.0.1" and secret is None:
         # A page reachable from the network gets a fixed, deliberate secret, not a random one
         # printed to a log that other people may read.
-        raise SettingsError("CANVAS_GETTER_WEB_SECRET must be set when CANVAS_GETTER_WEB_HOST is not 127.0.0.1")
+        raise SettingsError("CANVAS_GETTER_WEB_SECRET must be set when CANVAS_GETTER_WEB_HOST "
+                            "is not 127.0.0.1")
     return {"host": host, "port": int(port_text), "secret": secret}
 
 
@@ -53,12 +55,12 @@ def main() -> int:
     local = settings["host"] == "127.0.0.1"
     server = WebServer(user.storage_path, user=user if local else None, **settings)
     if settings["secret"] is None:  # local run: print the link to open
-        print(f"Canvas Getter web page: {server.url()}")
+        print(f"{APP_NAME} web page: {server.url()}")
     else:
         # Whoever deployed it set the secret, so the startup line does not repeat it. Flask's
         # request log still shows each request's path, secret included: fine for the demo,
         # whose link is shared anyway, but keep the platform's logs to the team.
-        print(f"Canvas Getter web page listening on {server.host}:{server.port}")
+        print(f"{APP_NAME} web page listening on {server.host}:{server.port}")
     print("Press Ctrl-C to stop.")
     try:
         server.run()

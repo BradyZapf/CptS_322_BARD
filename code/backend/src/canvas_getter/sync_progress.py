@@ -2,8 +2,8 @@
 
 The sync tells this class what happened; it decides what to say and keeps the running count.
 The words go to a callback, so the tests collect them in a list and the command line sends them
-to stderr. Stderr is a separate stream from the report, so `canvas-getter sync > report.txt` saves the
-report without the progress lines.
+to stderr. Stderr is a separate stream from the report, so `canvas-getter sync > report.txt`
+saves the report without the progress lines.
 
 Canvas file names and reasons are text from outside, so control characters (an escape code, a
 carriage return) are replaced with "?" before anything is printed.

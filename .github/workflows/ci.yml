@@ -73,8 +73,9 @@ jobs:
 
   # Search by meaning (S3-13) with the real model, on one OS. The other jobs use the
   # hand-written FakeEmbedder; this one downloads the model the way a user can
-  # (canvas-getter semantic download; fastembed comes with Canvas Getter itself, #132), and runs the tests marked real_model plus the
-  # evaluation script, so a model that stops finding paraphrases fails the build.
+  # (canvas-getter semantic download; fastembed comes with Canvas Getter itself, #132), and
+  # runs the tests marked real_model plus the evaluation script, so a model that stops finding
+  # paraphrases fails the build.
   semantic:
     needs: lint
     runs-on: ubuntu-latest

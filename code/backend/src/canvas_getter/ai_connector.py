@@ -1,16 +1,17 @@
 """AiConnector: a read-only stdio MCP server over the archive (FR-09, issue #75).
 
-The user's own AI app starts Canvas Getter itself and talks to it over a pipe (stdin/stdout). No network
-port is opened, so there is no token on this path. Every tool reads what is already in the
-archive folder; none writes anything, and none talks to Canvas.
+The user's own AI app starts Canvas Getter itself and talks to it over a pipe (stdin/stdout). No
+network port is opened, so there is no token on this path. Every tool reads what is already in
+the archive folder; none writes anything, and none talks to Canvas.
 
 Design
 ------
 - Each tool is a plain method returning plain Python data, so every tool is testable without the
   MCP SDK installed.
 - Reading the archive reuses the same helpers the web page uses
-  (``canvas_getter.web.archive`` / ``canvas_getter.web.modules``) and the same search (``canvas_getter.search_index``), so
-  the AI sees the archive exactly as the folder, the CLI and the web page do (mission rule 3).
+  (``canvas_getter.web.archive`` / ``canvas_getter.web.modules``) and the same search
+  (``canvas_getter.search_index``), so the AI sees the archive exactly as the folder,
+  the CLI and the web page do (mission rule 3).
 - ``_resolve`` confines every path to the archive: a ``..`` segment, an absolute path or a path
   that resolves outside the archive is refused, and a symlink is never followed out.
 - ``serve()`` wires the tools to an MCP ``Server`` over stdio. The ``mcp`` import is lazy, so
@@ -29,6 +30,7 @@ from pathlib import Path
 
 from canvas_getter.web.archive import course_folders, read_course
 
+from .names import SLUG
 from .search_index import SearchIndex
 from .semantic import Embedder
 
@@ -320,7 +322,7 @@ class AiConnector:
             text = result if isinstance(result, str) else json.dumps(result, indent=2, default=str)
             return text_result(text)
 
-        server = Server("canvas-getter", on_list_tools=_list_tools, on_call_tool=_call_tool)
+        server = Server(SLUG, on_list_tools=_list_tools, on_call_tool=_call_tool)
 
         async def _run() -> None:
             async with stdio_server() as (read, write):

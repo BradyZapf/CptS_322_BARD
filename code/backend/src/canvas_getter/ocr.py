@@ -5,9 +5,9 @@ One engine: Xiaomi-OCR-0, a small open vision model (0.9B parameters, Apache-2.0
 handwritten, and in the round-2 bake-off (specs/features/S3-12-ocr/bakeoff-2/notes.md) it read
 87.5% of handwritten words, against 59% for RapidOCR and about 10% for Tesseract.
 
-The model (about 1.7 GB) is downloaded once, by `canvas-getter ocr download`, and never during a sync or
-a search (mission rules 2 and 6): a sync only loads it from the local cache, and a sync on a
-computer without it says how to get it.
+The model (about 1.7 GB) is downloaded once, by `canvas-getter ocr download`, and never during a
+sync or a search (mission rules 2 and 6): a sync only loads it from the local cache, and a sync
+on a computer without it says how to get it.
 
 OCR is optional (`pip install .[ocr]`). Nothing here imports an OCR package at the top of the
 file, so Canvas Getter imports and runs normally without them; find_engine() then returns MissingOcr.
@@ -131,8 +131,8 @@ def fit_to_pixels(image: Image, max_pixels: int = MODEL_PIXELS) -> Image:
 
 def _quiet_libraries() -> None:
     """transformers and huggingface_hub print notes (slow fallback kernels, Windows symlinks) on
-    stderr. They would flood `canvas-getter sync`'s progress lines and mean nothing to a student, so only
-    real errors are shown."""
+    stderr. They would flood the progress lines of `canvas-getter sync` and mean nothing to a
+    student, so only real errors are shown."""
     import logging
     import os
     import warnings
@@ -419,9 +419,9 @@ def check_image() -> Image:
 
 
 def download_and_check(say: Callable[[str], None] = print, again: str = RETRY_COMMAND) -> int:
-    """`canvas-getter ocr download`: get the model once, then read a drawn image with it to prove it works
-    on this computer. 0 if it works, 1 if not (with a plain-words reason). `again` is what a
-    failed download tells the user to do (#132: the page says its own button, not a command)."""
+    """`canvas-getter ocr download`: get the model once, then read a drawn image with it to prove it
+    works on this computer. 0 if it works, 1 if not (with a plain-words reason). `again` is what
+    a failed download tells the user to do (#132: the page says its own button, not a command)."""
     if not _extra_installed():
         say(OCR_HINT)
         return 1

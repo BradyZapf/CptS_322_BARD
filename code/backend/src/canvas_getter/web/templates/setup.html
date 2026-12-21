@@ -9,11 +9,12 @@
 {% include "_wizard.html" %}
 {% if note %}<p class="notice" role="status">{{ note }}</p>{% endif %}
 {% if not connected and not synced %}
-<p class="lead">Welcome! Setting up Canvas Getter takes a few minutes. <a class="button-link" href="{{ base }}/setup/welcome">Start setup</a></p>
+<p class="lead">Welcome! Setting up Canvas Getter takes a few minutes.
+<a class="button-link" href="{{ base }}/setup/welcome">Start setup</a></p>
 {% endif %}
 <ol class="setup-steps">
   <li><h2><a href="{{ base }}/setup/welcome">Welcome</a></h2>
-    <p class="muted">What Canvas Getter saves, and where on this computer.</p></li>
+    <p class="muted">What is saved, and what you need.</p></li>
   <li><h2><a href="{{ base }}/setup/folder">Folder</a></h2>
     <p>Saving to <code class="folder-path">{{ storage }}</code>.</p></li>
   <li><h2><a href="{{ base }}/setup/connect">Connect</a></h2>

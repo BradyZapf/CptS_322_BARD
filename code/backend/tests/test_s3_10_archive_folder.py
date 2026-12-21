@@ -131,6 +131,13 @@ def test_an_archive_from_the_first_version_is_still_a_canvas_getter_folder(home,
     assert archive_folder.check(str(home / "old"), config).kind == archive_folder.ARCHIVE
 
 
+def test_a_folder_from_when_the_program_was_called_bard_is_still_accepted(home, config):
+    # #76: the default folder was ~/BARD. Choosing it brings the coursework back.
+    server, client = _server(_picked(config, _make_archive(home / "BARD")))
+    assert "It already has 1 saved course." in _get(server, client, "setup/folder")
+    assert "FAKE-101" in _get(server, client, "")
+
+
 def test_a_first_sync_cut_off_at_its_first_file_leaves_a_canvas_getter_folder(home, config, monkeypatch):
     # or neither Erase nor the Folder step would know the folder again
     user = _picked(config, home / "Mine")

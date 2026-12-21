@@ -4,11 +4,11 @@ All paths under `code/backend/` unless they start with `docs/`, `features/` or `
 
 ## Files changed
 
-- `src/canvas_getter/models.py`: new `DiscussionReply` dataclass and new `Discussion(CourseItem)`, both
-  with defaults so nothing else in `models.py` changes (allowed addition per AGENTS.md section 3).
-  `Discussion.to_text()` renders the topic message and its replies as indented markdown, keeping
-  the thread; a blocked topic renders its message plus a "replies not available" line. A module
-  helper `_reply_lines()` does the indenting.
+- `src/canvas_getter/models.py`: new `DiscussionReply` dataclass and new `Discussion(CourseItem)`,
+  both with defaults so nothing else in `models.py` changes (allowed addition per AGENTS.md
+  section 3). `Discussion.to_text()` renders the topic message and its replies as indented
+  markdown, keeping the thread; a blocked topic renders its message plus a "replies not available"
+  line. A module helper `_reply_lines()` does the indenting.
 - `src/canvas_getter/canvas_connection.py`: discussions are read inside `get_course_items`, as a new
   Step 3b between modules and files, so they ride the existing part-result / blocked-tab / retry
   machinery.
@@ -24,10 +24,10 @@ All paths under `code/backend/` unless they start with `docs/`, `features/` or `
   - `_discussion_html()`: all the HTML of a topic and its replies, fed into the existing file
     scan so inline `/files/<id>` attachments download like any other file.
   - New reason constant `REPLIES_HIDDEN_REASON`.
-- `src/canvas_getter/sync.py`: the item loop already saves any non-`CourseFile` item through `_save_text`,
-  so a `Discussion` is saved and indexed with no new branch. One added line: a blocked discussion
-  is also recorded in the report (`record_missed(f"{title} (replies)", reason)`) so it is reported
-  honestly (FR-04).
+- `src/canvas_getter/sync.py`: the item loop already saves any non-`CourseFile` item through
+  `_save_text`, so a `Discussion` is saved and indexed with no new branch. One added line: a
+  blocked discussion is also recorded in the report
+  (`record_missed(f"{title} (replies)", reason)`) so it is reported honestly (FR-04).
 - `tests/fakes.py`: `FakeReply`, `FakeDiscussion`, `FakeGroup`; `FakeCourse.discussion()` and
   `.group()`; `"discussions"` added to the tabs that can be `block()`ed; routes for
   `/discussion_topics`, `/discussion_topics/:id/view`, course `/groups`, and

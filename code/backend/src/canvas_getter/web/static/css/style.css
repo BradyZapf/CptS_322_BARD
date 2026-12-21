@@ -73,7 +73,10 @@ h3 { font-size: 1.1rem; }
   max-width: 64rem; margin: 0 auto; padding: .6rem var(--space);
   display: flex; flex-wrap: wrap; align-items: center; gap: .5rem 1.5rem;
 }
-.brand { font-weight: 700; font-size: 1.2rem; color: var(--text); text-decoration: none; }
+.brand {
+  font-weight: 700; font-size: 1.2rem; color: var(--text); text-decoration: none;
+  white-space: nowrap;
+}
 .site-nav ul { list-style: none; margin: 0; padding: 0; display: flex; flex-wrap: wrap; gap: .25rem; }
 .site-nav a {
   display: inline-block; padding: .3rem .7rem; border-radius: var(--radius);
@@ -253,7 +256,7 @@ button.danger { background: var(--warn-text); color: var(--bg); border-color: va
 .summary dt { font-weight: 700; margin-top: .4rem; }
 .summary dd { margin-left: 0; }
 
-/* #132: setup fixes. The access-key banner, the "Canvas Getter closed" cover, the progress bar and the
+/* #132: setup fixes. The access-key banner, the "has closed" cover, the progress bar and the
    finished first sync. */
 .key-banner { background: var(--warn-bg, #fff4e5); color: var(--warn-text); padding: .6rem 1rem; margin: 0; border-bottom: 2px solid var(--warn-text); }
 .closed-cover { position: fixed; inset: 0; background: rgba(0, 0, 0, .55); display: flex; align-items: center; justify-content: center; z-index: 1000; }

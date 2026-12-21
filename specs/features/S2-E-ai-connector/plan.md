@@ -2,9 +2,10 @@
 
 ## Files this story touches
 
-- `code/backend/src/canvas_getter/ai_connector.py` — rewrite the placeholder into the real connector.
-- `code/backend/src/canvas_getter/__main__.py` / `cli.py` — add nothing required; the entry point is a
-  new `canvas-getter-mcp` console script, so no CLI subcommand is needed.
+- `code/backend/src/canvas_getter/ai_connector.py` — rewrite the placeholder into the real
+  connector.
+- `code/backend/src/canvas_getter/__main__.py` / `cli.py` — add nothing required; the entry point
+  is a new `canvas-getter-mcp` console script, so no CLI subcommand is needed.
 - `pyproject.toml` — add the `mcp` dependency and a `canvas-getter-mcp` console-script entry point.
 - `code/backend/tests/test_s2_e_ai_connector.py` — new test file, one test per acceptance
   criterion.
@@ -17,13 +18,14 @@ Do not change other files except to wire your code in. `models.py` is unchanged.
 ## Design
 
 `AiConnector(archive_dir)` holds the archive path. Each tool is a plain method returning plain
-Python data (lists of dicts, strings), so every tool is testable without the MCP SDK. Reading
-the archive reuses `canvas_getter.web.archive.read_course`, `canvas_getter.web.archive.course_folders` and
-`canvas_getter.web.modules.parse_module_md`; search reuses `canvas_getter.search_index.SearchIndex`.
+Python data (lists of dicts, strings), so every tool is testable without the MCP SDK. Reading the
+archive reuses `canvas_getter.web.archive.read_course`, `canvas_getter.web.archive.course_folders`
+and `canvas_getter.web.modules.parse_module_md`; search reuses
+`canvas_getter.search_index.SearchIndex`.
 
 Path safety: `_resolve(path)` rejects any `..` segment and any path that resolves outside the
-archive (the same rule `canvas_getter.web.server._guard_path` uses), raising `ValueError`. Nothing in
-the connector ever opens a file for writing or calls `CanvasConnection`.
+archive (the same rule `canvas_getter.web.server._guard_path` uses), raising `ValueError`. Nothing
+in the connector ever opens a file for writing or calls `CanvasConnection`.
 
 `serve()` imports `mcp` lazily, builds an `mcp.server.Server` with its `on_list_tools` /
 `on_call_tool` handlers (MCP SDK 2.x; 1.x's `@server.list_tools()` decorators are gone, issue

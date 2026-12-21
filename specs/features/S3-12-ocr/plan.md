@@ -21,10 +21,10 @@ From 2026-12-06, after the round-2 bake-off (most scans students need read are h
 5. **Engine:** Xiaomi-OCR-0 (0.9B parameters, Apache-2.0) only. Tesseract, RapidOCR and the
    two-engine pick are removed. On 172 handwritten pages it read 87.5% of words; RapidOCR 59%.
    Accurate over fast: about 20 to 45 s a page on a laptop CPU.
-6. **Dependencies (approved):** the `[ocr]` extra becomes `torch`, `torchvision`,
-   `transformers`, `pillow` and `pypdfium2`. On by default once installed; no opt-in setting.
-   (Changed by #130, 2026-12-20: off unless the user runs `canvas-getter ocr on`, or `canvas-getter sync --ocr`
-   for one sync. The setting lives in `SyncChoices.ocr`; `cli.run_sync` picks the engine.)
+6. **Dependencies (approved):** the `[ocr]` extra becomes `torch`, `torchvision`, `transformers`,
+   `pillow` and `pypdfium2`. On by default once installed; no opt-in setting. (Changed by #130,
+   2026-12-20: off unless the user runs `canvas-getter ocr on`, or `canvas-getter sync --ocr` for
+   one sync. The setting lives in `SyncChoices.ocr`; `cli.run_sync` picks the engine.)
 7. **One-time download (approved):** the model (about 1.7 GB) is downloaded only by the new
    `canvas-getter ocr download` command, never during a sync (rule 6).
 8. **Limits:** 50 pages and **1800 s** per file, and `MIN_OCR_LETTERS = 20`.
@@ -61,8 +61,8 @@ From 2026-12-06, after the round-2 bake-off (most scans students need read are h
   - `find_engine()`: `MissingOcr(OCR_HINT)` if the extra does not import, `MissingOcr(MODEL_HINT)`
     if the model is not in the local cache (`model_downloaded()`, disk only), otherwise an
     `OcrReader` around a `LazyEngine`. It loads nothing.
-  - `download_and_check()`: `canvas-getter ocr download`. Downloads the pinned model, then reads a drawn
-    check image with it; plain-words messages for each failure.
+  - `download_and_check()`: `canvas-getter ocr download`. Downloads the pinned model, then reads a
+    drawn check image with it; plain-words messages for each failure.
 - `src/canvas_getter/models.py` (additive only, everything gets a default, AGENTS.md section 3):
   - Constants `OCR_REASON`, `OCR_NO_TEXT_REASON`, `PAGES_NOT_READ`, `OCR_HEADER`.
   - `CourseFile.extract_text(self, path, ocr=None, on_ocr=None)`: PDF pages with no text, and
@@ -70,9 +70,10 @@ From 2026-12-06, after the round-2 bake-off (most scans students need read are h
     `SAVED` with `OCR_REASON`. With `ocr=None` nothing changes, so the S2-11 tests are untouched.
   - In a PDF with typed pages, scanned pages where OCR finds no real text (blank, a figure) are
     not reported as "not read", and `ocr_tried` remembers it so they are not OCR'd again.
-- `src/canvas_getter/sync.py`: `SyncCoursework.__init__(..., ocr=None)` passes it to `extract_text()` and
-  `check_still_readable()`. Only the CLI turns OCR on.
-- `src/canvas_getter/cli.py`: `canvas-getter sync` calls `ocr.find_engine()`; new `canvas-getter ocr download`.
+- `src/canvas_getter/sync.py`: `SyncCoursework.__init__(..., ocr=None)` passes it to
+  `extract_text()` and `check_still_readable()`. Only the CLI turns OCR on.
+- `src/canvas_getter/cli.py`: `canvas-getter sync` calls `ocr.find_engine()`; new
+  `canvas-getter ocr download`.
 - `tests/test_s3_12_ocr.py`.
 - `docs/TraceabilityMatrix.md`: rows for the test file and the feature file.
 
@@ -116,8 +117,9 @@ From 2026-12-06, after the round-2 bake-off (most scans students need read are h
 
 ## S3-12d Images of text (in Sprint 3)
 
-- `src/canvas_getter/models.py`: `.png`/`.jpg`/`.jpeg` are read only when OCR is passed in; an image under
-  `MIN_OCR_LETTERS` gets no .md and keeps its status (never `unreadable`, unlike a PDF).
+- `src/canvas_getter/models.py`: `.png`/`.jpg`/`.jpeg` are read only when OCR is passed in; an
+  image under `MIN_OCR_LETTERS` gets no .md and keeps its status (never `unreadable`, unlike a
+  PDF).
 
 ## S3-12e Fixtures, fake engine, CI, Docker
 
@@ -128,16 +130,16 @@ From 2026-12-06, after the round-2 bake-off (most scans students need read are h
   test; the OCR tests override it. The skip allowlist gains "real OCR model: not installed on
   this computer", for teammates without the model.
 - `.github/workflows/ci.yml`: every OS installs torch (on Linux from PyTorch's CPU index), the
-  `[ocr]` extra and the model (`python -m canvas_getter ocr download`, cached with `actions/cache` under a
-  key naming the model revision). `CANVAS_GETTER_REQUIRE_OCR=1` turns a missing model into a failure, so
-  the real-model tests run on all three systems.
-- `src/canvas_getter/search_index.py`: the `ocr_tried` and `pages_not_read` tables, written through the
-  sync's batch connection (`_open()`).
-- `src/canvas_getter/ai_connector.py` (review of #103): `read_document` reads an OCR'd image through its
-  .md, like a PDF. An image with no .md is still `saved`, never `unreadable`.
+  `[ocr]` extra and the model (`python -m canvas_getter ocr download`, cached with `actions/cache`
+  under a key naming the model revision). `CANVAS_GETTER_REQUIRE_OCR=1` turns a missing model into
+  a failure, so the real-model tests run on all three systems.
+- `src/canvas_getter/search_index.py`: the `ocr_tried` and `pages_not_read` tables, written
+  through the sync's batch connection (`_open()`).
+- `src/canvas_getter/ai_connector.py` (review of #103): `read_document` reads an OCR'd image
+  through its .md, like a PDF. An image with no .md is still `saved`, never `unreadable`.
 - `Dockerfile`: two stages. The first installs torch (CPU index) and `.[ocr]`, runs
-  `canvas-getter ocr download` and builds the demo archive. The second, the image Railway runs, installs
-  only `.` and copies the archive in, so it carries no torch or model.
+  `canvas-getter ocr download` and builds the demo archive. The second, the image Railway runs,
+  installs only `.` and copies the archive in, so it carries no torch or model.
 - `deploy/make_demo_archive.py`: one drawn scanned handout (made-up text, rule 7), read with
   `find_engine()` at build time. `.github/workflows/docker.yml`: the smoke test searches for a
   phrase that is only in that scan.
@@ -145,11 +147,11 @@ From 2026-12-06, after the round-2 bake-off (most scans students need read are h
 ## S3-12f OCR is off unless turned on (#130)
 
 - `src/canvas_getter/ocr.py`: `OCR_OFF_HINT` and `LAPTOP_WARNING`.
-- `src/canvas_getter/setup.py`: `SyncChoices.ocr: bool = False`. `src/canvas_getter/user.py`: saved and loaded
-  with the other choices (only `true` means on).
-- `src/canvas_getter/cli.py`: `sync_ocr()`, `run_sync(..., use_ocr=None)` (None follows the setting, so
-  the web page's `sync_job.py` is unchanged), `canvas-getter sync --ocr/--no-ocr`, `canvas-getter ocr on|off|status`;
-  `setup_choices` keeps the saved setting.
+- `src/canvas_getter/setup.py`: `SyncChoices.ocr: bool = False`. `src/canvas_getter/user.py`:
+  saved and loaded with the other choices (only `true` means on).
+- `src/canvas_getter/cli.py`: `sync_ocr()`, `run_sync(..., use_ocr=None)` (None follows the
+  setting, so the web page's `sync_job.py` is unchanged), `canvas-getter sync --ocr/--no-ocr`,
+  `canvas-getter ocr on|off|status`; `setup_choices` keeps the saved setting.
 - `code/backend/src/canvas_getter/web/server.py`: the Setup page's save keeps the saved setting.
 - Tests: `test_s3_12_ocr.py`; `test_s3_14_setup.py` and `test_s3_10_web_setup.py` (the saved
   `choices` block now has `ocr`, and saving choices keeps it).

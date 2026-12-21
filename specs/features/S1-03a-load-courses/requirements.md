@@ -3,8 +3,8 @@
 **Covers:** NFR-02 (works offline after a sync)
 
 **User story.** As a student who has already synced their courses, I want Canvas Getter to read my
-assignments back from the archive folder so that commands like `canvas-getter due` and `canvas-getter search`
-work without connecting to Canvas again.
+assignments back from the archive folder so that commands like `canvas-getter due` and
+`canvas-getter search` work without connecting to Canvas again.
 
 **Gherkin:** `features/loading_courses_from_archive.feature`
 

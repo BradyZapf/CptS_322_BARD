@@ -39,6 +39,8 @@ which tags it pushed: `latest` and `sha-<first 7 characters of the commit>`.
 1. **New Project → Deploy a Docker Image**, image `docker.io/<username>/bard-demo:latest`.
 2. **Variables:** add `CANVAS_GETTER_WEB_SECRET` = a random string of at least 32 characters
    (for example the output of `openssl rand -hex 32`, or `python -c "import secrets; print(secrets.token_hex(32))"`).
+   Set up before the rename? Rename the old `BARD_WEB_SECRET` to this **before** deploying the new image,
+   or the demo will not start.
    Do not set `PORT`: Railway sets it, and `canvas-getter-web` listens on it.
 3. **Settings → Networking → Generate Domain.**
 4. Open `https://<your-domain>/<CANVAS_GETTER_WEB_SECRET>/`. The root URL without the secret answers 403
@@ -59,8 +61,8 @@ docker run --rm -p 8080:8080 -e CANVAS_GETTER_WEB_SECRET=$(openssl rand -hex 32)
 Then open `http://localhost:8080/<the same secret>/`.
 
 ## Rules
-- Never copy a real archive (`~/Canvas Getter`) or `~/.canvas-getter/config.json` into the image. `.dockerignore`
-  keeps them out of the build.
+- Never copy a real archive (`~/Canvas Getter`) or `~/.canvas-getter/config.json` into the image.
+  `.dockerignore` keeps them out of the build.
 - Keep the Railway logs to the team: Flask logs each request path, and the path includes the secret.
 - When a feature needs a system package, add it to the `Dockerfile` in that feature's pull
   request.

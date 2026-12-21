@@ -31,8 +31,8 @@ index, which S3-07 export, S3-08 MCP and S3-13 semantic search read like any oth
 - OCR reads text that is already on the page. It writes nothing of its own, so it fits rule 4
   ("Canvas Getter does not answer questions or write text"). The model can misread a word as another
   real word, so every OCR .md keeps the line saying it may contain mistakes (team, 2026-12-06).
-- The model is downloaded once, only by `canvas-getter ocr download`, never during a sync or a search
-  (rule 6). The model's revision is pinned in `ocr.py`.
+- The model is downloaded once, only by `canvas-getter ocr download`, never during a sync or a
+  search (rule 6). The model's revision is pinned in `ocr.py`.
 - OCR is optional to install: `pip install .[ocr]`, then `canvas-getter ocr download`. Without them,
   Canvas Getter works exactly as today. Nothing installs or downloads OCR on its own (#130).
 - Tests use hand-made scans only, never real coursework (rule 7).
@@ -89,13 +89,13 @@ index, which S3-07 export, S3-08 MCP and S3-13 semantic search read like any oth
 - With no engine passed in (the default), the sync behaves exactly as S2-11: a scan is
   `unreadable` with the reason "no text found, probably a scan", word for word, so every
   existing S2-11 test passes unchanged
-- When OCR is turned on (S3-12f) but not installed, or the model is not downloaded, a scan's reason is the S2-11 reason
-  followed by how to turn OCR on ("no text found, probably a scan; OCR is not installed, see
-  `pip install ".[ocr]"`, then `canvas-getter ocr download`", or "...; the OCR model is not downloaded
-  yet, run `canvas-getter ocr download` once"). Finding OCR loads nothing: it checks the packages import
-  and the model is on disk
-- `canvas-getter ocr download` downloads the model, then reads a drawn check image with it, and says in
-  plain words if either step fails
+- When OCR is turned on (S3-12f) but not installed, or the model is not downloaded, a scan's
+  reason is the S2-11 reason followed by how to turn OCR on ("no text found, probably a scan; OCR
+  is not installed, see `pip install ".[ocr]"`, then `canvas-getter ocr download`", or "...; the
+  OCR model is not downloaded yet, run `canvas-getter ocr download` once"). Finding OCR loads
+  nothing: it checks the packages import and the model is on disk
+- `canvas-getter ocr download` downloads the model, then reads a drawn check image with it, and
+  says in plain words if either step fails
 - On a later sync, an unchanged scan that already has an OCR .md is not OCR'd again, keeps its
   `saved` status and OCR reason, and its .md is not rewritten (same idea as S2-10, NFR-03)
 - An unchanged scan that OCR already tried and could not read (no real text, over a limit, an
@@ -154,18 +154,20 @@ asked for it, even on a computer that has OCR installed.
 
 - A saved setting `ocr`, kept with the other sync choices in the config file, is off by default.
   Anything other than `true` there means off
-- `canvas-getter ocr on` / `canvas-getter ocr off` change it and keep the token and other choices; `canvas-getter ocr status`
-  says which it is. Installing OCR never turns it on. Turning it on installs and downloads nothing: if the extra or the model is
-  missing, it says how to get them. Without a connection it saves nothing and says why
+- `canvas-getter ocr on` / `canvas-getter ocr off` change it and keep the token and other choices;
+  `canvas-getter ocr status` says which it is. Installing OCR never turns it on. Turning it on
+  installs and downloads nothing: if the extra or the model is missing, it says how to get them.
+  Without a connection it saves nothing and says why
 - A sync runs OCR only when the setting is on and the engine is installed. With it off, the
   engine is never looked for or called, even when installed
-- `canvas-getter sync --ocr` / `--no-ocr` override the setting for that one sync (also with `--quiet`, the
-  scheduled sync) and do not change it
+- `canvas-getter sync --ocr` / `--no-ocr` override the setting for that one sync (also with
+  `--quiet`, the scheduled sync) and do not change it
 - The web page's Sync button follows the saved setting
 - With OCR off, a scan is `unreadable` (a mixed PDF: saved with "pages not read") with the S2-11
-  reason followed by "OCR is turned off, turn it on with `canvas-getter ocr on` (or `canvas-getter sync --ocr` for
-  one sync); not recommended on laptops: it is slow and keeps the CPU busy", and the coverage
-  report lists it. `canvas-getter ocr on` and the `--help` text say the same about laptops
+  reason followed by "OCR is turned off, turn it on with `canvas-getter ocr on` (or
+  `canvas-getter sync --ocr` for one sync); not recommended on laptops: it is slow and keeps the
+  CPU busy", and the coverage report lists it. `canvas-getter ocr on` and the `--help` text say
+  the same about laptops
 - A later sync with OCR on reads the scans (and images) skipped while it was off, even though the
   files are unchanged, with no full re-sync and no new download; they are then searchable
 - Saving choices again (`canvas-getter setup`, the web Setup page) keeps the OCR setting

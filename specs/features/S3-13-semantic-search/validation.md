@@ -7,17 +7,17 @@ Done means all of these are true. The pull request template has the checklist to
 - `ruff check .` is clean
 - `python scripts/check_traceability.py` passes (rows for `test_s3_13_semantic_search` and
   `searching_by_meaning`)
-- CI's `semantic` job passes: the real model is downloaded with `canvas-getter semantic download` and
-  `pytest -m real_model` passes on Ubuntu
+- CI's `semantic` job passes: the real model is downloaded with `canvas-getter semantic download`
+  and `pytest -m real_model` passes on Ubuntu
 - `python scripts/eval_search.py` results for the real model are recorded in
   `docs/Reports/03_TestPlan.md` (TC-12)
-- Tried by hand: `pip install .[semantic]` (now plain `pip install .`, #132), `canvas-getter semantic
-  download`, `canvas-getter sync`, then `canvas-getter search` with a paraphrase, `--exact`, and the web page with
-  and without the checkbox
-- Without fastembed or the model: `canvas-getter sync` and `canvas-getter search` work as before and say how to
-  fix it
-- #132: the installed app loads fastembed and the model (`Canvas Getter semantic download`, then
-  `Canvas Getter semantic status` says "Search by meaning is on"), checked with the Linux bundle in a
+- Tried by hand: `pip install .[semantic]` (now plain `pip install .`, #132),
+  `canvas-getter semantic download`, `canvas-getter sync`, then `canvas-getter search` with a
+  paraphrase, `--exact`, and the web page with and without the checkbox
+- Without fastembed or the model: `canvas-getter sync` and `canvas-getter search` work as before
+  and say how to fix it
+- #132: the installed app loads fastembed and the model (`CanvasGetter semantic download`, then
+  `CanvasGetter semantic status` says "Search by meaning is on"), checked with the Linux bundle in a
   temporary home folder; the setup page's automatic download and its failure line are tested in
   `test_s3_10_web_settings.py` (S3-10 R6)
 
@@ -46,7 +46,7 @@ All in `code/backend/tests/test_s3_13_semantic_search.py`.
 - Progress shows the step -> `test_the_sync_progress_shows_the_embedding_step`
 - Failure partway -> `test_embedding_that_fails_partway_keeps_the_sync_and_what_was_embedded`
 - Erase removes it -> `test_erase_removes_the_vector_index`
-- Downloaded only on request -> `test_loading_the_model_never_downloads_and_says_how_to_get_it`, `test_canvas_getter_semantic_download_is_the_one_command_that_downloads`, `test_canvas_getter_semantic_download_without_the_extra_says_how_to_install`, `test_canvas_getter_semantic_download_that_fails_says_why`, `test_without_the_extra_search_by_meaning_is_off_with_the_install_hint`, `test_a_downloaded_model_is_loaded_from_the_model_folder`, `test_canvas_getter_semantic_status_says_whether_it_is_on`
+- Downloaded only on request -> `test_loading_the_model_never_downloads_and_says_how_to_get_it`, `test_canvas_getter_semantic_download_is_the_one_command_that_downloads`, `test_canvas_getter_semantic_download_without_fastembed_says_to_reinstall`, `test_canvas_getter_semantic_download_that_fails_says_why`, `test_without_the_extra_search_by_meaning_is_off_with_the_install_hint`, `test_a_downloaded_model_is_loaded_from_the_model_folder`, `test_canvas_getter_semantic_status_says_whether_it_is_on`
 
 ### S3-13d hybrid search
 - No shared words, found by meaning -> `test_a_query_with_no_shared_words_finds_the_passage_by_meaning`

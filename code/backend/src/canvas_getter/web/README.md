@@ -1,7 +1,8 @@
-# Frontend
+# The web page
 
-The frontend is a local Flask web page that lets you browse and search your Canvas Getter archive
-in a browser. It reads only the archive folder — it never calls Canvas or the internet.
+`canvas_getter.web` is a local Flask web page that lets you browse and search your Canvas Getter
+archive in a browser. Browsing reads only the archive folder. Setup and sync, on your own
+computer, also talk to Canvas.
 
 ## Setup
 
@@ -18,7 +19,22 @@ From the repository root:
 pip install -e ".[dev]"
 ```
 
-This installs the `canvas-getter` package (backend), the `canvas_getter.web` package (frontend), and Flask.
+This installs the `canvas-getter` package, which includes this page, and Flask.
+
+### Layout
+
+Everything is in `code/backend/src/canvas_getter/web/`:
+
+| Path | What it is |
+|---|---|
+| `__main__.py` | The `canvas-getter-web` command |
+| `launcher.py` | `canvas-getter-launch`, what the desktop shortcut runs |
+| `server.py` | The Flask server and its routes |
+| `archive.py`, `browse.py`, `modules.py`, `export.py` | Read the archive for the pages |
+| `setup_job.py`, `sync_job.py`, `extras.py` | Background work: course scan, sync, model downloads |
+| `templates/`, `static/` | The HTML pages, and their CSS and JavaScript |
+
+The tests are in `code/backend/tests/`.
 
 ## Running
 

@@ -2,8 +2,8 @@
 # Python bundled. Build from the repo root:  pyinstaller --noconfirm packaging/canvas-getter.spec
 #
 # Search by meaning IS bundled (#132: always included, always on): fastembed, ONNX Runtime,
-# NumPy, tokenizers, huggingface_hub and Pillow (fastembed imports it), about 120 MB more unpacked. Its
-# model (about 67 MB) is not: first-time setup downloads it.
+# NumPy, tokenizers, huggingface_hub and Pillow (fastembed imports it), about 120 MB more
+# unpacked. Its model (about 67 MB) is not: first-time setup downloads it.
 # OCR is NOT bundled: PyTorch and transformers are gigabytes. The app's Settings page explains
 # that and what to do instead. The excludes below keep PyInstaller from pulling them in just
 # because they are installed in the build environment.
@@ -46,5 +46,7 @@ coll = COLLECT(exe, a.binaries, a.datas, name="CanvasGetter")  # noqa: F821
 if sys.platform == "darwin":
     app = BUNDLE(  # noqa: F821
         coll, name="CanvasGetter.app", bundle_identifier="edu.wsu.cpts322.canvas-getter",
-        info_plist={"CFBundleShortVersionString": "0.1.0", "LSUIElement": False},
+        # the file is CanvasGetter.app; these are the name macOS shows people
+        info_plist={"CFBundleName": "Canvas Getter", "CFBundleDisplayName": "Canvas Getter",
+                    "CFBundleShortVersionString": "0.1.0", "LSUIElement": False},
     )

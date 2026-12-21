@@ -6,8 +6,8 @@ or `specs/`.
 
 ## S2-10 Text from PDF and Word files
 
-- `src/canvas_getter/models.py`: `CourseFile.extract_text()` body only (pypdf, python-docx); no other
-  change — the signature, and every other field it uses, already existed.
+- `src/canvas_getter/models.py`: `CourseFile.extract_text()` body only (pypdf, python-docx); no
+  other change — the signature, and every other field it uses, already existed.
 - `src/canvas_getter/sync.py`: `_save_file` calls `extract_text()` after a new or changed file is
   downloaded, sets `text_path`, and adds the item to the search index on success. The
   "unchanged since last sync" branch is untouched, so a second sync never re-extracts (NFR-03).
@@ -25,17 +25,17 @@ or `specs/`.
   unchanged original without writing anything, for the second-sync case. Both share a new
   private `_read_text()` (and `_pdf_text()`/`_word_text()`, which now return `(text, reason)`
   instead of a bare string).
-- `src/canvas_getter/sync.py`: `_save_file` calls `check_still_readable()` on the unchanged-file branch
-  and reports `UNREADABLE` files (on either branch) with `report.record_missed(...)`.
+- `src/canvas_getter/sync.py`: `_save_file` calls `check_still_readable()` on the unchanged-file
+  branch and reports `UNREADABLE` files (on either branch) with `report.record_missed(...)`.
 - `tests/test_s2_c_file_work.py`: the S2-11 tests, same shared file as S2-10.
 
 ## S2-12 Download the user's own submission files
 
-- `src/canvas_getter/canvas_connection.py`: new `get_own_submission(course, assignment_id)`. Always asks
-  for user "self" (`get_assignment(id).get_submission("self")`) — there is no parameter through
-  which it could ask for anyone else's. Returns `None` when nothing has been handed in
-  (`submitted_at` is empty); otherwise a `Submission` with its attachments as `CourseFile`s
-  (not yet downloaded — same shape `get_course_items()` hands back files in).
+- `src/canvas_getter/canvas_connection.py`: new `get_own_submission(course, assignment_id)`.
+  Always asks for user "self" (`get_assignment(id).get_submission("self")`) — there is no
+  parameter through which it could ask for anyone else's. Returns `None` when nothing has been
+  handed in (`submitted_at` is empty); otherwise a `Submission` with its attachments as
+  `CourseFile`s (not yet downloaded — same shape `get_course_items()` hands back files in).
 - `src/canvas_getter/sync.py`: new `_save_submission(course, assignment, report)`, called for every
   `Assignment` right after its own `.md` is saved. `_save_file` gained two optional parameters,
   `folder` and `name` (both default to the old behaviour, so every existing caller is

@@ -48,13 +48,17 @@ htmlcov/
 *.tmp
 *.bak
 
-# BARD
+# Canvas Getter (and BARD, its old name: keep old archives and settings out too)
 .pytest_cache/
 .ruff_cache/
 config.json
 CLAUDE.local.md
 AGENTS.local.md
+/Canvas Getter/
 /BARD/
+.canvas-getter/
+.canvas-getter-models/
+.bard/
 *.db
 
 # OCR bake-off (S3-12): generated pages and engine output

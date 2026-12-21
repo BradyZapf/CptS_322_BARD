@@ -727,6 +727,9 @@ def scheduled_home(tmp_path, monkeypatch):
     monkeypatch.setattr(schedule, "home_dir", lambda: tmp_path)
     monkeypatch.setattr(schedule, "interpreter_path", lambda: Path("/opt/canvas-getter/bin/python"))
     monkeypatch.setattr(schedule, "_run", lambda args: commands.append(args))
+    # never the crontab of whoever runs the tests: enable and disable look in it for an old BARD line
+    monkeypatch.setattr(schedule, "_read_crontab", lambda: "")
+    monkeypatch.setattr(schedule, "_write_crontab", lambda content: None)
     return tmp_path, commands
 
 

@@ -308,7 +308,8 @@ class SyncCoursework:
         in_a_row = 0  # courses in a row that Canvas could not answer after every retry
         # Listing and downloading share one bounded pool. The connection submits the independent
         # lists to this pool, then _save_files reuses it for the latency-bound downloads.
-        with ThreadPoolExecutor(max_workers=self.max_workers, thread_name_prefix="canvas-getter-sync") as pool:
+        with ThreadPoolExecutor(max_workers=self.max_workers,
+                                thread_name_prefix="canvas-getter-sync") as pool:
             for number, course in enumerate(courses, start=1):
                 try:
                     if in_a_row >= GIVE_UP_AFTER:

@@ -8,7 +8,7 @@ The text is fixed: it holds no token, no course names and no coursework, only ho
 so a test can check it against fake data. The sync rewrites it only when the text changed, so an
 unchanged guide keeps its timestamp.
 
-The product and command names are constants here, so renaming the product is a one-line change.
+The product and command names come from names.py, so renaming the product changes this guide too.
 """
 
 from __future__ import annotations
@@ -18,11 +18,12 @@ import tempfile
 from pathlib import Path
 
 from .models import OCR_HEADER, PAGES_NOT_READ, FileStatus
+from .names import APP_NAME, SLUG
 
-PRODUCT_NAME = "Canvas Getter"
-CLI = "canvas-getter"  # the command line
-WEB_COMMAND = "canvas-getter-web"  # the local web page
-MCP_COMMAND = "canvas-getter-mcp"  # the AI connector (stdio MCP)
+PRODUCT_NAME = APP_NAME
+CLI = SLUG  # the command line
+WEB_COMMAND = f"{SLUG}-web"  # the local web page
+MCP_COMMAND = f"{SLUG}-mcp"  # the AI connector (stdio MCP)
 GUIDE_NAME = "README-for-AI.md"
 PROJECT_URL = "https://github.com/BradyZapf/CptS_322_BARD"  # install steps and source
 

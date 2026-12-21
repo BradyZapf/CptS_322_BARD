@@ -1,7 +1,7 @@
 """The installed app's entry point (#132): what PyInstaller freezes into the Canvas Getter program.
 
 Double-clicked (the desktop shortcut): open Canvas Getter's page in the browser, starting it if needed.
-With a command (`Canvas Getter sync --quiet`, what the computer's scheduler runs for automatic sync):
+With a command (`CanvasGetter sync --quiet`, what the computer's scheduler runs for automatic sync):
 run that command. Both are canvas_getter.web.launcher.main.
 """
 

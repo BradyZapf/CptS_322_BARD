@@ -18,7 +18,9 @@ from contextlib import suppress
 from dataclasses import dataclass
 from pathlib import Path
 
-FOLDER_NAME = "Canvas Getter"  # the default folder's name, and the one offered inside a fuller folder
+from .names import ARCHIVE_FOLDER
+
+FOLDER_NAME = ARCHIVE_FOLDER  # the default folder's name, and the one offered inside a fuller folder
 NEW, EMPTY, ARCHIVE = "new", "empty", "archive"
 
 # What tells Canvas Getter's index.db from another program's: the search table every version has made
@@ -125,7 +127,8 @@ def check(text: str, config_file: Path) -> Checked:
         # resolved, so a link is stored as the folder it leads to: erase never follows a link
         return _check(typed.resolve(), config_file)
     except (OSError, ValueError, RuntimeError):
-        return Checked(problem="Canvas Getter cannot open that folder. Check the address, or choose another one.")
+        return Checked(problem="Canvas Getter cannot open that folder. Check the address, or "
+                               "choose another one.")
 
 
 def _check(folder: Path, config_file: Path) -> Checked:
@@ -164,12 +167,13 @@ def _place_problem(folder: Path, config_file: Path) -> str:
     if shared_parent and (here.name.lower() in _SHARED or here.name.lower().startswith("onedrive")):
         return "Other programs save files there too. Canvas Getter needs its own folder."
     if any(is_archive(parent) for parent in folder.parents):
-        return "That folder is inside a Canvas Getter folder. Choose the Canvas Getter folder itself, or one outside it."
+        return ("That folder is inside a Canvas Getter folder. Choose that whole folder, or one "
+                "outside it.")
     return ""
 
 
 def _inside(folder: Path, config_file: Path) -> Path | None:
-    """A Canvas Getter folder inside `folder`, if that one would work."""
+    """A folder of our own inside `folder`, if that one would work."""
     inner = folder / FOLDER_NAME
     if folder.name == FOLDER_NAME or _place_problem(inner, config_file):
         return None

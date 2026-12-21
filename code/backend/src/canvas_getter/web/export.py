@@ -1,6 +1,6 @@
 """Build an export selection from the archive on disk (FR-08, web side of S2-E).
 
-The backend :class:`canvas_getter.exporter.Exporter` works on ``CourseItem`` objects. The web page only
+:class:`canvas_getter.exporter.Exporter` works on ``CourseItem`` objects. The web page only
 has the archive on disk, so this module reads the .md files a course saved back into the item
 objects the Exporter renders, and exposes helpers the export routes call:
 

@@ -3,8 +3,8 @@
 The page cannot wait for a sync inside one request: a sync takes minutes. So the Sync button
 starts a SyncJob and returns at once, and the page asks for the job's progress until it is done.
 
-The sync itself is `canvas_getter.cli.run_sync`, the same function the `sync` command uses, so the page
-and the CLI cannot drift apart. The scheduler's lock (S3-14) is held while the job runs, so a
+The sync itself is `canvas_getter.cli.run_sync`, the same function the `sync` command uses, so
+the page and the CLI cannot drift apart. The scheduler's lock (S3-14) is held while the job runs, so a
 web sync and a scheduled sync never write the archive at the same time.
 
 Nothing here reads or keeps the token: `run_sync` loads the connection, and only
@@ -32,8 +32,8 @@ SCHEDULED_RUNNING = "scheduled sync running"
 
 NOT_CONNECTED = "Not connected to Canvas yet. Connect on the Setup page first."
 # #132: the progress bar reads the lines SyncProgress (canvas_getter.sync_progress) and the meaning
-# index (canvas_getter.semantic) write. A test runs a real sync through SyncJob, so a changed line format
-# fails it.
+# index (canvas_getter.semantic) write. A test runs a real sync through SyncJob, so a changed
+# line format fails it.
 _COURSE = re.compile(r"^Course (\d+) of (\d+): (.+)$")
 _FOUND_FILES = re.compile(r"\b(\d+) files?(?:,|$)")
 _TALLY = re.compile(r"(\d+) saved, (\d+) unchanged, (\d+) skipped, (\d+) failed\]?$")

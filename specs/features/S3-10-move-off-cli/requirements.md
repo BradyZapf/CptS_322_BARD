@@ -40,9 +40,9 @@ The issue suggests splitting the story. Each slice is one pull request on top of
   time. It is not the secret, and it is not in any address.
 - When the browser sends an `Origin` header, it must be the page's own origin (403 otherwise).
 - The secret in the address is still required: a request without it is refused.
-- Actions exist only on the user's own page: `canvas-getter-web` gives the page the `User` only when it
-  listens on 127.0.0.1. The public demo (another address) gets no user and can only browse;
-  its Sync page says syncing is not available, and the action routes answer 404.
+- Actions exist only on the user's own page: `canvas-getter-web` gives the page the `User` only
+  when it listens on 127.0.0.1. The public demo (another address) gets no user and can only
+  browse; its Sync page says syncing is not available, and the action routes answer 404.
 - No response, header or log line from the page contains the Canvas token. The page never
   reads it: actions call backend functions that load the connection themselves.
 - The S2-09 tests are updated on purpose, not weakened: AC-6 names the one exception, and a new
@@ -53,8 +53,8 @@ The issue suggests splitting the story. Each slice is one pull request on top of
 - The header links to a Sync page. Its Sync now button starts a sync with the saved connection
   and the choices from setup (S3-14), and the page shows progress while it runs, then the report
   and the coverage report.
-- The sync is `canvas_getter.cli.run_sync`, the function the `sync` command now also uses, so the page
-  shows exactly the report the CLI prints and no logic is copied.
+- The sync is `canvas_getter.cli.run_sync`, the function the `sync` command now also uses, so the
+  page shows exactly the report the CLI prints and no logic is copied.
 - The button returns at once (Post/Redirect/Get) and the sync runs in the background. The page
   fetches new progress lines once a second with a same-origin script (`static/js/sync.js`) that
   writes plain text only. Without JavaScript the page still shows the progress so far and the
@@ -70,11 +70,11 @@ The issue suggests splitting the story. Each slice is one pull request on top of
 
 ### R3: Setup from the page (slice f)
 
-- The header links to a Setup page; the Sync page links to it where it mentions the choices.
-  It does what `canvas-getter setup` and `canvas-getter schedule` do, through the same S3-14 functions
-  (`available_courses`, `scan_courses`, `total_for`, `User.save_choices`) and, for the
-  schedule, `canvas_getter.cli.change_schedule`, which the `schedule` command now also uses. No setup
-  logic is copied into the page.
+- The header links to a Setup page; the Sync page links to it where it mentions the choices. It
+  does what `canvas-getter setup` and `canvas-getter schedule` do, through the same S3-14
+  functions (`available_courses`, `scan_courses`, `total_for`, `User.save_choices`) and, for the
+  schedule, `canvas_getter.cli.change_schedule`, which the `schedule` command now also uses. No
+  setup logic is copied into the page.
 - Scan my courses lists every term's courses and counts each one's files and size the way sync
   finds them (S3-14 R1). The scan runs in the background (Post/Redirect/Get): each course
   appears as it is counted, once a second with a same-origin script (`static/js/setup.js`)
@@ -102,35 +102,35 @@ The issue suggests splitting the story. Each slice is one pull request on top of
 
 ### R4: Connect, disconnect and erase from the page (slices b and e, #132)
 
-- The Setup page says whether Canvas Getter is connected, to which Canvas and as whom (the name Canvas
-  gave at connect time, saved beside the token; never the token), and links to a Connect page.
-  Nothing on the page tells the user to run a command.
+- The Setup page says whether Canvas Getter is connected, to which Canvas and as whom (the name
+  Canvas gave at connect time, saved beside the token; never the token), and links to a Connect
+  page. Nothing on the page tells the user to run a command.
 - Connect: the school's Canvas address, a "Get my access key" link that opens
-  `<address>/profile/settings` in a new tab, three short steps, and the token in a password
-  box (R9 says how the page words it). It goes through `cli.check_and_save_token`, the function `canvas-getter connect` uses: the address
-  is cut down to `https://host` (a bare host name gets https; anything else is refused before
-  Canvas is asked), the token is saved only after Canvas accepts it, a failed replace keeps the
-  old token, and "could not reach Canvas" (ConnectionError, Timeout) and "did not answer like
-  Canvas" (403, 500, ...) never say "rejected" (#17). A replace keeps the saved sync choices.
+  `<address>/profile/settings` in a new tab, three short steps, and the token in a password box
+  (R9 says how the page words it). It goes through `cli.check_and_save_token`, the function
+  `canvas-getter connect` uses: the address is cut down to `https://host` (a bare host name gets
+  https; anything else is refused before Canvas is asked), the token is saved only after Canvas
+  accepts it, a failed replace keeps the old token, and "could not reach Canvas" (ConnectionError,
+  Timeout) and "did not answer like Canvas" (403, 500, ...) never say "rejected" (#17). A replace
+  keeps the saved sync choices.
 - The token is only in the POST body. It is never in an address, a redirect, a log line or a
   page sent back; after a failure the form keeps the address and asks for the token again.
 - Disconnect goes through `cli.remove_token` (what `canvas-getter disconnect` says, including the
   revoke reminder); the archive is kept.
-- Erase goes through the same checks as `canvas-getter erase`: an unsafe folder is refused first, the
-  page lists what will be deleted (`cli.erase_preview`), nothing happens unless the user types
-  yes, and every outcome but "nothing to erase" and "not confirmed" ends with the revoke
-  reminder (`cli.erase_confirmed`). A partial erase lists what could not be removed and says
-  the erase is not complete. The page's saved course scan is forgotten after an erase.
+- Erase goes through the same checks as `canvas-getter erase`: an unsafe folder is refused first,
+  the page lists what will be deleted (`cli.erase_preview`), nothing happens unless the user types
+  yes, and every outcome but "nothing to erase" and "not confirmed" ends with the revoke reminder
+  (`cli.erase_confirmed`). A partial erase lists what could not be removed and says the erase is
+  not complete. The page's saved course scan is forgotten after an erase.
 - Connect, disconnect and erase wait while a sync or a scan runs. They follow R1 (CSRF, Origin,
   secret) and do not exist on the public demo (404).
 
 ### R5: First-time setup as a wizard (#132)
 
-- The Setup tab lists six steps, each with what is set now, and every step can be opened again
-  at any time: **Welcome** (what Canvas Getter saves and where, and that Canvas Getter itself talks only to Canvas),
-  **Folder** (R11),
-  **Connect** (R4), **Terms**, **Settings**, **First sync**. Every step page shows the steps
-  with the current one marked, and Back / Next links.
+- The Setup tab lists six steps, each with what is set now, and every step can be opened again at
+  any time: **Welcome** (what Canvas Getter saves and where, and that the app itself talks
+  only to Canvas), **Folder** (R11), **Connect** (R4), **Terms**, **Settings**, **First sync**. Every
+  step page shows the steps with the current one marked, and Back / Next links.
 - The first visit to the course list on the user's own page, when not connected and nothing is
   downloaded yet, opens the wizard's Welcome step. A user who disconnected but has an archive
   keeps the course list; the public demo never redirects.
@@ -166,16 +166,17 @@ The issue suggests splitting the story. Each slice is one pull request on top of
 
 - Settings shows what to download (the parts), automatic sync (R3), OCR, and one quiet line for
   search by meaning.
-- **Search by meaning is always included and always on (#132 revised).** There is no setting
-  for it (no switch on the page, no `SyncChoices.meaning`, no `canvas-getter semantic on|off`; an old
+- **Search by meaning is always included and always on (#132 revised).** There is no setting for
+  it (no switch on the page, no `SyncChoices.meaning`, no `canvas-getter semantic on|off`; an old
   saved `"meaning"` key is ignored). Its model (about 67 MB) downloads by itself, once, in the
   background, as soon as the user has connected: on Connect, and on any setup step while it is
-  missing and no download of it ran yet in this page's run (`DownloadJob.start_meaning_if_missing`),
-  with the same function as `canvas-getter semantic download`. While it runs the line shows progress
-  ("23 of about 67 MB", from the bytes on disk) and that a sync before it finishes uses keyword
-  search. Ready: "Search by meaning: ready." If it fails: the line says syncs still work and
-  search finds the exact words until it is downloaded, shows why, and offers **Retry download**
-  (a failure is not retried by itself). The First sync step shows the same line.
+  missing and no download of it ran yet in this page's run
+  (`DownloadJob.start_meaning_if_missing`), with the same function as
+  `canvas-getter semantic download`. While it runs the line shows progress ("23 of about 67 MB",
+  from the bytes on disk) and that a sync before it finishes uses keyword search. Ready: "Search
+  by meaning: ready." If it fails: the line says syncs still work and search finds the exact words
+  until it is downloaded, shows why, and offers **Retry download** (a failure is not retried by
+  itself). The First sync step shows the same line.
 - **OCR**, written for a student who is not technical: why it is valuable (scans and photos of
   notes and slides become searchable; otherwise search cannot see inside them; most people
   skip it), and, folded under "Is it worth it for me?", when to consider it (lots of scans; a
@@ -183,16 +184,16 @@ The issue suggests splitting the story. Each slice is one pull request on top of
   and CPU-heavy, a big first sync can take hours on a laptop), that it is still experimental, and a **Read more** link to the README's "Reading scanned files (OCR)"
   section on GitHub. Then two separate halves:
   - **Download:** a button that says the size first (about 1.7 GB, the one size the page gives)
-    and runs `canvas-getter ocr download`'s own function (`ocr.download_and_check`) in the background,
-    with live progress in MB and the time left (bytes in the Hugging Face cache, like search by
-    meaning's), and a failure that says to click Download again, never a command
+    and runs `canvas-getter ocr download`'s own function (`ocr.download_and_check`) in the
+    background, with live progress in MB and the time left (bytes in the Hugging Face cache, like
+    search by meaning's), and a failure that says to click Download again, never a command
     (`static/js/settings.js`, text only).
   - **On/off:** a saved setting, off by default and labelled "not recommended on laptops"
     (`ocr.LAPTOP_WARNING`). Downloading never turns it on.
   - Without OCR's Python packages (always so in the installed app, `sys.frozen`) there is no
-    download button and no on/off box (409 if either is forced; a saved "on" can still be
-    turned off). The page says in one sentence that reading scanned files is not available in
-    this version (or, in a Python install, this copy) of Canvas Getter, with a Read more link. It never
+    download button and no on/off box (409 if either is forced; a saved "on" can still be turned
+    off). The page says in one sentence that reading scanned files is not available in this
+    version (or, in a Python install, this copy) of Canvas Getter, with a Read more link. It never
     shows terminal or pip steps (#132 walkthrough).
 - OCR's off reason (`ocr.OCR_OFF_HINT`) names the Setup page's Settings step first, and the
   commands second.
@@ -200,27 +201,28 @@ The issue suggests splitting the story. Each slice is one pull request on top of
 
 ### R7: The launcher and idle shutdown (slice a, #132)
 
-- `canvas-getter-launch` (a `[project.scripts]` entry; what the installers' desktop shortcut runs): if
-  Canvas Getter's page for this archive is already running, it only opens the browser to it; if not, it
-  starts the page on 127.0.0.1 on a free port, waits until it answers, and opens the browser.
+- `canvas-getter-launch` (a `[project.scripts]` entry; what the installers' desktop shortcut
+  runs): if Canvas Getter's page for this archive is already running, it only opens the browser to
+  it; if not, it starts the page on 127.0.0.1 on a free port, waits until it answers, and opens
+  the browser.
 - A running page is found through a state file beside the config (`web-<archive hash>.json`:
   port, process id, the address's secret part, archive), owner-only, and trusted only when its
   health address answers with this archive. A stale, damaged or other-archive file is
   replaced. The file is removed when the page stops.
-- The same address every launch (#132), so a bookmark works whenever Canvas Getter runs: the port and
-  secret are kept in `web-address-<archive hash>.json` beside the config (owner-only, kept when
-  the page stops) and reused; a port taken by another program gets a free one and keeps the
+- The same address every launch (#132), so a bookmark works whenever Canvas Getter runs: the port
+  and secret are kept in `web-address-<archive hash>.json` beside the config (owner-only, kept
+  when the page stops) and reused; a port taken by another program gets a free one and keeps the
   secret. A missing or damaged file gets a new secret.
-- Idle shutdown, only for a page the launcher started (`canvas-getter-web` and the public demo never
-  stop by themselves): every open page sends a heartbeat every 30 s while there was mouse,
-  keyboard, touch or scroll activity in the last 5 minutes (`static/js/heartbeat.js`); the
-  server stops when no heartbeat came for 5 minutes. So closing every Canvas Getter tab, or leaving them
-  untouched, stops it. It never stops while a sync, a scan or a model download runs, and that
-  work counts as activity. A page left open checks as soon as someone uses it again, and if
-  Canvas Getter has stopped (two checks with no answer) it covers itself with "Canvas Getter has closed": it
-  closed after 5 minutes without use, open it again from the shortcut (#132), instead of the
-  browser's "This site can't be reached" on the next click. The timings are WebServer arguments, so tests use fractions of a
-  second.
+- Idle shutdown, only for a page the launcher started (`canvas-getter-web` and the public demo
+  never stop by themselves): every open page sends a heartbeat every 30 s while there was mouse,
+  keyboard, touch or scroll activity in the last 5 minutes (`static/js/heartbeat.js`); the server
+  stops when no heartbeat came for 5 minutes. So closing every Canvas Getter tab, or leaving them
+  untouched, stops it. It never stops while a sync, a scan or a model download runs, and that work
+  counts as activity. A page left open checks as soon as someone uses it again, and if Canvas
+  Getter has stopped (two checks with no answer) it covers itself with "Canvas Getter has closed":
+  it closed after 5 minutes without use, open it again from the shortcut (#132), instead of the
+  browser's "This site can't be reached" on the next click. The timings are WebServer arguments,
+  so tests use fractions of a second.
 - A windowed app has no console: the launcher then writes Flask's log to `web.log` beside the
   config.
 
@@ -236,17 +238,18 @@ The issue suggests splitting the story. Each slice is one pull request on top of
   sudo) puts the app in `~/.local/share/canvas-getter-app`, a menu entry in
   `~/.local/share/applications` and a shortcut on the Desktop; `install.sh --remove` takes
   them away and keeps the archive and settings. Built and smoke-tested locally.
-- Windows: `CanvasGetter-setup.exe` (Inno Setup, `packaging/windows/canvas-getter.iss`), per user, no
-  administrator prompt, Start menu entry and desktop shortcut. macOS: `CanvasGetter.dmg` holding
-  `CanvasGetter.app` (`packaging/macos/build_dmg.sh`), built twice: for Apple chips (`macos-latest`,
-  artifact `CanvasGetter-macOS-apple-chip`) and for Intel Macs (`macos-15-intel`, artifact
-  `CanvasGetter-macOS-intel`; GitHub retired `macos-13`). Both are built only by
-  `.github/workflows/installers.yml` (on a `v*` tag or by hand), which also builds and
-  smoke-tests Linux and uploads all three. Unsigned: README.md explains the SmartScreen and
-  Gatekeeper warnings.
+- Windows: `CanvasGetter-setup.exe` (Inno Setup, `packaging/windows/canvas-getter.iss`), per user,
+  no administrator prompt, Start menu entry and desktop shortcut. macOS: `CanvasGetter.dmg`
+  holding `CanvasGetter.app` (`packaging/macos/build_dmg.sh`), built twice: for Apple chips
+  (`macos-latest`, artifact `CanvasGetter-macOS-apple-chip`) and for Intel Macs (`macos-15-intel`,
+  artifact `CanvasGetter-macOS-intel`; GitHub retired `macos-13`). Both are built only by
+  `.github/workflows/installers.yml` (on a `v*` tag or by hand), which also builds and smoke-tests
+  Linux and uploads all three. Unsigned: README.md explains the SmartScreen and Gatekeeper
+  warnings.
 - The program is the launcher (R7): double-clicked it opens the page for the same archive as
-  `python -m canvas_getter` (`~/Canvas Getter`, or `CANVAS_GETTER_HOME`/`CANVAS_GETTER_CONFIG` if set); given a command it runs
-  it, so automatic sync is scheduled as `Canvas Getter sync --quiet` (`schedule.sync_arguments`).
+  `python -m canvas_getter` (`~/Canvas Getter`, or `CANVAS_GETTER_HOME`/`CANVAS_GETTER_CONFIG` if
+  set); given a command it runs it, so automatic sync is scheduled as `CanvasGetter sync --quiet`
+  (`schedule.sync_arguments`).
 - A kill or logging out (SIGTERM) stops the page like Ctrl-C, so its state file is removed.
 
 ### R9: Everything is expected (#132, Ryan's try and the first-time student walkthrough)
@@ -254,13 +257,13 @@ The issue suggests splitting the story. Each slice is one pull request on top of
 No step moves on by itself, and nothing happens out of nowhere without visible feedback.
 
 - **Connect** stays on Connect after a good key: "Connected to <address> as <name>", a note that
-  the course count has started, and Next: choose terms. The page calls the token an **access
-  key** ("token", Canvas's word, said once), says that anyone with it can see everything the
-  student can see in Canvas and that Canvas Getter only reads, suggests an expiry date (Canvas Getter says when it
+  the course count has started, and Next: choose terms. The page calls the token an **access key**
+  ("token", Canvas's word, said once), says that anyone with it can see everything the student can
+  see in Canvas and that Canvas Getter only reads, suggests an expiry date (the page says when it
   stops working), says to paste any Canvas link from the browser (the address is cut down to its
-  first part; the script shows "Canvas Getter will use: ..."), and has "I don't see + New Access Token"
-  help (the school turned keys off). "Get my access key" with no address says to paste it first
-  and focuses the box instead of doing nothing. A rejected key gets the likely reasons
+  first part; the script shows "Canvas Getter will use: ..."), and has "I don't see + New Access
+  Token" help (the school turned keys off). "Get my access key" with no address says to paste it
+  first and focuses the box instead of doing nothing. A rejected key gets the likely reasons
   (`cli.REJECTED_REASONS`: partly copied, expired or deleted, keys turned off), the same in the
   CLI. "Show the key" shows the pasted key.
 - **Search by meaning's download** says what it is when it starts (on Connect, Settings and
@@ -304,12 +307,12 @@ No step moves on by itself, and nothing happens out of nowhere without visible f
   make an access key, an internet connection.
 - **Automatic sync** says when it runs, the scheduler's own times (every day at 8 AM, or every
   Monday at 8 AM), and what happens when the computer was asleep or off then.
-- **How the last sync ended** is written by every sync (`cli.run_sync`: the page, `canvas-getter sync`,
-  the scheduler) to `last-sync.json` beside the config: running, done, failed or key rejected,
-  the process id, when it started and ended. Owner-only; never a token, a course or an error
-  text. A failure to write it never stops a sync. "Running" with no such process means the sync
-  was cut off. A sync that raised, or could not get the course list, is failed; the page then says
-  Canvas did not send the course list, never "Setup complete".
+- **How the last sync ended** is written by every sync (`cli.run_sync`: the page,
+  `canvas-getter sync`, the scheduler) to `last-sync.json` beside the config: running, done,
+  failed or key rejected, the process id, when it started and ended. Owner-only; never a token, a
+  course or an error text. A failure to write it never stops a sync. "Running" with no such
+  process means the sync was cut off. A sync that raised, or could not get the course list, is
+  failed; the page then says Canvas did not send the course list, never "Setup complete".
 - Every page of the user's own page shows a banner, with a link to Sync, when the last sync was
   cut off or failed, unless it was this page's own (its step already says so) or one is running.
   A rejected key found by any sync shows the access-key banner (R9) until a new key is accepted.
@@ -353,8 +356,8 @@ No step moves on by itself, and nothing happens out of nowhere without visible f
   real file and needs the user's consent, so the page's times use S3-14's rough 1 MB/s rate and
   say so. `canvas-getter setup` still offers the probe.
 - The saved scan is not redone by itself: new courses show up after Rescan.
-- The sync runs inside the page's process: closing `canvas-getter-web` mid-sync stops it. What was saved
-  stays, as with an interrupted CLI sync.
+- The sync runs inside the page's process: closing `canvas-getter-web` mid-sync stops it. What was
+  saved stays, as with an interrupted CLI sync.
 - #132: a cut-off sync is recognised by its process id. If another program has that id by then,
   the sync counts as running and no banner shows until the next sync.
 - #132: nothing shows on screen between clicking the shortcut and the browser opening (a few

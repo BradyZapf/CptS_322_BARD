@@ -1,11 +1,13 @@
 # Build the unsigned installers (#132) on a version tag or by hand (Actions -> Installers ->
 # Run workflow), and upload them as workflow artifacts:
 #   Linux:   CanvasGetter-linux.tar.gz (unpack, run install.sh)
-#   Windows: CanvasGetter-setup.exe    (Inno Setup, per-user, desktop shortcut)
-#   macOS:   CanvasGetter.dmg          (drag CanvasGetter.app to Applications), built twice (#132): for Apple
-#            chips (M1 and later, macos-latest) and for Intel Macs (macos-15-intel; GitHub retired
-#            macos-13), as the artifacts CanvasGetter-macOS-apple-chip and CanvasGetter-macOS-intel
-# Python is bundled; OCR and search by meaning are not (see packaging/canvas-getter.spec).
+#   Windows: CanvasGetter-setup.exe (Inno Setup, per-user, desktop shortcut)
+#   macOS:   CanvasGetter.dmg (drag CanvasGetter.app to Applications), built twice (#132): for
+#            Apple chips (M1 and later, macos-latest) and for Intel Macs (macos-15-intel; GitHub
+#            retired macos-13), as the artifacts CanvasGetter-macOS-apple-chip and
+#            CanvasGetter-macOS-intel
+# Python and search by meaning are bundled (its model is downloaded during first-time setup);
+# OCR is not (see packaging/canvas-getter.spec).
 name: Installers
 
 on:

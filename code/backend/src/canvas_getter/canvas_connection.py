@@ -596,10 +596,10 @@ class CanvasConnection:
     @staticmethod
     def _link_module_items(modules: list[Module], page_ids: dict[str, int | None],
                            canvas_assignments: list[CanvasAssignment]) -> None:
-        """Set each module entry's item_id to the id Canvas Getter saves its item under, or None when Canvas Getter
-        does not save it. Canvas's content_id is that id for files and assignments only. A page
-        is named by url name. A quiz or graded discussion is saved as its assignment, which
-        has a different id. Ungraded quizzes and discussions are not saved."""
+        """Set each module entry's item_id to the id Canvas Getter saves its item under, or None when
+        Canvas Getter does not save it. Canvas's content_id is that id for files and assignments
+        only. A page is named by url name. A quiz or graded discussion is saved as its assignment,
+        which has a different id. Ungraded quizzes and discussions are not saved."""
         by_quiz = {a.quiz_id: a.id for a in canvas_assignments if getattr(a, "quiz_id", None)}
         by_topic = {a.discussion_topic["id"]: a.id for a in canvas_assignments
                     if isinstance(getattr(a, "discussion_topic", None), dict)}

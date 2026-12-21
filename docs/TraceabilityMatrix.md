@@ -34,6 +34,7 @@ from this table, so add a row when you add either.
 | NFR-05 | Basic web security tests for the page | Browse/view archive | WebServer | (none) | test_s2_09_web_security | S2-09 |
 | NFR-01, NFR-05 | Public demo deployment: Docker image with made-up data only (course assignment, no FR) | Browse/view archive | WebServer | (none) | test_deploy | -- |
 | NFR-01, NFR-06 | Archive and config folders are private to the user (#59) | Sync coursework, Connect Canvas account | User, SyncCoursework | the_archive_is_private | test_s2_e_archive_private | S2-E |
+| -- | Rename BARD to Canvas Getter: one name everywhere, and automatic sync entries of an older BARD removed (#76, no FR) | Configure sync | names, schedule | (none) | test_s3_09_rename | S3-09 |
 
 | NFR | Checked by |
 |---|---|

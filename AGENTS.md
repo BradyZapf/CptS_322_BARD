@@ -73,10 +73,10 @@ wins until a human changes it.
 ## 4. Hard rules (from mission.md)
 
 - GET requests to Canvas only. Never POST, PUT or DELETE.
-- Canvas Getter makes no network requests except GETs to the user's own Canvas and the model downloads
-  the user asks for or setup runs (`canvas-getter semantic download`, `canvas-getter ocr download`). Do not write
-  "nothing leaves your computer" in docs: what the user lets an AI read is sent to that AI's
-  provider.
+- Canvas Getter makes no network requests except GETs to the user's own Canvas and the model
+  downloads the user asks for or setup runs (`canvas-getter semantic download`,
+  `canvas-getter ocr download`). Do not write "nothing leaves your computer" in docs: what the
+  user lets an AI read is sent to that AI's provider.
 - Never print, log or commit a token. Never commit a real Canvas response or real coursework.
   Test data is hand-written in `code/backend/tests/fakes.py`.
 - A run against real Canvas is read-only, uses a throwaway home folder you delete afterwards,

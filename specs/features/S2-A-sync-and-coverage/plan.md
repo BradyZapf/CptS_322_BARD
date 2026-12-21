@@ -34,7 +34,8 @@ they start with `docs/`.
 ## S2-03 and S2-04 Coverage report and what is new
 
 - `src/canvas_getter/coverage_report.py`: new, one row per course and part, plus what is new
-- `src/canvas_getter/sync.py`, `src/canvas_getter/sync_report.py`, `src/canvas_getter/cli.py`: print it at the end of a sync
+- `src/canvas_getter/sync.py`, `src/canvas_getter/sync_report.py`, `src/canvas_getter/cli.py`:
+  print it at the end of a sync
 - `src/canvas_getter/canvas_connection.py`: report each part's outcome
 - `tests/test_s2_04_coverage_report.py`: the tests
 - `docs/TraceabilityMatrix.md`

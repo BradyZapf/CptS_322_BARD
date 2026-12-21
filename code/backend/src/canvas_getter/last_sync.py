@@ -1,10 +1,11 @@
-"""How the last sync ended, whoever ran it: the page, `canvas-getter sync` or the computer's scheduler (#132).
+"""How the last sync ended, whoever ran it: the page, `canvas-getter sync` or the computer's
+scheduler (#132).
 
 A scheduled sync runs in another process, so without this the page could not say that it failed,
 that Canvas stopped accepting the access key, or that a sync was cut off (the computer went to
-sleep for good, Canvas Getter was closed). `canvas_getter.cli.run_sync` writes one small owner-only file beside the
-config; the page reads it. It holds a state, a process id and two times: never a token, a course
-name or an error text. Failing to write it never stops a sync.
+sleep for good, Canvas Getter was closed). `canvas_getter.cli.run_sync` writes one small
+owner-only file beside the config; the page reads it. It holds a state, a process id and two
+times: never a token, a course name or an error text. Failing to write it never stops a sync.
 """
 
 from __future__ import annotations

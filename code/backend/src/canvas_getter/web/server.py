@@ -67,6 +67,7 @@ from canvas_getter.cli import (
     remove_token,
 )
 from canvas_getter.exporter import Exporter
+from canvas_getter.names import APP_NAME, SLUG
 from canvas_getter.ocr import LAPTOP_WARNING
 from canvas_getter.search_index import SearchIndex
 from canvas_getter.semantic import Embedder
@@ -239,8 +240,6 @@ def _sanitise(raw_html: str) -> str:
 # marked safe.
 # ---------------------------------------------------------------------------
 
-# One place for the name, so the rename (#76) changes one line.
-APP_NAME = "Canvas Getter"
 SEARCH_LIMIT = 100  # results read from the index before the course and type filters apply
 # The main links in the header: (key for aria-current, label, path after the base).
 _NAV = [("courses", "Courses", "/"), ("due", "Due next", "/due"),
@@ -278,12 +277,12 @@ _SETUP_NOTES = {
     "scanning": "A scan is already running. Its progress is below.",
     "saved": "Choices saved. The next sync, from this page or on its schedule, uses them.",
     "settings-saved": "Saved. Nothing on this page changes until you save again.",
-    "download": "Download started. Its progress shows below; you can keep using Canvas Getter meanwhile.",
+    "download": "Download started. Its progress shows below; you can keep using the page meanwhile.",
     "ocr-on": f"OCR is on. The next sync reads scanned files. It is {LAPTOP_WARNING}.",
     "ocr-off": "OCR is off. Scanned files are listed as unreadable in the sync report.",
 }
 _SETUP_PROBLEMS = {
-    "scan-first": "Scan your courses first, so Canvas Getter knows which courses there are. Nothing was saved.",
+    "scan-first": "Scan your courses first, to find out which courses there are. Nothing was saved.",
     "no-courses": "Tick at least one course, or choose all current courses. Nothing was saved.",
     "no-parts": "Tick at least one kind of coursework to download. Nothing was saved.",
     "not-connected": "Connect to Canvas before saving choices. Nothing was saved.",
@@ -291,7 +290,7 @@ _SETUP_PROBLEMS = {
 }
 # The Connect page (#132): what it says after an action, keyed by ?done=... (Post/Redirect/Get).
 _CONNECT_NOTES = {
-    "connected": ("Connected. Canvas accepted your access key, and Canvas Getter saved it on this computer. "
+    "connected": ("Connected. Canvas accepted your access key, and it is saved on this computer. "
                   "Canvas Getter has started counting the files in your courses for the next step."),
 }
 # #132: what the page says after Open folder, keyed by ?folder=...
@@ -398,8 +397,8 @@ def _highlight(text: str, query: str) -> Markup:
 
 
 class LocalServer(ThreadedWSGIServer):
-    """The threaded server, without Python's DNS lookup of its own address at start. Canvas Getter does
-    not use that name, and on a Mac the lookup can hang for many seconds (#132)."""
+    """The threaded server, without Python's DNS lookup of its own address at start. Nothing here
+    uses that name, and on a Mac the lookup can hang for many seconds (#132)."""
 
     def server_bind(self) -> None:
         TCPServer.server_bind(self)
@@ -1443,7 +1442,7 @@ class WebServer:
         def health() -> Response:
             # #132: the launcher asks whether this is Canvas Getter's page for this archive before
             # opening the browser to it instead of starting another one.
-            response = jsonify({"app": "canvas-getter", "home": str(self.storage_path.resolve())})
+            response = jsonify({"app": SLUG, "home": str(self.storage_path.resolve())})
             response.headers["Cache-Control"] = "no-store"
             return response
 

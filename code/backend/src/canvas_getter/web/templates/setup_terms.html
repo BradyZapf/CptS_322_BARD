@@ -54,7 +54,8 @@
       <legend>Past terms</legend>
       <label for="past-terms"><input id="past-terms" type="checkbox" name="past_terms" value="on"{% if past_terms %} checked{% endif %}>
         Download all your past terms too? (one time)</label>
-      <p class="muted">Each past course is downloaded on the first sync, then kept: a finished course does not change, so Canvas Getter does not fetch it again.</p>
+      <p class="muted">Each past course is downloaded on the first sync, then kept: a finished
+      course does not change, so it is not fetched again.</p>
     </fieldset>
     {% for term in terms %}{% set t = loop.index %}
     <div class="term" data-term="{{ t }}">

@@ -1,7 +1,7 @@
-# gitleaks config for BARD (issue #97).
+# gitleaks config for Canvas Getter (issue #97).
 #
 # We extend gitleaks' built-in ruleset (so every default secret pattern still
-# fires) and add one allowlist: the test fixtures. BARD's tests use obviously
+# fires) and add one allowlist: the test fixtures. Canvas Getter's tests use obviously
 # fake Canvas tokens ("fake-token-1234", "expired-token-0000", ...) so a real
 # leak is never hidden, but a future default rule must not turn a fixture into a
 # red CI run. If you add a fixture that gitleaks flags, widen this allowlist

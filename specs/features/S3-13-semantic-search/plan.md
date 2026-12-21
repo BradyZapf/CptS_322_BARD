@@ -1,6 +1,6 @@
 # S3-13 Semantic search: search by meaning: plan
 
-All paths are under `code/backend/` unless they start with `code/frontend/`, `docs/`, `specs/`,
+All paths are under `code/backend/` unless they start with `docs/`, `specs/`,
 `features/`, `scripts/` or `.github/`.
 
 ## Files
@@ -14,7 +14,7 @@ All paths are under `code/backend/` unless they start with `code/frontend/`, `do
 | `src/canvas_getter/sync_report.py` | `meaning_note`, printed as the summary's last line |
 | `src/canvas_getter/cli.py` | `canvas-getter search --exact / --meaning`, `canvas-getter semantic download / rebuild / status` |
 | `src/canvas_getter/ai_connector.py` | MCP `search` is hybrid, takes `exact`, returns `match`; `embedder` parameter for tests |
-| `code/backend/src/canvas_getter/web/server.py` | "Exact words only" checkbox, match label, the off note; `embedder` parameter for tests |
+| `src/canvas_getter/web/server.py` | "Exact words only" checkbox, match label, the off note; `embedder` parameter for tests |
 | `tests/test_s3_13_semantic_search.py` (new) | every check in `validation.md` |
 | `tests/fakes.py` | `FakeEmbedder`: hand-written concepts, counts what it embeds, can be told to fail |
 | `tests/search_eval_set.py` (new) | the evaluation archive and queries, and the metrics |

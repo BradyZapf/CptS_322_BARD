@@ -1,9 +1,9 @@
-// #132: tell Canvas Getter's local page server this page is open and someone is using it, so it can
-// shut itself down when every Canvas Getter tab is closed or left alone. A heartbeat goes out every
+// #132: tell the local page server this page is open and someone is using it, so it can shut
+// itself down when every tab is closed or left alone. A heartbeat goes out every
 // data-heartbeat-ms while there was mouse, keyboard, touch or scroll activity in the last
 // data-idle-ms; after that the page stays quiet and the server stops on its own.
-// When someone comes back to a quiet page, it checks at once; if Canvas Getter has stopped (two checks
-// in a row get no answer), the page is covered with what happened and what to do, instead of
+// When someone comes back to a quiet page, it checks at once; if the server has stopped (two
+// checks in a row get no answer), the page is covered with what happened and what to do, instead of
 // the next click landing on the browser's "This site can't be reached". Built with textContent
 // (the CSP allows no inline script or style).
 (function () {
@@ -56,7 +56,7 @@
     window.addEventListener(name, function () {
       var wasQuiet = Date.now() - lastActive >= idle;
       lastActive = Date.now();
-      if (wasQuiet) { beat(); }  // back after a quiet spell: is Canvas Getter still there?
+      if (wasQuiet) { beat(); }  // back after a quiet spell: is the server still there?
     }, { passive: true, capture: true });
   });
   document.addEventListener('visibilitychange', function () {

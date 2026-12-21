@@ -104,8 +104,8 @@ Tesseract then refused to run.
 - it reads columns in the right order
 - it adds about 24 MB from pip instead of about 280 MB
 
-With the default (no OCR), Canvas Getter still installs with pip alone, so NFR-07 is kept. OCR is the opt-in
-that needs the extra step.
+With the default (no OCR), Canvas Getter still installs with pip alone, so NFR-07 is kept. OCR is
+the opt-in that needs the extra step.
 
 The case for RapidOCR is "no separate install, and better on bad photocopies". If the team
 values the one-step install more than speed, it is a fine choice. The rest of the plan does not
@@ -159,9 +159,10 @@ What it confirms and what is new:
 ### Team decision (2026-11-30)
 
 - **Both engines, side by side.** Each page is read by Tesseract and RapidOCR at the same time,
-  and Canvas Getter keeps the text with more real words. A tie goes to Tesseract. This uses each engine's
-  strength: RapidOCR wins photos, bad photocopies and numbered lists (more words), and Tesseract
-  wins two-column pages (same words, right order). If only one engine works, Canvas Getter uses that one.
+  and Canvas Getter keeps the text with more real words. A tie goes to Tesseract. This uses each
+  engine's strength: RapidOCR wins photos, bad photocopies and numbered lists (more words), and
+  Tesseract wins two-column pages (same words, right order). If only one engine works, Canvas
+  Getter uses that one.
 - **The cost, accepted:** a page takes as long as the slower engine (RapidOCR: 1 to 30 s a page,
   depending on the machine), and the `[ocr]` extra is about 300 MB from pip plus the Tesseract
   program.

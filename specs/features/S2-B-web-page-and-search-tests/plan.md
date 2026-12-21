@@ -33,10 +33,10 @@ passing on Ubuntu, Windows and macOS.
 
 ## Design decisions made alone
 
-- Flask app placed in `code/backend/src/canvas_getter/web/` (a separate package from `canvas-getter`), imported
-  as a library -- matches the tech-stack layout (`code/frontend/` for the web page).
-- Launched via `canvas-getter-web` entry point rather than a subcommand of `canvas-getter`, so the two
-  processes are independently started and stopped.
+- Flask app placed in `code/backend/src/canvas_getter/web/` as its own part of the code -- it was a
+  separate package in `code/frontend/` until S3-09 made it part of the `canvas_getter` package.
+- Launched via `canvas-getter-web` entry point rather than a subcommand of `canvas-getter`, so the
+  two processes are independently started and stopped.
 - Module `.md` grouping uses the `parse_module_md()` parser against the exact format
   produced by `Module.to_text()` -- no schema changes to `models.py`.
 - HTML sanitisation uses a stdlib `HTMLParser` subclass: no extra dependency.

@@ -7,9 +7,9 @@ deletes coursework.
 An embedding model turns a passage into a list of numbers so that passages with similar meaning
 get similar numbers. It writes no text (mission rule 4): search still returns real passages.
 The model runs on the user's computer. It is downloaded once (#132: by first-time setup on the web
-page, in the background, or by `canvas-getter semantic download`), never during a sync or a search (rules
-2 and 6). fastembed is part of Canvas Getter (#132: always included, always on, no setting), but
-everything here still works without it or without the model: load_embedder() returns None and
+page, in the background, or by `canvas-getter semantic download`), never during a sync or a search
+(rules 2 and 6). fastembed is part of Canvas Getter (#132: always included, always on, no setting),
+but everything here still works without it or without the model: load_embedder() returns None and
 search stays keyword only, saying why.
 """
 
@@ -26,6 +26,8 @@ from collections.abc import Callable, Sequence
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Protocol
+
+from .names import CONFIG_FOLDER
 
 # --------------------------------------------------------------------------- passages (S3-13b)
 
@@ -167,7 +169,8 @@ MODEL_NAME = "BAAI/bge-small-en-v1.5"
 MIN_SIMILARITY = {MODEL_NAME: 0.62}
 # #132: fastembed is a main dependency now, so this means a broken or partial install.
 INSTALL_HINT = ("Search by meaning is off: its part (fastembed) is missing from this copy of Canvas Getter. "
-                "Reinstall Canvas Getter (pip install . for a Python install), then run  canvas-getter semantic download")
+                "Reinstall Canvas Getter (pip install . for a Python install), "
+                "then run  canvas-getter semantic download")
 # #132: the page's Settings step downloads it during first-time setup; the command is the other way.
 DOWNLOAD_HINT = ("Search by meaning is off until its model is downloaded: open Canvas Getter's Setup page "
                  "(Settings retries the download), or run  canvas-getter semantic download  once")
@@ -187,9 +190,9 @@ class Embedder(Protocol):
 
 
 def model_dir() -> Path:
-    """Where the model lives: ~/.canvas-getter/models, beside the config. Not in the archive: it is not
-    coursework, and erasing the archive does not need to download it again."""
-    return Path(os.environ.get("CANVAS_GETTER_MODEL_DIR", Path.home() / ".canvas-getter" / "models"))
+    """Where the model lives: ~/.canvas-getter/models, beside the config. Not in the archive: it is
+    not coursework, and erasing the archive does not need to download it again."""
+    return Path(os.environ.get("CANVAS_GETTER_MODEL_DIR", Path.home() / CONFIG_FOLDER / "models"))
 
 
 class FastEmbedder:
@@ -383,9 +386,9 @@ class VectorIndex:
     def update(self, embedder: Embedder, force: bool = False,
                progress: Callable[[str], None] | None = None) -> UpdateResult:
         """Embed every new or changed item and remove the vectors of items that are gone.
-        `force` (canvas-getter semantic rebuild), or a different model than the one that built the index,
-        embeds everything again. An error from the embedder is raised after the items already
-        done are saved, so a later sync carries on from there."""
+        `force` (canvas-getter semantic rebuild), or a different model than the one that built the
+        index, embeds everything again. An error from the embedder is raised after the items
+        already done are saved, so a later sync carries on from there."""
         say = progress or (lambda line: None)
         result = UpdateResult()
         db = self._connect()

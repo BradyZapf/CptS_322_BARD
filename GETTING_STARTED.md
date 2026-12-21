@@ -35,9 +35,10 @@ You should see a few tests passed and the rest skipped, each with the reason "no
 That is the starting point: your job is to turn skips into passes. (On Windows a few extra tests
 skip because they only apply to Linux and macOS; CI checks those.)
 
-Search by meaning (S3-13) comes with Canvas Getter: `pip install -e ".[dev]"` installs fastembed, and the
-model (about 67 MB) is downloaded by the web page's first-time setup right after connecting, or
-with `canvas-getter semantic download`. There is no setting to turn it off. Tests never download it.
+Search by meaning (S3-13) comes with Canvas Getter: `pip install -e ".[dev]"` installs fastembed,
+and the model (about 67 MB) is downloaded by the web page's first-time setup right after
+connecting, or with `canvas-getter semantic download`. There is no setting to turn it off. Tests
+never download it.
 
 Optional: OCR for scanned PDFs and images (S3-12), with the Xiaomi-OCR-0 model on your CPU. The
 README's [Reading scanned files (OCR)](README.md#reading-scanned-files-ocr) section explains it
@@ -49,17 +50,18 @@ for students, including why the installed app cannot run it.
 3. Download the model once: on the web page's Setup → Settings step (**Download**), or
    `canvas-getter ocr download`: it downloads the model (about 1.7 GB, into
    `~/.cache/huggingface`) and reads a test image to prove it works. A sync never downloads.
-4. Turn it on (Setup → Settings, or `canvas-getter ocr on`): OCR on sync is off until you turn it on; installing it never turns it on.
-   Not recommended on laptops: it is slow and keeps the CPU busy. To change it
-   for one sync only: `canvas-getter sync --ocr` or `canvas-getter sync --no-ocr`. `canvas-getter ocr status` says which.
-   The web page's Sync button follows the saved setting. A sync after turning it on reads the
-   scans skipped while it was off, without downloading them again.
+4. Turn it on (Setup → Settings, or `canvas-getter ocr on`): OCR on sync is off until you turn it
+   on; installing it never turns it on. Not recommended on laptops: it is slow and keeps the CPU
+   busy. To change it for one sync only: `canvas-getter sync --ocr` or
+   `canvas-getter sync --no-ocr`. `canvas-getter ocr status` says which. The web page's Sync
+   button follows the saved setting. A sync after turning it on reads the scans skipped while it
+   was off, without downloading them again.
 
-Reading a scan takes about 20 to 45 seconds a page and about 4.5 GB of memory. Without OCR, Canvas Getter
-works as before: scans are reported as unreadable with how to turn OCR on (or, with OCR off,
-that it is turned off and `canvas-getter ocr on` turns it on). Nothing installs OCR for you. The tests that
-need the real model skip with the reason "real OCR model: not installed on this computer" (CI
-always runs them).
+Reading a scan takes about 20 to 45 seconds a page and about 4.5 GB of memory. Without OCR, Canvas
+Getter works as before: scans are reported as unreadable with how to turn OCR on (or, with OCR
+off, that it is turned off and `canvas-getter ocr on` turns it on). Nothing installs OCR for you.
+The tests that need the real model skip with the reason "real OCR model: not installed on this
+computer" (CI always runs them).
 
 Optional but recommended: install the GitHub CLI (`gh`) and run `gh auth login`. Then you and
 your coding agent can read the issues from the terminal.

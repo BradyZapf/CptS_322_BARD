@@ -54,8 +54,8 @@ As a result, every `Assignment` loaded by `load_courses()` gets `submission_type
 regardless of what Canvas originally reported.
 
 This means that after a round-trip through disk, assignments originally marked `external_tool`,
-`none`, or `on_paper` (i.e. "handed in elsewhere") lose that distinction. For `canvas-getter due` this
-is harmless — the list still shows them — but any future feature that checks submission type
+`none`, or `on_paper` (i.e. "handed in elsewhere") lose that distinction. For `canvas-getter due`
+this is harmless — the list still shows them — but any future feature that checks submission type
 to decide whether to flag an assignment as "missing" will get wrong answers from loaded data.
 
 **Future work:** a later story should either (a) append a `SubmissionTypes: …` line to the

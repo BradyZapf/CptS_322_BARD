@@ -27,6 +27,7 @@
 {% else %}
 <p>nothing downloaded yet</p>
 {% if can_open %}<p class="muted">Start one on the <a href="{{ base }}/sync">Sync</a> page.</p>
-{% else %}<p class="muted">Run <code>python -m canvas_getter sync</code>, then reload this page.</p>{% endif %}
+{% else %}<p class="muted">Run <code>python -m canvas_getter sync</code>, then reload
+this page.</p>{% endif %}
 {% endif %}
 {% endblock %}
