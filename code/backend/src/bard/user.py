@@ -138,7 +138,8 @@ class User:
         schedule = choices.get("schedule")
         return SyncChoices(courses=courses, parts=set(parts) if parts is not None else None,
                            schedule=schedule if isinstance(schedule, str) else "off",
-                           ocr=choices.get("ocr") is True, meaning=choices.get("meaning") is not False)
+                           ocr=choices.get("ocr") is True, meaning=choices.get("meaning") is not False,
+                           past_terms=choices.get("past_terms") is True)
 
     def save_choices(self, choices: SyncChoices) -> None:
         """Save choices alongside the token through the existing atomic owner-only writer."""
@@ -154,6 +155,7 @@ class User:
             "schedule": choices.schedule,
             "ocr": choices.ocr,
             "meaning": choices.meaning,
+            "past_terms": choices.past_terms,
         }
         self._save_config(json.dumps(config))
 

@@ -268,7 +268,8 @@ def test_saving_chosen_courses_and_parts_writes_them_and_keeps_the_token(user):
     after = _config(user)
     assert (after["url"], after["token"]) == (before["url"], before["token"])
     assert after["choices"] == {"courses": [1001, 1003], "parts": ["files", "pages"],
-                                "schedule": "off", "ocr": False, "meaning": True}
+                                "schedule": "off", "ocr": False, "meaning": True,
+                                "past_terms": False}  # #115: not ticked
     page = _page(server, client, "?done=saved")
     assert "Choices saved." in page
     assert 'id="scope-chosen" type="radio" name="scope" value="chosen" checked' in page

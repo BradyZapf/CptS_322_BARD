@@ -141,21 +141,30 @@ def setup_choices(user: User) -> int:
             state["term"] = course.term
         if estimate.reason:
             details = f"unknown ({estimate.reason})"
+        elif estimate.stored:
+            details = f"{estimate.file_count} files, {estimate.total_bytes} bytes (already saved)"
         else:
             details = f"{estimate.file_count} files, {estimate.total_bytes} bytes"
         print(f"{number}. {course.code}: {details}")
 
     try:
-        estimates, files_by_course = setup.scan_courses(conn, courses, progress=show)
+        # #114: a past-term course already fully saved is shown from the archive, not rescanned
+        estimates, files_by_course = setup.scan_courses(
+            conn, courses, progress=show, stored=setup.stored_courses(user.storage_path))
     except (CanvasUnreachable, NotAvailable) as error:
         print(f"Could not scan courses: {getattr(error, 'reason', error)}")
         return 1
     course_ids = _ask_courses(courses)
+    past_terms = False
+    if course_ids is None:
+        # #115: the one first-run question; each past-term course then downloads once
+        answer = input("Also download all your past terms? It happens once [y/N]: ").strip().lower()
+        past_terms = answer in {"y", "yes"}
     parts = _ask_parts()
     # #132: keep the saved automatic-sync, OCR and search-by-meaning settings
     saved = user.load_choices()
     choices = setup.SyncChoices(courses=course_ids, parts=parts, schedule=saved.schedule,
-                                ocr=saved.ocr, meaning=saved.meaning)
+                                ocr=saved.ocr, meaning=saved.meaning, past_terms=past_terms)
     _report_sync_times(conn, estimates, files_by_course, choices)
     user.save_choices(choices)
     print("Sync choices saved.")

@@ -80,6 +80,9 @@ class CourseEstimate:
     estimated_seconds: float | None = None
     rate_measured: bool = False
     reason: str = ""
+    # S3-14 (#114): True when the numbers come from the local archive (a past-term course that is
+    # already fully stored), not a Canvas scan; such a course has nothing left to download.
+    stored: bool = False
 
 
 @dataclass

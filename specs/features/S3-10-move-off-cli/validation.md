@@ -101,7 +101,12 @@ FakeCanvas; the scheduler lock lives in a throwaway home.
   `test_first_sync_shows_a_summary_then_syncs_and_leads_to_the_course_list`,
   `test_a_sync_from_the_sync_tab_still_goes_to_the_sync_tab`,
   `test_the_sync_script_opens_the_courses_only_where_asked`, `test_no_wizard_page_contains_the_token`;
-  past-term courses: `test_a_chosen_course_from_a_past_term_is_synced` (test_s3_14_setup.py).
+  past-term courses: `test_a_chosen_course_from_a_past_term_is_synced` (test_s3_14_setup.py);
+  past terms once (#115, #114, a past "2026 Winter" term):
+  `test_the_terms_step_asks_once_about_past_terms_and_saves_the_answer`,
+  `test_the_running_total_counts_past_terms_only_when_asked`,
+  `test_past_terms_download_once_and_a_rescan_serves_them_from_the_archive`,
+  `test_without_past_terms_the_wizard_never_downloads_a_past_course`.
 - R6 settings (#132, `test_s3_10_web_settings.py`) -> page: `test_ocr_is_off_by_default_and_labelled_not_for_laptops`,
   `test_each_download_shows_its_size_before_downloading`,
   `test_without_the_python_extra_the_page_explains_and_offers_no_download`, `test_a_ready_model_says_so`;

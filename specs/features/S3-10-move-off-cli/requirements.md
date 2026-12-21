@@ -151,6 +151,12 @@ The issue suggests splitting the story. Each slice is one pull request on top of
   when it finishes the page opens the course list (without a script, a link appears).
 - A course chosen one by one from a past term is really synced: with chosen courses, sync looks
   them up among all of Canvas's courses (S3-14 change). "All my current courses" is unchanged.
+- Terms asks one question, "Download all your past terms too? (one time)" (a box, off until
+  ticked), saved with the courses as `SyncChoices.past_terms` (#115, S3-14 R2): every past-term
+  course downloads on the next sync, then is not fetched again. The running total and the First
+  sync summary include past terms when it is ticked; saving Settings keeps the answer.
+- A rescan shows a past-term course already fully downloaded from the archive, marked "Already
+  saved", without asking Canvas for it again (#114, S3-14 R1).
 
 ### R6: Settings step: OCR and search by meaning (#132, after #130)
 

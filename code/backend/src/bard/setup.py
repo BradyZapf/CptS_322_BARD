@@ -2,13 +2,16 @@
 
 from __future__ import annotations
 
+import os
 from collections.abc import Callable, Iterable
 from dataclasses import dataclass
+from pathlib import Path
 from time import perf_counter
 from typing import Protocol
 
 from .canvas_connection import CanvasUnreachable, NotAvailable
 from .models import Course, CourseEstimate, CourseFile, CourseItem, StorageTotal
+from .search_index import DoneCourse, read_done_courses
 
 SYNC_PARTS = frozenset({"assignments", "pages", "files", "announcements", "discussions", "submissions"})
 # Conservative fallback download rate used when the user declines the setup speed probe or no
@@ -36,19 +39,38 @@ class SetupConnection(Protocol):
 
 @dataclass
 class SyncChoices:
-    """What a later sync reads. Defaults preserve the original sync behavior."""
+    """What a later sync reads. Defaults preserve the original sync behavior.
+
+    `past_terms` is first-run setup's one question "download all your past terms too? (one
+    time)": True adds every course from a past term to `courses`, each downloaded once and then
+    skipped. It does not freeze `courses`, so `courses=None` still means every active course,
+    including next term's."""
 
     courses: list[int] | None = None
     parts: set[str] | None = None
     schedule: str = "off"
     ocr: bool = False  # #130: read scans with OCR on sync; off unless the user turns it on
     meaning: bool = True  # #132: search by meaning (and embedding on sync); on unless turned off
+    past_terms: bool = False  # #115: download every past-term course once
 
     def __post_init__(self) -> None:
         self.courses = list(self.courses) if self.courses is not None else None
         self.parts = set(SYNC_PARTS) if self.parts is None else set(self.parts) & SYNC_PARTS
         if self.schedule not in {"off", "daily", "weekly"}:
             self.schedule = "off"
+        self.past_terms = self.past_terms is True
+
+
+def stored_courses(archive_dir: str | os.PathLike,
+                   active_ids: set[int] | None = None) -> dict[int, DoneCourse]:
+    """S3-14 (#114). The past-term courses already fully stored in the archive at `archive_dir`,
+    by course id, for `scan_courses(stored=...)`. Reads the archive's index.db without creating
+    it, so setup before the first sync finds none. A course in `active_ids` (when the caller
+    knows the active courses) is left out: an active course can still change."""
+    done = read_done_courses(Path(archive_dir) / "index.db")
+    if active_ids:
+        done = {course_id: course for course_id, course in done.items() if course_id not in active_ids}
+    return done
 
 
 def duration(file_count: int, total_bytes: int, rate: float) -> float | None:
@@ -156,7 +178,8 @@ def measure_rate(conn: SetupConnection, courses: list[Course],
 
 def estimate_all(conn: SetupConnection, courses: list[Course],
                  rate: float | None = None,
-                 progress: Callable[[CourseEstimate, int, int], None] | None = None) -> list[CourseEstimate]:
+                 progress: Callable[[CourseEstimate, int, int], None] | None = None,
+                 stored: dict[int, DoneCourse] | None = None) -> list[CourseEstimate]:
     """Estimate every course by finding its files the way sync does (no downloads).
 
     This is one full discovery pass, the same per-course work sync does minus `fetch_file`, so
@@ -167,13 +190,14 @@ def estimate_all(conn: SetupConnection, courses: list[Course],
     uses the conservative fallback and marks each estimate's time as not measured. `progress`, if
     given, is called with each finished estimate and its 1-based position, so a caller can show
     "Scanning <course>... N files" as the pass runs."""
-    estimates, _ = scan_courses(conn, courses, rate=rate, progress=progress)
+    estimates, _ = scan_courses(conn, courses, rate=rate, progress=progress, stored=stored)
     return estimates
 
 
 def scan_courses(conn: SetupConnection, courses: list[Course],
                  rate: float | None = None,
-                 progress: Callable[[CourseEstimate, int, int], None] | None = None
+                 progress: Callable[[CourseEstimate, int, int], None] | None = None,
+                 stored: dict[int, DoneCourse] | None = None
                  ) -> tuple[list[CourseEstimate], dict[int, list[CourseFile]]]:
     """One discovery pass that returns both the estimates and the files found per course, so a
     caller can estimate, measure a probe and recompute times without ever rescanning a course.
@@ -181,12 +205,26 @@ def scan_courses(conn: SetupConnection, courses: list[Course],
     The returned mapping is keyed by course id and holds the files sync would download for that
     course; a course whose scan failed is absent from the mapping (its estimate carries the
     reason). This is the single scan setup relies on; `estimate_all` is a thin wrapper that
-    drops the files."""
+    drops the files.
+
+    `stored` (from `stored_courses`) names past-term courses already fully stored in the
+    archive (#114). Such a course is not scanned in Canvas again, since a finished course does
+    not change: its estimate is the stored file count and bytes, marked `stored`, with no time
+    (nothing is left to download), and it has no entry in the mapping, so the speed probe never
+    downloads from it."""
     measured = rate is not None
     effective_rate = rate if measured else DEFAULT_DOWNLOAD_BYTES_PER_SECOND
     estimates: list[CourseEstimate] = []
     files_by_course: dict[int, list[CourseFile]] = {}
     for number, course in enumerate(courses, start=1):
+        done = (stored or {}).get(course.course_id)
+        if done is not None:
+            item = CourseEstimate(course=course, file_count=done.file_count,
+                                  total_bytes=done.total_bytes, stored=True)
+            estimates.append(item)
+            if progress is not None:
+                progress(item, number, len(courses))
+            continue
         try:
             files = _course_files(conn, course)
         except (NotAvailable, CanvasUnreachable) as error:
@@ -211,10 +249,14 @@ def retime(estimates: list[CourseEstimate], rate: float | None) -> list[CourseEs
     effective_rate = rate if measured else DEFAULT_DOWNLOAD_BYTES_PER_SECOND
     retimed: list[CourseEstimate] = []
     for item in estimates:
-        seconds = None if item.reason else duration(item.file_count, item.total_bytes, effective_rate)
+        if item.reason or item.stored:  # #114: a stored course has nothing left to download
+            seconds = None
+        else:
+            seconds = duration(item.file_count, item.total_bytes, effective_rate)
         retimed.append(CourseEstimate(course=item.course, file_count=item.file_count,
                                       total_bytes=item.total_bytes, estimated_seconds=seconds,
-                                      rate_measured=measured, reason=item.reason))
+                                      rate_measured=measured, reason=item.reason,
+                                      stored=item.stored))
     return retimed
 
 
@@ -262,7 +304,9 @@ def total_for(estimates: list[CourseEstimate],
     `selected` is the chosen course ids; None means every estimate. A course with an unknown
     estimate (unavailable, or past the time cap) is counted in but contributes no size or time,
     and sets `complete` False so the caller can show the total as a lower bound. Durations add
-    only when present, so the time is None until at least one included course has one."""
+    only when present, so the time is None until at least one included course has one. A course
+    already stored in the archive (#114) adds its files and bytes (they are on disk) but no
+    time, since nothing is left to download."""
     chosen = set(selected) if selected is not None else None
     total = StorageTotal()
     for item in estimates:

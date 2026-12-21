@@ -202,6 +202,8 @@ class SyncCoursework:
         self._all_parts_chosen = self.choices.parts == SYNC_PARTS
         self.max_workers = max_workers
         self._handoff: _OcrHandoff | None = None  # set only while sync() runs its OCR worker
+        self._onetime_ids: set[int] = set()  # S3-14: past-term courses downloaded once this run
+        self._transient_failure = False  # S3-14: a file in the current course could not be fetched
         self._ocr_jobs: list[_OcrJob] = []
 
     def sync(self, term: str | None = None) -> SyncReport:
@@ -219,30 +221,20 @@ class SyncCoursework:
             report.record_missed("everything", TOKEN_REJECTED)
             return report
 
-        # 1.1.3 getCourses(term), 1.1.3.1 createCourse. #132: courses chosen one by one in
-        # setup may be from past terms (setup lists every term), so they are looked up among
-        # all of Canvas's courses, not only the current ones.
-        selected_ids = self.choices.courses
+        # 1.1.3 getCourses(term), 1.1.3.1 createCourse. #132/#115: courses chosen one by one in
+        # setup may be from past terms (setup lists every term); _choose_courses looks those up
+        # among all of Canvas's courses and downloads each once.
         try:
-            if selected_ids is not None and term is None:
-                courses = self.connection.get_courses(all_terms=True)
-            else:
-                courses = self.connection.get_courses(term)
+            courses = self.connection.get_courses(term)
         except (TokenRejected, NotAvailable) as e:
             report.record_missed("course list", getattr(e, "reason", TOKEN_REJECTED))
             return report
         except CanvasUnreachable as e:  # still failing after every retry
             report.record_missed("course list", str(e))
             return report
-        if selected_ids is not None:
-            available_ids = {course.course_id for course in courses}
-            for course_id in selected_ids:
-                if course_id not in available_ids:
-                    report.record_missed(
-                        f"course {course_id}",
-                        "chosen course is no longer available in Canvas",
-                    )
-            courses = [course for course in courses if course.course_id in selected_ids]
+        self._onetime_ids = set()
+        if self.choices.courses is not None or (self.choices.past_terms and term is None):
+            courses = self._choose_courses(courses, report, past_terms=term is None)
         report.courses = courses
         self.connection.on_part = self.progress.part_started  # "reading pages..." as each part starts
         # #117: one OCR worker reads scans while the sync goes on (see _OcrHandoff). It only
@@ -255,6 +247,61 @@ class SyncCoursework:
             self._handoff, self._ocr_jobs = None, []
             if worker is not None:  # after Ctrl+C or a crash, reads still queued are dropped
                 worker.stop()
+
+    def _choose_courses(self, courses: list[Course], report: SyncReport,
+                        past_terms: bool = True) -> list[Course]:
+        """S3-14. The courses this run syncs, from the active ones Canvas listed and the choices.
+
+        An active chosen course syncs every run. A chosen course from a past term (not among
+        the active ones), and with `past_terms` every past-term course, is resolved against all
+        terms and downloaded once: it goes into `_onetime_ids` and, once fully stored, is skipped
+        on later runs, because a finished course will not change. All terms are listed only when
+        something needs them, so a run where every pick is active makes no extra Canvas call. A
+        chosen id in no term at all is reported missed."""
+        active_ids = {course.course_id for course in courses}
+        by_id = {course.course_id: course for course in courses}
+        if self.choices.courses is not None:
+            wanted = list(self.choices.courses)
+        else:
+            wanted = [course.course_id for course in courses]  # None: every active course
+        add_past = past_terms and self.choices.past_terms  # not when one term was asked for
+        if add_past or any(course_id not in active_ids for course_id in wanted):
+            try:
+                all_term_courses = self.connection.get_courses(all_terms=True)
+            except (TokenRejected, NotAvailable, CanvasUnreachable) as e:
+                all_term_courses = []
+                report.record_missed("past-term course list", getattr(e, "reason", str(e)) or TOKEN_REJECTED)
+            for course in all_term_courses:
+                by_id.setdefault(course.course_id, course)  # keep the active copy if present
+            if add_past:
+                wanted += [course.course_id for course in all_term_courses
+                           if course.course_id not in active_ids and course.course_id not in wanted]
+        done = self.index.done_courses()
+        selected: list[Course] = []
+        for course_id in wanted:
+            if course_id in active_ids:
+                selected.append(by_id[course_id])  # active: sync every run
+            elif course_id in by_id:
+                stored = done.get(course_id)
+                if stored is not None and (self.choices.parts or set()) <= stored.parts:
+                    continue  # past term, already fully stored with these parts: no re-fetch
+                self._onetime_ids.add(course_id)  # past term, not yet stored: fetch once now
+                selected.append(by_id[course_id])
+            else:
+                report.record_missed(
+                    f"course {course_id}",
+                    "chosen course is no longer available in Canvas",
+                )
+        return selected
+
+    def _fully_stored(self, course: Course, report: SyncReport) -> bool:
+        """S3-14. True if this run stored `course` completely enough to never fetch it again: no
+        file or submission failed for a passing reason (Canvas unreachable) and no part kept
+        failing. A blocked or locked file is permanent, so it does not count against it."""
+        if self._transient_failure:
+            return False
+        return not any(code == course.code and outcome == "error"
+                       for (code, _part), (outcome, _reason) in report.part_outcomes.items())
 
     def _sync_courses(self, courses: list[Course], report: SyncReport) -> SyncReport:
         in_a_row = 0  # courses in a row that Canvas could not answer after every retry
@@ -269,6 +316,7 @@ class SyncCoursework:
                         self.progress.course_skipped(course, reason)
                         continue
                     self.progress.course_started(course, number, len(courses))
+                    self._transient_failure = False
                     # getCourseItems(course): every page of results (sequence diagram)
                     try:
                         items = self._get_course_items(course, pool)
@@ -310,6 +358,15 @@ class SyncCoursework:
                                 course.items.append(item)
                         self._save_files(course, files, report, pool=pool)
                     self.progress.course_finished()
+                    if course.course_id in self._onetime_ids and self._fully_stored(course, report):
+                        # S3-14: this past-term course has had its one-time download. Record it,
+                        # with what it saved, so later syncs skip it and setup shows it from the
+                        # archive (#114) instead of re-fetching a course that will not change.
+                        saved = [f for f in files if f.status == FileStatus.SAVED]
+                        self.index.mark_course_done(
+                            course.course_id, file_count=len(saved),
+                            total_bytes=sum(f.size for f in saved),
+                            parts=self.choices.parts or set())
                 except TokenRejected:
                     # The token stopped working partway (expired or revoked in Canvas). Every later
                     # call would fail too, so stop here. What is already saved stays (S2-17).
@@ -466,6 +523,7 @@ class SyncCoursework:
                 f.status_reason = fetch_error.reason
             else:
                 f.status, f.status_reason = FileStatus.FAILED, str(fetch_error)
+                self._transient_failure = True  # S3-14: worth trying again, so not fully stored
             report.record_missed(f.file_name or f.title, f.status_reason)
             self.progress.file_done(f)
             return
@@ -569,6 +627,7 @@ class SyncCoursework:
             return
         if isinstance(result, CanvasUnreachable):
             report.record_missed(f"{assignment.title} (submission)", str(result))
+            self._transient_failure = True  # S3-14: worth trying again, so not fully stored
             return
         if result is None:
             return  # nothing handed in: not an error

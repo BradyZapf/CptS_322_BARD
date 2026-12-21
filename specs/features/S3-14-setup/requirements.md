@@ -38,6 +38,13 @@ current without repeated setup or unnecessary downloads.
   scan never runs twice.
 - An inaccessible or timed-out Files list is **unknown**, never zero. Setup continues with the
   other courses.
+- A past-term course already fully stored in the archive (see R2) is not scanned in Canvas
+  again (#114). `stored_courses(archive_dir, active_ids)` reads the stored courses from the
+  archive's `index.db` without creating it (setup before the first sync finds none), and
+  `scan_courses(..., stored=...)` serves such a course's estimate from it: the stored file count
+  and bytes, `CourseEstimate.stored=True`, and no time, since nothing is left to download. It is
+  left out of the files the speed probe picks from. `total_for` counts its files and bytes but
+  no time. `bard setup` passes its archive's stored courses and labels them "already saved".
 - The estimate pass scans every course in one full discovery pass (the same read work as sync,
   minus downloads), with no time cap. It is as slow as a sync read and runs once at setup; a
   caller is given per-course progress so the wait is shown live, not hidden behind a hang.
@@ -45,16 +52,37 @@ current without repeated setup or unnecessary downloads.
 ### R2: Saved choices and selected sync
 
 - `SyncChoices.courses=None` means all active courses, exactly as sync behaved before S3-14.
-  Chosen course ids are looked up among all of Canvas's courses, so a course chosen from a past
-  term is synced (#132); a chosen course Canvas no longer has is reported as missed.
+  A chosen course from a past term is synced (#132), once (#115, below); a chosen course Canvas
+  no longer has in any term is reported as missed ("chosen course is no longer available in
+  Canvas"). All terms are listed only when a choice needs them.
   `parts` defaults to assignments, pages, files, announcements, discussions, and submissions.
 - Choices are stored in the existing atomic, owner-only `config.json` without changing its URL
   or token. A config from before S3-14, with no `choices` object, loads the same defaults.
   The `choices` object also holds `ocr` (S3-12f, #130: off by default); saving courses and parts
   keeps it. It also holds `meaning` (#132: search by meaning, on by default), and `bard setup`
-  keeps the saved `schedule`, `ocr` and `meaning` when it saves courses and parts.
+  keeps the saved `schedule`, `ocr` and `meaning` when it saves courses and parts. It also holds
+  `past_terms` (#115, below).
 - A sync requests only selected content parts and skips unselected courses. A selected course
-  not returned among the active Canvas courses is reported as missed with a plain reason.
+  from the active term syncs on every run. A selected course from a past term (not returned
+  among the active Canvas courses) is resolved against all terms and downloaded once, on the
+  first sync after it is picked; later syncs skip it without re-fetching it and do not report it
+  as missed, because a finished course will not change. Only a selected id in no term at all is
+  reported as missed with a plain reason. The one-time download is recorded per course in the
+  archive's `index.db` (a `done_courses` table, with the file count, bytes and content parts it
+  saved), the same store BARD already uses for its own per-item state, so the marker survives
+  restarts. A course is recorded only when **fully stored**: a file or submission Canvas could
+  not be reached for, or a part that kept failing, leaves it unrecorded so the next sync tries
+  again; a blocked or locked file is permanent and does not. A stored course is fetched once
+  more if the user later turns on a part it was not stored with.
+- First-run setup asks one question, "download all your past terms too? (one time)", saved as
+  `SyncChoices.past_terms` (default False, round-tripped in `config.json`; anything but `true`
+  loads as False). True adds every past-term course to the chosen courses, each downloaded once
+  as above, and does not freeze `courses`: `courses=None` still means every active course,
+  including a later term's. If the all-terms list cannot be read, the sync says so as one
+  missed "past-term course list" line and still syncs the active courses. A sync for one named
+  term (`bard sync --term`) does not add past terms; a course chosen one by one that is not in
+  that term is still looked up among all terms and downloaded once. The question is asked by `bard setup` (after
+  "all") and by the web wizard's Terms step (S3-10 R5).
 - `CourseEstimate` and `StorageTotal` are additive shared-contract classes whose fields all
   have defaults. `total_for(estimates, selected)` sums the chosen courses' file count, total
   bytes, and time for a running total as the user ticks courses, and flags the total a lower
