@@ -117,6 +117,19 @@ FakeCanvas; the scheduler lock lives in a throwaway home.
   `test_the_public_demo_has_no_settings_actions`, `test_the_settings_script_writes_text_never_html`,
   `test_status_checks_look_on_disk_only`; `bard setup` keeping the schedule:
   `test_running_setup_again_keeps_the_saved_schedule_and_settings` (test_s3_14_setup.py).
+- R7 launcher and idle shutdown (#132, `test_s3_10_launcher.py`) -> idle:
+  `test_with_no_heartbeat_the_server_stops_by_itself`,
+  `test_heartbeats_keep_it_running_and_it_stops_once_they_stop`,
+  `test_it_never_stops_while_a_sync_a_scan_or_a_download_runs` (3 cases),
+  `test_bard_web_and_the_public_demo_never_stop_by_themselves`,
+  `test_pages_of_a_server_that_stops_when_idle_send_heartbeats`,
+  `test_a_heartbeat_resets_the_clock_and_needs_the_secret`,
+  `test_the_heartbeat_script_stops_after_the_idle_time_without_activity`; launcher:
+  `test_the_launcher_starts_the_page_opens_the_browser_and_cleans_up`,
+  `test_a_second_launch_only_opens_the_browser_to_the_running_page`, `test_a_stale_state_file_is_replaced`,
+  `test_a_page_for_another_archive_is_not_reused`, `test_a_damaged_state_file_counts_as_not_running`,
+  `test_bard_launch_is_an_installed_command`, `test_a_windowed_app_logs_to_a_file_instead_of_a_missing_console`,
+  `test_main_uses_the_users_archive`.
 - Demo, by hand: `deploy/demo_first_setup.py` runs the page against the fake Canvas in a
   throwaway home that starts not connected.
 

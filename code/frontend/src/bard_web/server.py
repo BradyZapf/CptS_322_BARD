@@ -23,6 +23,9 @@ Security model
   form-action, base-uri and frame-ancestors limit forms, <base> and framing (#123).
 - Canvas HTML in an item is cut down to an allowlist of formatting tags (#123).
 - X-Content-Type-Options: nosniff on every response.
+- Idle shutdown (#132, only when the launcher asks for it): every open page sends a heartbeat
+  (GET /<secret>/heartbeat, which changes nothing else) while someone is using it; with no
+  heartbeat for `idle_timeout` seconds and no sync, scan or download running, the server stops.
 - Path traversal is blocked: any local_path containing ".." resolves outside the
   archive and is refused with 404.
 - SVG and HTML files are served as attachments (Content-Disposition: attachment)
@@ -36,6 +39,9 @@ import html
 import mimetypes
 import re
 import secrets
+import threading
+import time
+from collections.abc import Callable
 from datetime import datetime, timezone
 from html.parser import HTMLParser
 from pathlib import Path
@@ -44,6 +50,7 @@ from urllib.parse import quote
 from flask import Flask, Response, abort, jsonify, redirect, render_template, send_file
 from markupsafe import Markup
 from werkzeug.datastructures import MultiDict
+from werkzeug.serving import BaseWSGIServer, make_server
 
 from bard import setup as bard_setup
 from bard.cli import (
@@ -238,6 +245,7 @@ _ACTION_PATHS = ("/sync", "/setup/scan", "/setup/save", "/setup/parts", "/setup/
                  "/setup/download", "/setup/feature",
                  "/connect", "/disconnect", "/erase")
 LOCAL_HOST = "127.0.0.1"
+HEARTBEAT_SECONDS = 30.0  # how often an open, used page says it is there (#132)
 # What the sync page says after the button, keyed by ?started=... (Post/Redirect/Get).
 _START_MESSAGES = {
     STARTED: "Sync started.",
@@ -359,8 +367,15 @@ class WebServer:
 
     def __init__(self, storage_path: Path, port: int = 5000, host: str = LOCAL_HOST,
                  secret: str | None = None, user: User | None = None,
-                 embedder: Embedder | None = None) -> None:
-        """`embedder` is for tests (S3-13); left out, search loads the real model if installed."""
+                 embedder: Embedder | None = None, idle_timeout: float | None = None,
+                 heartbeat_every: float = HEARTBEAT_SECONDS, idle_check_every: float = 5.0) -> None:
+        """`embedder` is for tests (S3-13); left out, search loads the real model if installed.
+
+        #132: `idle_timeout` (seconds) turns on idle shutdown, for the launcher: the pages send
+        a heartbeat every `heartbeat_every` seconds while someone uses them (and stop after
+        `idle_timeout` seconds without mouse, keyboard or scrolling), and the server stops
+        when no heartbeat came for `idle_timeout` seconds, never while a sync, a scan or a
+        download runs. None (bard-web, the public demo) never stops by itself."""
         self.storage_path = Path(storage_path)
         self.port = port
         self.host = host
@@ -378,6 +393,12 @@ class WebServer:
         self.account_result: tuple[bool, list[str]] = (True, [])
         self.user = user if host == LOCAL_HOST else None
         self.embedder = embedder
+        self.idle_timeout = idle_timeout
+        self.heartbeat_every = heartbeat_every
+        self.idle_check_every = idle_check_every
+        self.last_seen = time.monotonic()  # the last heartbeat (or start, or busy moment)
+        self.stopped_for_idle = False
+        self._httpd: BaseWSGIServer | None = None
         self.app = self._build_app()
 
     def _search_index(self) -> SearchIndex:
@@ -391,14 +412,55 @@ class WebServer:
         """The base URL including the secret."""
         return f"http://{self.host}:{self.port}/{self.secret}/"
 
-    def run(self) -> None:
-        """Start the development server (blocks).
+    def busy(self) -> bool:
+        """True while a sync, a course scan or a model download runs: never stop then."""
+        return ((self.sync_job is not None and self.sync_job.state == RUNNING)
+                or (self.setup_job is not None and self.setup_job.state == SCAN_RUNNING)
+                or (self.download_job is not None and self.download_job.busy()))
+
+    def idle_for(self) -> float:
+        """Seconds since the last heartbeat. Running work counts as being used."""
+        if self.busy():
+            self.last_seen = time.monotonic()
+        return time.monotonic() - self.last_seen
+
+    def run(self, ready: Callable[[], None] | None = None, warm_up: bool = True) -> None:
+        """Serve until stopped (blocks): Ctrl-C, stop(), or idle shutdown when it is on.
 
         First, check the archive's files in a background process, so the first course view or
         Coverage visit does not wait seconds for PDFs to be read, and no other page waits on
-        that check (S3-11)."""
-        start_warm_up(self.storage_path)
-        self.app.run(host=self.host, port=self.port)
+        that check (S3-11). Port 0 picks a free port; `self.port` is the real one by the time
+        `ready` is called (#132: the launcher writes its state file and opens the browser then)."""
+        if warm_up:
+            start_warm_up(self.storage_path)
+        if ready is None and self.idle_timeout is None:  # bard-web and the demo, as before
+            self.app.run(host=self.host, port=self.port)
+            return
+        self._httpd = make_server(self.host, self.port, self.app, threaded=True)
+        self.port = self._httpd.server_port
+        self.last_seen = time.monotonic()
+        if self.idle_timeout is not None:
+            threading.Thread(target=self._watch_idle, name="bard-web-idle", daemon=True).start()
+        if ready is not None:
+            ready()
+        try:
+            self._httpd.serve_forever()
+        finally:
+            self._httpd.server_close()
+
+    def stop(self) -> None:
+        """Stop a running server (from another thread)."""
+        if self._httpd is not None:
+            self._httpd.shutdown()
+
+    def _watch_idle(self) -> None:
+        assert self.idle_timeout is not None
+        while self._httpd is not None:
+            time.sleep(self.idle_check_every)
+            if self.idle_for() > self.idle_timeout:
+                self.stopped_for_idle = True
+                self.stop()
+                return
 
     # ------------------------------------------------------------------
     # App factory
@@ -412,6 +474,15 @@ class WebServer:
         app.jinja_env.filters["path_url"] = _path_url
         app.jinja_env.filters["local_time"] = _local_time
         storage = self.storage_path
+
+        @app.context_processor
+        def _heartbeat() -> dict[str, object]:
+            # #132: only pages of a server that stops when idle send heartbeats
+            if self.idle_timeout is None:
+                return {"heartbeat": None}
+            return {"heartbeat": {"url": f"/{secret}/heartbeat",
+                                  "every_ms": int(self.heartbeat_every * 1000),
+                                  "idle_ms": int(self.idle_timeout * 1000)}}
 
         # ---- security guards ----
 
@@ -990,6 +1061,20 @@ class WebServer:
             self.setup_job.forget()
             return redirect(f"{base}/setup/erase?done={'erased' if self.account_result[0] else 'not-erased'}",
                             303)
+
+        @app.route(f"{base}/heartbeat")
+        def heartbeat() -> Response:
+            # #132: a page is open and someone used it lately. Changes nothing but the clock.
+            self.last_seen = time.monotonic()
+            return Response(status=204, headers={"Cache-Control": "no-store"})
+
+        @app.route(f"{base}/health")
+        def health() -> Response:
+            # #132: the launcher asks whether this is BARD's page for this archive before
+            # opening the browser to it instead of starting another one.
+            response = jsonify({"app": "bard", "home": str(storage.resolve())})
+            response.headers["Cache-Control"] = "no-store"
+            return response
 
         @app.route(f"{base}/export.js")
         def export_js() -> Response:

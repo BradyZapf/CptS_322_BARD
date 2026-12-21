@@ -17,7 +17,7 @@ The issue suggests splitting the story. Each slice is one pull request on top of
 
 | Slice | What | Status |
 |---|---|---|
-| (a) | Launch with one command or a double-click, and open the browser | later |
+| (a) | Launch with one command or a double-click, and open the browser | done (#132) |
 | (b) | Connect and disconnect from the page | done (#132) |
 | (c) | Sync with live progress and the coverage report | done (its own PR) |
 | (d) | Due and search | done by S3-11 (Due next and Search pages) |
@@ -169,9 +169,27 @@ The issue suggests splitting the story. Each slice is one pull request on top of
   commands second. `bard semantic on|off` matches `bard ocr on|off`.
 - `bard setup` keeps the saved schedule, OCR and search-by-meaning settings when it saves.
 
+### R7: The launcher and idle shutdown (slice a, #132)
+
+- `bard-launch` (a `[project.scripts]` entry; what the installers' desktop shortcut runs): if
+  BARD's page for this archive is already running, it only opens the browser to it; if not, it
+  starts the page on 127.0.0.1 on a free port, waits until it answers, and opens the browser.
+- A running page is found through a state file beside the config (`web-<archive hash>.json`:
+  port, process id, the address's secret part, archive), owner-only, and trusted only when its
+  health address answers with this archive. A stale, damaged or other-archive file is
+  replaced. The file is removed when the page stops.
+- Idle shutdown, only for a page the launcher started (`bard-web` and the public demo never
+  stop by themselves): every open page sends a heartbeat every 30 s while there was mouse,
+  keyboard, touch or scroll activity in the last 5 minutes (`static/js/heartbeat.js`); the
+  server stops when no heartbeat came for 5 minutes. So closing every BARD tab, or leaving them
+  untouched, stops it. It never stops while a sync, a scan or a model download runs, and that
+  work counts as activity. The timings are WebServer arguments, so tests use fractions of a
+  second.
+- A windowed app has no console: the launcher then writes Flask's log to `web.log` beside the
+  config.
+
 ## Known limits of this slice
 
-- The page does not start on its own or open the browser yet (slice a).
 - Setup's one-file speed probe (S3-14 `measure_rate_from`) is not on the page: it downloads a
   real file and needs the user's consent, so the page's times use S3-14's rough 1 MB/s rate and
   say so. `bard setup` still offers the probe.
