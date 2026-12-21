@@ -676,7 +676,8 @@ class WebServer:
                 saved = job.user.load_choices()
                 try:
                     job.user.save_choices(bard_setup.SyncChoices(
-                        courses=chosen, parts=parts, schedule=saved.schedule))
+                        courses=chosen, parts=parts, schedule=saved.schedule,
+                        ocr=saved.ocr))
                 except ValueError:
                     problem = "not-connected"
             if problem:

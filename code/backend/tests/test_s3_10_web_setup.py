@@ -259,7 +259,7 @@ def test_saving_chosen_courses_and_parts_writes_them_and_keeps_the_token(user):
     after = _config(user)
     assert (after["url"], after["token"]) == (before["url"], before["token"])
     assert after["choices"] == {"courses": [1001, 1003], "parts": ["files", "pages"],
-                                "schedule": "off"}
+                                "schedule": "off", "ocr": False}
     page = _page(server, client, "?done=saved")
     assert "Choices saved." in page
     assert 'id="scope-chosen" type="radio" name="scope" value="chosen" checked' in page
@@ -324,6 +324,17 @@ def test_saving_keeps_the_automatic_sync_setting(user, scheduler):
         _post(server, client, "schedule", {"every": "weekly"})
     _post(server, client, "save", {"scope": "all", "part": ["files"]})
     assert _config(user)["choices"]["schedule"] == "weekly"
+
+
+def test_saving_keeps_the_ocr_setting(user):
+    # #130: choosing courses on the page must not turn OCR back off.
+    with FakeCanvas() as fc:
+        server, client = _scanned(fc, user)
+    choices = user.load_choices()
+    choices.ocr = True
+    user.save_choices(choices)
+    _post(server, client, "save", {"scope": "all", "part": ["files"]})
+    assert _config(user)["choices"]["ocr"] is True
 
 
 def test_the_next_sync_uses_the_choices_saved_on_the_page(user):

@@ -41,6 +41,8 @@ current without repeated setup or unnecessary downloads.
   `parts` defaults to assignments, pages, files, announcements, discussions, and submissions.
 - Choices are stored in the existing atomic, owner-only `config.json` without changing its URL
   or token. A config from before S3-14, with no `choices` object, loads the same defaults.
+  The `choices` object also holds `ocr` (S3-12f, #130: off by default); saving courses and parts
+  keeps it.
 - A sync requests only selected content parts and skips unselected courses. A selected course
   not returned among the active Canvas courses is reported as missed with a plain reason.
 - `CourseEstimate` and `StorageTotal` are additive shared-contract classes whose fields all

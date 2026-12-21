@@ -166,6 +166,22 @@ def test_estimate_all_scans_every_course_and_reports_progress():
     assert conn.item_calls == [(1, None), (2, None)]
 
 
+def test_setup_keeps_the_saved_ocr_setting(tmp_path, monkeypatch):
+    # #130: running setup again must not turn OCR back off.
+    conn = SetupConnection()
+    user = User(tmp_path / "archive", tmp_path / "config.json")
+    saved = []
+    answers = iter(["1", "files", "n"])
+    monkeypatch.setattr(user, "load_connection", lambda: conn)
+    monkeypatch.setattr(user, "load_choices", lambda: setup.SyncChoices(ocr=True))
+    monkeypatch.setattr(user, "save_choices", saved.append)
+    monkeypatch.setattr("builtins.input", lambda _: next(answers))
+
+    assert cli.setup_choices(user) == 0
+
+    assert saved == [setup.SyncChoices(courses=[1], parts={"files"}, ocr=True)]
+
+
 def test_choices_round_trip_without_changing_the_saved_token(tmp_path):
     user = User(tmp_path / "archive", tmp_path / "config.json")
     user.config_file.write_text(json.dumps({"url": "https://canvas.example", "token": TOKEN}))
@@ -176,7 +192,7 @@ def test_choices_round_trip_without_changing_the_saved_token(tmp_path):
     saved = json.loads(user.config_file.read_text())
     assert saved["token"] == TOKEN
     assert saved["choices"] == {
-        "courses": [1], "parts": ["files", "pages"], "schedule": "weekly",
+        "courses": [1], "parts": ["files", "pages"], "schedule": "weekly", "ocr": False,
     }
     assert user.load_choices() == choices
 

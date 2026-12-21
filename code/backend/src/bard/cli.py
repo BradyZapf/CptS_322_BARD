@@ -2,12 +2,13 @@
 
     python -m bard connect [--replace]   FR-01  (S1-01, S2-17)
     python -m bard disconnect       FR-01  (S2-17)
-    python -m bard sync [--term T]  FR-02  (S1-00 + S1-02a, S1-02b)
+    python -m bard sync [--term T] [--ocr | --no-ocr]  FR-02  (S1-00 + S1-02a, S1-02b; #130)
     python -m bard due              FR-07  (S1-03)
     python -m bard search "late policy" [--exact | --meaning]   FR-06, FR-11  (S1-04, S3-13)
     python -m bard semantic download|rebuild|status           FR-11  (S3-13)
     python -m bard erase            FR-10  (S1-05)
     python -m bard ocr download     S3-12: get the OCR model once (about 1.7 GB)
+    python -m bard ocr on|off|status   #130: OCR on sync is off unless turned on here
 """
 
 from __future__ import annotations
@@ -51,16 +52,25 @@ class SyncOutcome:
     coverage: str = ""  # the rendered coverage report
 
 
+def sync_ocr(use_ocr: bool) -> ocr.OcrReader | ocr.MissingOcr:
+    """#130. The OCR a sync reads scans with. Off (the default): none, and a scan's reason says
+    how to turn it on; the engine is not even looked for. On: what this computer has (S3-12),
+    checked once per sync. Nothing is ever installed or downloaded here."""
+    return ocr.find_engine() if use_ocr else ocr.MissingOcr(ocr.OCR_OFF_HINT)
+
+
 def run_sync(user: User, progress: Callable[[str], None] | None = None,
-             term: str | None = None) -> SyncOutcome:
+             term: str | None = None, use_ocr: bool | None = None) -> SyncOutcome:
     """Run one sync with the saved connection and choices, and build its report texts. Shared by
-    the CLI and the web page so neither copies the other's logic (S3-10)."""
+    the CLI and the web page so neither copies the other's logic (S3-10). `use_ocr` overrides
+    the saved OCR setting for this sync (#130: `bard sync --ocr` / `--no-ocr`); None follows it."""
     conn = user.load_connection()
     if conn is None:
         return SyncOutcome(connected=False)
-    # S3-12: what OCR this computer has (the model on disk, or none), checked once per sync
+    choices = user.load_choices()
+    engine = sync_ocr(choices.ocr if use_ocr is None else use_ocr)
     report = SyncCoursework(conn, user.storage_path, progress=progress,
-                            choices=user.load_choices(), ocr=ocr.find_engine()).sync(term)
+                            choices=choices, ocr=engine).sync(term)
     if any(reason == TOKEN_REJECTED for _, reason in report.missed):
         return SyncOutcome(token_rejected=True, saved=len(report.entries))
     coverage = render(build_coverage(report.courses, report.missed, report.sync_date,
@@ -74,9 +84,10 @@ class SyncCourseworkUI:
     def __init__(self, user: User):
         self.user = user
 
-    def start_sync(self, term: str | None, quiet: bool = False) -> int:
-        """Run one sync and show its report. 1 if Canvas rejected the saved token, else 0."""
-        outcome = run_sync(self.user, None if quiet else show_progress, term)
+    def start_sync(self, term: str | None, quiet: bool = False, use_ocr: bool | None = None) -> int:
+        """Run one sync and show its report. 1 if Canvas rejected the saved token, else 0.
+        `use_ocr` overrides the saved OCR setting for this sync only (#130)."""
+        outcome = run_sync(self.user, None if quiet else show_progress, term, use_ocr)
         if not outcome.connected:
             print("Not connected yet. Run: python -m bard connect")
             return 0
@@ -150,7 +161,7 @@ def setup_choices(user: User) -> int:
         if unknown:
             print("Unknown parts: " + ", ".join(sorted(unknown)))
             return 1
-    choices = setup.SyncChoices(courses=course_ids, parts=parts)
+    choices = setup.SyncChoices(courses=course_ids, parts=parts, ocr=user.load_choices().ocr)
     _report_sync_times(conn, estimates, files_by_course, choices)
     user.save_choices(choices)
     print("Sync choices saved.")
@@ -222,6 +233,36 @@ def set_schedule(user: User, every: str) -> int:
     worked, line = change_schedule(user, every)
     print(line)
     return 0 if worked else 1
+
+
+def ocr_setting(user: User, action: str) -> int:
+    """#130. Turn OCR on sync on or off (saved with the other sync choices), or say whether it
+    is on. Turning it on installs and downloads nothing: if the engine or model is missing, it
+    says how to get them, and syncs report scans with that hint until they are there."""
+    choices = user.load_choices()
+    if action == "status":
+        state = "on" if choices.ocr else f"off ({ocr.OCR_OFF_HINT})"
+        print(f"OCR on sync is {state}.")
+        if choices.ocr:
+            engine = ocr.find_engine()
+            if isinstance(engine, ocr.MissingOcr):
+                print(f"But it cannot run yet: {engine.hint}.")
+        return 0
+    choices.ocr = action == "on"
+    try:
+        user.save_choices(choices)
+    except (OSError, ValueError) as error:
+        print(f"Could not change the OCR setting: {error}")
+        return 1
+    if not choices.ocr:
+        print("OCR on sync is off. Scans are listed as unreadable in the report.")
+        return 0
+    print("OCR on sync is on. The next sync reads scans, including ones skipped before.\n"
+          f"OCR is {ocr.LAPTOP_WARNING} (about 20 to 45 s a page). Turn it off with: bard ocr off")
+    engine = ocr.find_engine()
+    if isinstance(engine, ocr.MissingOcr):
+        print(f"But it cannot run yet: {engine.hint}.")
+    return 0
 
 
 def connect(user: User, replace: bool) -> int:
@@ -382,6 +423,13 @@ def main(argv: list[str] | None = None) -> int:
     s = sub.add_parser("sync")
     s.add_argument("--term")
     s.add_argument("--quiet", action="store_true", help="write only the final coverage report")
+    use_ocr = s.add_mutually_exclusive_group()
+    use_ocr.add_argument("--ocr", dest="use_ocr", action="store_const", const=True,
+                         help="read scans with OCR this sync, whatever the saved setting "
+                              f"({ocr.LAPTOP_WARNING})")
+    use_ocr.add_argument("--no-ocr", dest="use_ocr", action="store_const", const=False,
+                         help="do not read scans with OCR this sync")
+    s.set_defaults(use_ocr=None)
     sub.add_parser("setup", help="choose courses and content for later syncs")
     scheduled = sub.add_parser("schedule", help="set automatic sync")
     scheduled.add_argument("every", choices=("daily", "weekly", "off", "status"))
@@ -398,11 +446,13 @@ def main(argv: list[str] | None = None) -> int:
     m.add_argument("action", choices=["download", "rebuild", "status"])
     sub.add_parser("erase")
     o = sub.add_parser("ocr", help="OCR for scanned PDFs and images")
-    o.add_argument("action", choices=["download"],
-                   help="download: get the OCR model once (about 1.7 GB); a sync never downloads")
+    o.add_argument("action", choices=["download", "on", "off", "status"],
+                   help="download: get the OCR model once (about 1.7 GB); a sync never downloads. "
+                        "on/off: read scans on sync or not (off by default; "
+                        f"{ocr.LAPTOP_WARNING}). status: which it is")
     a = p.parse_args(argv)
 
-    if a.cmd == "ocr":  # needs no Canvas connection or archive
+    if a.cmd == "ocr" and a.action == "download":  # needs no Canvas connection or archive
         return ocr.download_and_check()
 
     user = User()
@@ -413,13 +463,13 @@ def main(argv: list[str] | None = None) -> int:
             return disconnect(user)
         elif a.cmd == "sync":
             if not a.quiet:
-                return SyncCourseworkUI(user).start_sync(a.term)
+                return SyncCourseworkUI(user).start_sync(a.term, use_ocr=a.use_ocr)
             lock = schedule.acquire_lock()
             if lock is None:
                 print("already running")
                 return 0
             try:
-                return SyncCourseworkUI(user).start_sync(a.term, quiet=True)
+                return SyncCourseworkUI(user).start_sync(a.term, quiet=True, use_ocr=a.use_ocr)
             finally:
                 schedule.release_lock(lock)
         elif a.cmd == "setup":
@@ -437,6 +487,8 @@ def main(argv: list[str] | None = None) -> int:
             return semantic(user, a.action)
         elif a.cmd == "erase":
             return erase(user)
+        elif a.cmd == "ocr":
+            return ocr_setting(user, a.action)
     except NotImplementedError as e:
         print(f"{e}")
         return 2
