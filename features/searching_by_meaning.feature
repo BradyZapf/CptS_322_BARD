@@ -26,14 +26,15 @@ Feature: Searching by meaning
     When I search for "where to buy a parking permit"
     Then the system reports that nothing in the archive matches
 
-  Scenario: Search by meaning is not installed
-    Given search by meaning is not installed
+  Scenario: The model is not downloaded yet
+    Given the search-by-meaning model is not downloaded yet
     When I search for "Oct 12"
     Then I get the keyword results as before
-    And one line says search by meaning is off and how to turn it on
+    And one line says search by meaning is not ready yet and how to get it
 
-  Scenario: The model is downloaded only when I ask
-    Given search by meaning is installed but the model is not downloaded
-    When I sync or search
-    Then nothing is downloaded
-    And I am told to run "bard semantic download" once
+  Scenario: Setup downloads the model once
+    Given I have just connected my Canvas account in first-time setup
+    And the search-by-meaning model is not downloaded
+    When I go through setup
+    Then the model downloads once, with its progress shown
+    And if the download fails, syncing still works and I can retry it
