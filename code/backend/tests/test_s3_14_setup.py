@@ -194,6 +194,7 @@ def test_choices_round_trip_without_changing_the_saved_token(tmp_path):
     assert saved["token"] == TOKEN
     assert saved["choices"] == {
         "courses": [1], "parts": ["files", "pages"], "schedule": "weekly", "ocr": False,
+        "meaning": True,  # #132
     }
     assert user.load_choices() == choices
 
@@ -222,7 +223,23 @@ def test_selected_sync_skips_unchosen_courses_and_reports_a_missing_choice(archi
 
     assert conn.item_calls == [(1, set())]
     assert [course.course_id for course in report.courses] == [1]
-    assert report.missed == [("course 99", "chosen course is not active or is no longer available in Canvas")]
+    assert report.missed == [("course 99", "chosen course is no longer available in Canvas")]
+
+
+def test_a_chosen_course_from_a_past_term_is_synced(archive):
+    # #132: setup lists every term, so a course ticked from last term must really be synced,
+    # not reported as "not active". All-current-courses (None) still means only current ones.
+    with FakeCanvas() as fc:
+        old = fc.course(1, term="2025 Fall", active=False)
+        old.page("Old syllabus")
+        fc.course(2, term="2026 Spring").page("Welcome")
+        chosen = SyncCoursework(fc.connection(), archive / "chosen",
+                                choices=setup.SyncChoices(courses=[1001])).sync()
+        current = SyncCoursework(fc.connection(), archive / "current",
+                                 choices=setup.SyncChoices(courses=None)).sync()
+    assert [c.code for c in chosen.courses] == ["FAKE-101"] and chosen.missed == []
+    assert (archive / "chosen" / "FAKE-101" / "pages").is_dir()
+    assert [c.code for c in current.courses] == ["FAKE-202"]
 
 
 def test_a_part_that_is_not_chosen_is_never_requested_from_canvas():
@@ -934,3 +951,22 @@ def test_an_unknown_part_asks_again(tmp_path, monkeypatch, capsys):
     assert cli.setup_choices(user) == 0
     assert "Unknown parts: homework. Try again." in capsys.readouterr().out
     assert saved[0].parts == {"files"}
+
+
+def test_running_setup_again_keeps_the_saved_schedule_and_settings(tmp_path, monkeypatch):
+    # #132: `bard setup` used to save choices without the saved automatic-sync setting, so the
+    # config said "off" while the computer's scheduler still ran. It is carried through now.
+    conn = SetupConnection()
+    user = User(tmp_path / "archive", tmp_path / "config.json")
+    saved = []
+    answers = iter(["1", "files", "n"])
+    monkeypatch.setattr(user, "load_connection", lambda: conn)
+    monkeypatch.setattr(user, "load_choices",
+                        lambda: setup.SyncChoices(schedule="weekly", ocr=True, meaning=False))
+    monkeypatch.setattr(user, "save_choices", saved.append)
+    monkeypatch.setattr("builtins.input", lambda _: next(answers))
+
+    assert cli.setup_choices(user) == 0
+
+    assert saved == [setup.SyncChoices(courses=[1], parts={"files"}, schedule="weekly", ocr=True,
+                                       meaning=False)]

@@ -32,6 +32,7 @@ semantic = ["fastembed>=0.8"]  # 0.8+ accepts huggingface-hub 1.x, which [ocr] n
 bard = "bard.cli:main"
 bard-web = "bard_web.__main__:main"
 bard-mcp = "bard.ai_connector:main"
+bard-launch = "bard_web.launcher:main"  # #132: the desktop shortcut: open (or start) the page
 
 [tool.setuptools.packages.find]
 where = ["code/backend/src", "code/frontend/src"]

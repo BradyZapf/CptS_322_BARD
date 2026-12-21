@@ -1,0 +1,8 @@
+{# #132: the setup wizard's steps, on every step page. Each step can be opened again later. #}
+<nav class="wizard" aria-label="Setup steps">
+  <ol>
+  {% for key, label, href in steps %}
+    <li{% if key == step %} class="current"{% endif %}><a href="{{ href }}"{% if key == step %} aria-current="step"{% endif %}><span class="wizard-n">{{ loop.index }}</span> {{ label }}</a></li>
+  {% endfor %}
+  </ol>
+</nav>

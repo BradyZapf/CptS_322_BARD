@@ -67,3 +67,15 @@ Then open `http://localhost:8080/<the same secret>/`.
 - OCR (S3-12) runs only in the Dockerfile's first stage, while the demo archive is built: it
   installs torch and downloads the Xiaomi-OCR-0 model there. The image Railway runs has neither,
   so it stays small and needs no extra memory.
+
+## Try the first-time setup as a new student (fake data, on your own computer)
+
+```
+.venv/bin/python deploy/demo_first_setup.py
+```
+
+It starts the real local page in a throwaway BARD home that is **not connected**, against the
+hand-written fake Canvas (`code/backend/tests/fakes.py`), and opens your browser. On the Connect
+step, use the Canvas address and demo token it prints. Nothing talks to a real Canvas, the
+scheduler is never really changed, nothing is downloaded, and the throwaway home is deleted when
+you press Ctrl-C. `--no-browser` only prints the address; `--port` picks another port.

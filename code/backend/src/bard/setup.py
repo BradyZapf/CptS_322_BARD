@@ -42,6 +42,7 @@ class SyncChoices:
     parts: set[str] | None = None
     schedule: str = "off"
     ocr: bool = False  # #130: read scans with OCR on sync; off unless the user turns it on
+    meaning: bool = True  # #132: search by meaning (and embedding on sync); on unless turned off
 
     def __post_init__(self) -> None:
         self.courses = list(self.courses) if self.courses is not None else None

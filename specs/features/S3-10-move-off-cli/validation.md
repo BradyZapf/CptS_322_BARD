@@ -84,6 +84,54 @@ FakeCanvas; the scheduler lock lives in a throwaway home.
   `test_an_account_action_without_the_secret_is_refused`, `test_the_public_demo_has_no_connect_or_erase`,
   `test_a_get_to_an_account_action_is_not_an_action`.
   The shared connect code's error handling (#17) is in `test_s1_01_connect.py`.
+- R5 the setup wizard (#132, `test_s3_10_web_wizard.py`) -> first visit:
+  `test_the_first_visit_opens_the_wizard`, `test_a_connected_user_gets_the_course_list`,
+  `test_someone_who_disconnected_keeps_their_course_list`, `test_the_public_demo_never_opens_the_wizard`;
+  steps: `test_every_step_lists_all_steps_and_marks_where_you_are`,
+  `test_the_welcome_step_says_what_bard_saves_and_that_it_stays_here`,
+  `test_the_setup_tab_shows_each_step_and_what_is_set_now`;
+  scan once: `test_connecting_starts_the_course_scan_and_lands_on_terms`,
+  `test_the_scan_is_saved_and_a_restarted_page_shows_it_without_scanning_again`,
+  `test_connecting_again_with_a_saved_scan_does_not_scan_again`, `test_rescan_replaces_the_saved_scan`,
+  `test_the_saved_scan_is_private_has_no_token_and_is_not_a_course`, `test_erase_removes_the_saved_scan`,
+  `test_a_damaged_saved_scan_is_as_if_there_was_none` (3 cases);
+  terms: `test_terms_are_listed_newest_first_with_their_course_count_and_size` (a "2026 Winter"
+  term), `test_term_order_reads_year_and_season`, `test_the_terms_script_ticks_a_whole_term_and_writes_no_html`;
+  settings and first sync: `test_settings_saves_the_parts_and_keeps_the_courses_and_schedule`,
+  `test_first_sync_shows_a_summary_then_syncs_and_leads_to_the_course_list`,
+  `test_a_sync_from_the_sync_tab_still_goes_to_the_sync_tab`,
+  `test_the_sync_script_opens_the_courses_only_where_asked`, `test_no_wizard_page_contains_the_token`;
+  past-term courses: `test_a_chosen_course_from_a_past_term_is_synced` (test_s3_14_setup.py).
+- R6 settings (#132, `test_s3_10_web_settings.py`) -> page: `test_ocr_is_off_by_default_and_labelled_not_for_laptops`,
+  `test_each_download_shows_its_size_before_downloading`,
+  `test_without_the_python_extra_the_page_explains_and_offers_no_download`, `test_a_ready_model_says_so`;
+  download: `test_downloading_runs_in_the_background_and_never_turns_ocr_on`,
+  `test_a_failed_download_says_it_did_not_finish`, `test_a_crashing_download_ends_plainly`,
+  `test_one_download_of_each_at_a_time`, `test_the_page_uses_the_commands_own_download_functions`,
+  `test_the_meaning_download_without_the_extra_says_so`;
+  on/off: `test_turning_ocr_on_and_off_saves_the_setting_and_keeps_the_rest`,
+  `test_turning_search_by_meaning_off_is_used_by_web_search`, `test_search_by_meaning_off_is_used_by_cli_search`,
+  `test_search_by_meaning_off_embeds_nothing_on_sync`, `test_cli_semantic_on_and_off`,
+  `test_an_old_config_has_search_by_meaning_on`, `test_the_ocr_off_reason_points_to_the_setup_page_first`;
+  safe: `test_settings_actions_need_the_csrf_token_and_this_site`, `test_an_unknown_kind_is_refused`,
+  `test_the_public_demo_has_no_settings_actions`, `test_the_settings_script_writes_text_never_html`,
+  `test_status_checks_look_on_disk_only`; `bard setup` keeping the schedule:
+  `test_running_setup_again_keeps_the_saved_schedule_and_settings` (test_s3_14_setup.py).
+- R7 launcher and idle shutdown (#132, `test_s3_10_launcher.py`) -> idle:
+  `test_with_no_heartbeat_the_server_stops_by_itself`,
+  `test_heartbeats_keep_it_running_and_it_stops_once_they_stop`,
+  `test_it_never_stops_while_a_sync_a_scan_or_a_download_runs` (3 cases),
+  `test_bard_web_and_the_public_demo_never_stop_by_themselves`,
+  `test_pages_of_a_server_that_stops_when_idle_send_heartbeats`,
+  `test_a_heartbeat_resets_the_clock_and_needs_the_secret`,
+  `test_the_heartbeat_script_stops_after_the_idle_time_without_activity`; launcher:
+  `test_the_launcher_starts_the_page_opens_the_browser_and_cleans_up`,
+  `test_a_second_launch_only_opens_the_browser_to_the_running_page`, `test_a_stale_state_file_is_replaced`,
+  `test_a_page_for_another_archive_is_not_reused`, `test_a_damaged_state_file_counts_as_not_running`,
+  `test_bard_launch_is_an_installed_command`, `test_a_windowed_app_logs_to_a_file_instead_of_a_missing_console`,
+  `test_main_uses_the_users_archive`.
+- Demo, by hand: `deploy/demo_first_setup.py` runs the page against the fake Canvas in a
+  throwaway home that starts not connected.
 
 ## Tests that would fail if the feature broke
 

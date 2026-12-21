@@ -4,6 +4,7 @@
    "Get my token" link at the address typed above it. #}
 {% block content %}
 <h1>Connect to Canvas</h1>
+{% include "_wizard.html" %}
 {% if note %}<p class="notice" role="status">{{ note }}</p>{% endif %}
 {% if problem %}<div class="status-reason" role="alert">{% for line in problem %}<p>{{ line }}</p>{% endfor %}</div>{% endif %}
 {% if result_lines %}<div class="{{ 'notice' if result_worked else 'status-reason' }}" role="status">{% for line in result_lines %}<p>{{ line }}</p>{% endfor %}</div>{% endif %}
@@ -55,5 +56,6 @@ you. BARD keeps the token on this computer only, readable by you alone, and uses
   <p class="muted">Deletes all coursework BARD downloaded and the saved token.
   <a href="{{ base }}/setup/erase">Erase everything&#8230;</a></p>
 </section>
+<p class="wizard-next"><a href="{{ base }}/setup/welcome">Back</a>{% if account %} &middot; <a class="button-link" href="{{ base }}/setup/terms">Next: choose terms</a>{% endif %}</p>
 <script src="{{ url_for('static', filename='js/connect.js') }}"></script>
 {% endblock %}

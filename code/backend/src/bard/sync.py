@@ -37,7 +37,7 @@ from .models import (
 )
 from .ocr import MissingOcr
 from .search_index import SearchIndex
-from .semantic import INSTALL_HINT, Embedder, UpdateResult, VectorIndex, load_embedder
+from .semantic import INSTALL_HINT, TURNED_OFF_HINT, Embedder, UpdateResult, VectorIndex, load_embedder
 from .sync_progress import SyncProgress
 from .sync_report import SyncReport
 from .user import secure_dir
@@ -219,23 +219,28 @@ class SyncCoursework:
             report.record_missed("everything", TOKEN_REJECTED)
             return report
 
-        # 1.1.3 getCourses(term), 1.1.3.1 createCourse
+        # 1.1.3 getCourses(term), 1.1.3.1 createCourse. #132: courses chosen one by one in
+        # setup may be from past terms (setup lists every term), so they are looked up among
+        # all of Canvas's courses, not only the current ones.
+        selected_ids = self.choices.courses
         try:
-            courses = self.connection.get_courses(term)
+            if selected_ids is not None and term is None:
+                courses = self.connection.get_courses(all_terms=True)
+            else:
+                courses = self.connection.get_courses(term)
         except (TokenRejected, NotAvailable) as e:
             report.record_missed("course list", getattr(e, "reason", TOKEN_REJECTED))
             return report
         except CanvasUnreachable as e:  # still failing after every retry
             report.record_missed("course list", str(e))
             return report
-        selected_ids = self.choices.courses
         if selected_ids is not None:
             available_ids = {course.course_id for course in courses}
             for course_id in selected_ids:
                 if course_id not in available_ids:
                     report.record_missed(
                         f"course {course_id}",
-                        "chosen course is not active or is no longer available in Canvas",
+                        "chosen course is no longer available in Canvas",
                     )
             courses = [course for course in courses if course.course_id in selected_ids]
         report.courses = courses
@@ -325,6 +330,9 @@ class SyncCoursework:
     def _update_meaning_index(self, report: SyncReport) -> None:
         """S3-13c. Optional: without the model, the sync is exactly as before and the report
         says how to turn search by meaning on. A failure here never undoes the sync."""
+        if not self.choices.meaning:  # #132: turned off in Settings: embed nothing
+            report.meaning_note = TURNED_OFF_HINT
+            return
         if self.embedder is _NOT_LOADED:
             embedder, reason = load_embedder()
         else:

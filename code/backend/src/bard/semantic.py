@@ -167,6 +167,10 @@ MIN_SIMILARITY = {MODEL_NAME: 0.62}
 INSTALL_HINT = ("Search by meaning is off: install it with  pip install .[semantic]  "
                 "and then run  bard semantic download")
 DOWNLOAD_HINT = "Search by meaning is off: run  bard semantic download  once to get the model"
+# #132: search by meaning has its own on/off setting (on unless the user turns it off)
+TURNED_OFF_HINT = ("Search by meaning is turned off: turn it on in BARD's Setup page under "
+                   "Settings (or with  bard semantic on )")
+MODEL_DOWNLOAD_SIZE = "about 67 MB"
 
 
 class Embedder(Protocol):

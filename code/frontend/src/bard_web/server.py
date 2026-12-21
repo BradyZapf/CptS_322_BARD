@@ -23,6 +23,9 @@ Security model
   form-action, base-uri and frame-ancestors limit forms, <base> and framing (#123).
 - Canvas HTML in an item is cut down to an allowlist of formatting tags (#123).
 - X-Content-Type-Options: nosniff on every response.
+- Idle shutdown (#132, only when the launcher asks for it): every open page sends a heartbeat
+  (GET /<secret>/heartbeat, which changes nothing else) while someone is using it; with no
+  heartbeat for `idle_timeout` seconds and no sync, scan or download running, the server stops.
 - Path traversal is blocked: any local_path containing ".." resolves outside the
   archive and is refused with 404.
 - SVG and HTML files are served as attachments (Content-Disposition: attachment)
@@ -36,14 +39,19 @@ import html
 import mimetypes
 import re
 import secrets
+import threading
+import time
+from collections.abc import Callable
 from datetime import datetime, timezone
 from html.parser import HTMLParser
 from pathlib import Path
+from socketserver import TCPServer
 from urllib.parse import quote
 
 from flask import Flask, Response, abort, jsonify, redirect, render_template, send_file
 from markupsafe import Markup
 from werkzeug.datastructures import MultiDict
+from werkzeug.serving import ThreadedWSGIServer
 
 from bard import setup as bard_setup
 from bard.cli import (
@@ -55,9 +63,12 @@ from bard.cli import (
     remove_token,
 )
 from bard.exporter import Exporter
+from bard.ocr import LAPTOP_WARNING
 from bard.search_index import SearchIndex
+from bard.semantic import TURNED_OFF_HINT as MEANING_TURNED_OFF
 from bard.semantic import Embedder
 from bard.user import User
+from bard_web import extras
 from bard_web.archive import course_folders
 from bard_web.browse import (
     KIND_LABELS,
@@ -74,7 +85,7 @@ from bard_web.browse import (
 from bard_web.export import build_document, course_items
 from bard_web.setup_job import DONE as SCAN_DONE
 from bard_web.setup_job import RUNNING as SCAN_RUNNING
-from bard_web.setup_job import SetupJob, size_text, time_text
+from bard_web.setup_job import SetupJob, size_text, term_order, time_text
 from bard_web.sync_job import ALREADY_RUNNING, RUNNING, SCHEDULED_RUNNING, STARTED, SyncJob
 
 # MIME types that are safe to open inline in the browser.
@@ -231,9 +242,11 @@ _NAV = [("courses", "Courses", "/"), ("due", "Due next", "/due"),
         ("coverage", "Coverage", "/coverage"), ("search", "Search", "/search"),
         ("sync", "Sync", "/sync"), ("setup", "Setup", "/setup")]
 # The only routes that accept POST (S3-10), as paths after the base.
-_ACTION_PATHS = ("/sync", "/setup/scan", "/setup/save", "/setup/schedule",
+_ACTION_PATHS = ("/sync", "/setup/scan", "/setup/save", "/setup/parts", "/setup/schedule",
+                 "/setup/download", "/setup/feature",
                  "/connect", "/disconnect", "/erase")
 LOCAL_HOST = "127.0.0.1"
+HEARTBEAT_SECONDS = 30.0  # how often an open, used page says it is there (#132)
 # What the sync page says after the button, keyed by ?started=... (Post/Redirect/Get).
 _START_MESSAGES = {
     STARTED: "Sync started.",
@@ -245,11 +258,20 @@ _PART_LABELS = [("assignments", "Assignments"), ("pages", "Pages"), ("files", "F
                 ("announcements", "Announcements"), ("discussions", "Discussions"),
                 ("submissions", "Your submissions")]
 _SCHEDULES = [("off", "Off"), ("daily", "Every day"), ("weekly", "Every week")]
+# The wizard's steps (#132), in order: (path after /setup/, label).
+_STEPS = [("welcome", "Welcome"), ("connect", "Connect"), ("terms", "Terms"),
+          ("settings", "Settings"), ("first-sync", "First sync")]
 # What the Setup page says after an action, keyed by ?done=... or ?problem=... (Post/Redirect/Get).
 _SETUP_NOTES = {
     "scan": "Scan started. Each course appears as BARD finishes looking at it.",
     "scanning": "A scan is already running. Its progress is below.",
     "saved": "Choices saved. The next sync, from this page or on its schedule, uses them.",
+    "connected": "Connected. BARD is looking at your courses now; each appears as it is counted.",
+    "download": "Download started. You can keep using BARD; this page shows when it is done.",
+    "ocr-on": f"OCR is on. The next sync reads scanned files. It is {LAPTOP_WARNING}.",
+    "ocr-off": "OCR is off. Scanned files are listed as unreadable in the sync report.",
+    "meaning-on": "Search by meaning is on.",
+    "meaning-off": "Search by meaning is off. Search finds your exact words only.",
 }
 _SETUP_PROBLEMS = {
     "scan-first": "Scan your courses first, so BARD knows which courses there are. Nothing was saved.",
@@ -298,12 +320,25 @@ def _total_line(total: bard_setup.StorageTotal) -> str:
     return line
 
 
-def _by_term(rows: list[dict[str, object]]) -> list[tuple[str, list[dict[str, object]]]]:
-    """Scanned course rows grouped by term, in the order the scan listed them."""
+def _by_term(rows: list[dict[str, object]]) -> list[dict[str, object]]:
+    """Scanned course rows grouped by term, newest term first (#132: "2026 Winter", "Fall 2025"
+    and the like are read for their year and season; other names keep the scan's order), each
+    with its course count, files and size for the term's own line."""
     groups: dict[str, list[dict[str, object]]] = {}
     for row in rows:
         groups.setdefault(str(row["term"]), []).append(row)
-    return list(groups.items())
+    terms = []
+    for name in sorted(groups, key=term_order):
+        members = groups[name]
+        known = [r for r in members if not r["reason"]]
+        terms.append({
+            "name": name, "rows": members, "count": len(members),
+            "files": sum(int(r["file_count"]) for r in known),  # type: ignore[call-overload]
+            "size": size_text(sum(int(r["total_bytes"]) for r in known)),  # type: ignore[call-overload]
+            "unknown": len(members) - len(known),
+            "current": any(r["current"] for r in members),
+        })
+    return terms
 
 
 def _highlight(text: str, query: str) -> Markup:
@@ -317,6 +352,15 @@ def _highlight(text: str, query: str) -> Markup:
 # ---------------------------------------------------------------------------
 # WebServer
 # ---------------------------------------------------------------------------
+
+
+class LocalServer(ThreadedWSGIServer):
+    """The threaded server, without Python's DNS lookup of its own address at start. BARD does
+    not use that name, and on a Mac the lookup can hang for many seconds (#132)."""
+
+    def server_bind(self) -> None:
+        TCPServer.server_bind(self)
+        self.server_name, self.server_port = str(self.server_address[0]), self.server_address[1]
 
 
 class WebServer:
@@ -333,8 +377,15 @@ class WebServer:
 
     def __init__(self, storage_path: Path, port: int = 5000, host: str = LOCAL_HOST,
                  secret: str | None = None, user: User | None = None,
-                 embedder: Embedder | None = None) -> None:
-        """`embedder` is for tests (S3-13); left out, search loads the real model if installed."""
+                 embedder: Embedder | None = None, idle_timeout: float | None = None,
+                 heartbeat_every: float = HEARTBEAT_SECONDS, idle_check_every: float = 5.0) -> None:
+        """`embedder` is for tests (S3-13); left out, search loads the real model if installed.
+
+        #132: `idle_timeout` (seconds) turns on idle shutdown, for the launcher: the pages send
+        a heartbeat every `heartbeat_every` seconds while someone uses them (and stop after
+        `idle_timeout` seconds without mouse, keyboard or scrolling), and the server stops
+        when no heartbeat came for `idle_timeout` seconds, never while a sync, a scan or a
+        download runs. None (bard-web, the public demo) never stops by itself."""
         self.storage_path = Path(storage_path)
         self.port = port
         self.host = host
@@ -345,29 +396,81 @@ class WebServer:
         # Actions (S3-10) only for the user's own page on this computer, never the demo.
         self.sync_job = SyncJob(user) if user is not None and host == LOCAL_HOST else None
         self.setup_job = SetupJob(user) if user is not None and host == LOCAL_HOST else None
+        # #132: model downloads from the Settings step, only on the user's own page
+        self.download_job = extras.DownloadJob() if self.setup_job is not None else None
         self.schedule_result: tuple[bool, str] = (True, "")  # what the last schedule change said
         # #132: what the last disconnect or erase said, shown once on the page after it
         self.account_result: tuple[bool, list[str]] = (True, [])
         self.user = user if host == LOCAL_HOST else None
         self.embedder = embedder
+        self.idle_timeout = idle_timeout
+        self.heartbeat_every = heartbeat_every
+        self.idle_check_every = idle_check_every
+        self.last_seen = time.monotonic()  # the last heartbeat (or start, or busy moment)
+        self.stopped_for_idle = False
+        self._httpd: LocalServer | None = None
         self.app = self._build_app()
 
     def _search_index(self) -> SearchIndex:
         path = self.storage_path / "index.db"
+        user = self.setup_job.user if self.setup_job is not None else None
+        if user is not None and not user.load_choices().meaning:  # #132: turned off in Settings
+            return SearchIndex(path, embedder=None, off_reason=MEANING_TURNED_OFF)
         return SearchIndex(path) if self.embedder is None else SearchIndex(path, embedder=self.embedder)
 
     def url(self) -> str:
         """The base URL including the secret."""
         return f"http://{self.host}:{self.port}/{self.secret}/"
 
-    def run(self) -> None:
-        """Start the development server (blocks).
+    def busy(self) -> bool:
+        """True while a sync, a course scan or a model download runs: never stop then."""
+        return ((self.sync_job is not None and self.sync_job.state == RUNNING)
+                or (self.setup_job is not None and self.setup_job.state == SCAN_RUNNING)
+                or (self.download_job is not None and self.download_job.busy()))
+
+    def idle_for(self) -> float:
+        """Seconds since the last heartbeat. Running work counts as being used."""
+        if self.busy():
+            self.last_seen = time.monotonic()
+        return time.monotonic() - self.last_seen
+
+    def run(self, ready: Callable[[], None] | None = None, warm_up: bool = True) -> None:
+        """Serve until stopped (blocks): Ctrl-C, stop(), or idle shutdown when it is on.
 
         First, check the archive's files in a background process, so the first course view or
         Coverage visit does not wait seconds for PDFs to be read, and no other page waits on
-        that check (S3-11)."""
-        start_warm_up(self.storage_path)
-        self.app.run(host=self.host, port=self.port)
+        that check (S3-11). Port 0 picks a free port; `self.port` is the real one by the time
+        `ready` is called (#132: the launcher writes its state file and opens the browser then)."""
+        if warm_up:
+            start_warm_up(self.storage_path)
+        if ready is None and self.idle_timeout is None:  # bard-web and the demo, as before
+            self.app.run(host=self.host, port=self.port)
+            return
+        self._httpd = LocalServer(self.host, self.port, self.app)
+        self.port = self._httpd.server_port
+        self.last_seen = time.monotonic()
+        if self.idle_timeout is not None:
+            threading.Thread(target=self._watch_idle, name="bard-web-idle", daemon=True).start()
+        if ready is not None:
+            ready()
+        try:
+            self._httpd.serve_forever()
+        finally:
+            self._httpd.server_close()
+
+    def stop(self) -> None:
+        """Stop a running server (from another thread)."""
+        if self._httpd is not None:
+            self._httpd.shutdown()
+
+    def _watch_idle(self) -> None:
+        assert self.idle_timeout is not None
+        while self._httpd is not None:
+            time.sleep(self.idle_check_every)
+            if self.idle_for() > self.idle_timeout:
+                self.stopped_for_idle = True
+                self.stop()
+                return
 
     # ------------------------------------------------------------------
     # App factory
@@ -381,6 +484,15 @@ class WebServer:
         app.jinja_env.filters["path_url"] = _path_url
         app.jinja_env.filters["local_time"] = _local_time
         storage = self.storage_path
+
+        @app.context_processor
+        def _heartbeat() -> dict[str, object]:
+            # #132: only pages of a server that stops when idle send heartbeats
+            if self.idle_timeout is None:
+                return {"heartbeat": None}
+            return {"heartbeat": {"url": f"/{secret}/heartbeat",
+                                  "every_ms": int(self.heartbeat_every * 1000),
+                                  "idle_ms": int(self.idle_timeout * 1000)}}
 
         # ---- security guards ----
 
@@ -422,7 +534,13 @@ class WebServer:
         base = f"/{secret}"
 
         @app.route(f"{base}/")
-        def course_list() -> str:
+        def course_list() -> Response | str:
+            # #132: the first visit (this computer's own page, not connected, nothing downloaded
+            # yet) goes to the setup wizard. Someone who disconnected keeps their course list.
+            user = self.user
+            if (user is not None and self.setup_job is not None and not user.config_file.exists()
+                    and not course_folders(storage)):
+                return redirect(f"{base}/setup/welcome", 302)
             courses = all_course_views(storage)
             return _page("courses.html", "Your courses", base, active="courses", courses=courses)
 
@@ -586,7 +704,10 @@ class WebServer:
             # The CSRF and origin checks ran in _check_secret.
             if self.sync_job is None:
                 abort(404)
+            from flask import request as flask_request
             result = self.sync_job.start()
+            if flask_request.form.get("then") == "first-sync":  # the wizard's last step
+                return redirect(f"{base}/setup/first-sync?started={quote(result)}", 303)
             return redirect(f"{base}/sync?started={quote(result)}", 303)
 
         @app.route(f"{base}/sync/status")
@@ -602,47 +723,125 @@ class WebServer:
             response.headers["Cache-Control"] = "no-store"
             return response
 
-        # ---- Setup (S3-10 slice f, on S3-14's backend) ----
+        # ---- Setup: a step-by-step wizard (S3-10 slice f, on S3-14's backend; #132) ----
 
         def _setup_job() -> SetupJob:
             if self.setup_job is None:
                 abort(404)  # the public demo: no user, no actions
             return self.setup_job
 
+        def _step_page(template: str, step: str, title: str, **context: object) -> str:
+            """One wizard step (or the Setup hub when step is ""), with the steps listed on top.
+            The public demo has no Setup: every step says so."""
+            from flask import request as flask_request
+            crumbs = [("Courses", f"{base}/"), ("Setup", f"{base}/setup" if step else "")]
+            if step:
+                crumbs.append((title, ""))
+            steps = [(key, label, f"{base}/setup/{key}") for key, label in _STEPS]
+            if self.setup_job is None:
+                return _page("setup.html", "Setup", base, active="setup", crumbs=crumbs,
+                             available=False, steps=steps, step=step)
+            args = flask_request.args
+            return _page(template, title, base, active="setup", crumbs=crumbs, available=True,
+                         steps=steps, step=step, csrf_token=self.csrf_token,
+                         account=self.setup_job.user.connected_as(),
+                         note=_SETUP_NOTES.get(args.get("done", ""), ""),
+                         problem=_SETUP_PROBLEMS.get(args.get("problem", ""), ""), **context)
+
+        def _chosen_summary(job: SetupJob, choices: bard_setup.SyncChoices) -> str:
+            if choices.courses is None:
+                return "All your current courses (new terms are picked up by themselves)"
+            n = len(choices.courses)
+            return f"{n} chosen course{'' if n == 1 else 's'}"
+
         @app.route(f"{base}/setup", methods=["GET"])
         def setup_page() -> str:
-            from flask import request as flask_request
+            # The Setup tab: every step of the wizard, each with what is set now, to re-run any.
             job = self.setup_job
-            crumbs = [("Courses", f"{base}/"), ("Setup", "")]
             if job is None:
-                return _page("setup.html", "Setup", base, active="setup", crumbs=crumbs,
-                             available=False)
+                return _step_page("setup.html", "", "Setup")
+            choices = job.user.load_choices()
+            connected = job.user.config_file.exists()
+            return _step_page(
+                "setup.html", "", "Setup", connected=connected,
+                scanned=job.state == SCAN_DONE, scanned_at=job.scanned_at,
+                chosen=_chosen_summary(job, choices) if connected else "",
+                parts_text=", ".join(label for value, label in _PART_LABELS if value in choices.parts),
+                schedule_now=change_schedule(job.user, "status")[1],
+                synced=bool(course_folders(storage)))
+
+        @app.route(f"{base}/setup/welcome", methods=["GET"])
+        def setup_welcome() -> str:
+            return _step_page("setup_welcome.html", "welcome", "Welcome", parts=_PART_LABELS,
+                              storage=str(storage))
+
+        @app.route(f"{base}/setup/terms", methods=["GET"])
+        def setup_terms() -> str:
+            job = self.setup_job
+            if job is None:
+                return _step_page("setup.html", "terms", "Terms")
             choices = job.user.load_choices()
             snapshot = job.snapshot()
             done = snapshot["state"] == SCAN_DONE
-            args = flask_request.args
-            schedule_worked, schedule_line = self.schedule_result
-            if args.get("done") != "schedule":
-                schedule_worked, schedule_line = True, ""
-            return _page(
-                "setup.html", "Setup", base, active="setup", crumbs=crumbs, available=True,
-                connected=job.user.config_file.exists(), csrf_token=self.csrf_token,
-                account=job.user.connected_as(), snapshot=snapshot, scanning=snapshot["state"] == SCAN_RUNNING, done=done,
+            return _step_page(
+                "setup_terms.html", "terms", "Terms",
+                connected=job.user.config_file.exists(), snapshot=snapshot,
+                scanning=snapshot["state"] == SCAN_RUNNING, done=done, scanned_at=job.scanned_at,
                 terms=_by_term(snapshot["courses"]),
                 scope="all" if choices.courses is None else "chosen",
-                ticked=set(choices.courses or []), parts=_PART_LABELS, chosen_parts=choices.parts,
-                total=_total_line(job.total(choices.courses)) if done else "",
-                schedules=_SCHEDULES, schedule_now=change_schedule(job.user, "status")[1],
+                ticked=set(choices.courses or []),
+                total=_total_line(job.total(choices.courses)) if done else "")
+
+        @app.route(f"{base}/setup/settings", methods=["GET"])
+        def setup_settings() -> str:
+            from flask import request as flask_request
+            job = self.setup_job
+            if job is None:
+                return _step_page("setup.html", "settings", "Settings")
+            choices = job.user.load_choices()
+            schedule_worked, schedule_line = self.schedule_result
+            if flask_request.args.get("done") != "schedule":
+                schedule_worked, schedule_line = True, ""
+            assert self.download_job is not None
+            features = [{
+                "kind": kind, "status": extras.status(kind), "size": extras.SIZES[kind],
+                "no_extra": extras.NO_EXTRA_TEXT[kind],
+                "on": choices.ocr if kind == "ocr" else choices.meaning,
+                "download": self.download_job.snapshot(kind),
+            } for kind in extras.KINDS]
+            return _step_page(
+                "setup_settings.html", "settings", "Settings", features=features,
+                laptop_warning=LAPTOP_WARNING,
+                connected=job.user.config_file.exists(), parts=_PART_LABELS,
+                chosen_parts=choices.parts, schedules=_SCHEDULES,
+                schedule_now=change_schedule(job.user, "status")[1],
                 schedule_saved=choices.schedule, schedule_line=schedule_line,
-                schedule_worked=schedule_worked,
-                note=_SETUP_NOTES.get(args.get("done", ""), ""),
-                problem=_SETUP_PROBLEMS.get(args.get("problem", ""), ""))
+                schedule_worked=schedule_worked)
+
+        @app.route(f"{base}/setup/first-sync", methods=["GET"])
+        def setup_first_sync() -> str:
+            from flask import request as flask_request
+            job, sync = self.setup_job, self.sync_job
+            if job is None or sync is None:
+                return _step_page("setup.html", "first-sync", "First sync")
+            choices = job.user.load_choices()
+            connected = job.user.config_file.exists()
+            total = ""
+            if job.state == SCAN_DONE:
+                total = _total_line(job.total(choices.courses))
+            return _step_page(
+                "setup_sync.html", "first-sync", "First sync", connected=connected,
+                chosen=_chosen_summary(job, choices), total=total,
+                parts_text=", ".join(label for value, label in _PART_LABELS if value in choices.parts),
+                schedule_now=change_schedule(job.user, "status")[1],
+                snapshot=sync.snapshot(), running=sync.state == RUNNING,
+                started=_START_MESSAGES.get(flask_request.args.get("started", ""), ""))
 
         @app.route(f"{base}/setup/scan", methods=["POST"])
         def setup_scan() -> Response:
             # The CSRF and origin checks ran in _check_secret.
             result = _setup_job().start()
-            return redirect(f"{base}/setup?done={'scan' if result == STARTED else 'scanning'}", 303)
+            return redirect(f"{base}/setup/terms?done={'scan' if result == STARTED else 'scanning'}", 303)
 
         @app.route(f"{base}/setup/status")
         def setup_status() -> Response:
@@ -684,25 +883,88 @@ class WebServer:
             response.headers["Cache-Control"] = "no-store"
             return response
 
-        @app.route(f"{base}/setup/save", methods=["POST"])
-        def setup_save() -> Response:
-            from flask import request as flask_request
-            job = _setup_job()
-            form = flask_request.form
-            chosen = _chosen_courses(job, form)
-            parts = set(form.getlist("part")) & bard_setup.SYNC_PARTS
-            problem = chosen if isinstance(chosen, str) else "" if parts else "no-parts"
+        def _save(job: SetupJob, courses: list[int] | None | str | bool,
+                  parts: set[str] | bool, back: str) -> Response:
+            """Save the courses (Terms step) or the parts (Settings step), keeping everything
+            else saved: the other half, the automatic-sync setting and OCR. False: keep it."""
+            problem = courses if isinstance(courses, str) else ""
+            if parts is not False and not parts:
+                problem = "no-parts"
             if not problem:
                 saved = job.user.load_choices()
                 try:
                     job.user.save_choices(bard_setup.SyncChoices(
-                        courses=chosen, parts=parts, schedule=saved.schedule,
-                        ocr=saved.ocr))
+                        courses=saved.courses if courses is False else courses,
+                        parts=saved.parts if parts is False else parts,
+                        schedule=saved.schedule, ocr=saved.ocr, meaning=saved.meaning))
                 except ValueError:
                     problem = "not-connected"
             if problem:
-                return redirect(f"{base}/setup?problem={problem}", 303)
-            return redirect(f"{base}/setup?done=saved", 303)
+                return redirect(f"{base}/setup/{back}?problem={problem}", 303)
+            return redirect(f"{base}/setup/{'settings' if back == 'terms' else 'first-sync'}?done=saved",
+                            303)
+
+        @app.route(f"{base}/setup/save", methods=["POST"])
+        def setup_save() -> Response:
+            # The Terms step: which courses. The parts are the Settings step's (/setup/parts).
+            from flask import request as flask_request
+            job = _setup_job()
+            return _save(job, _chosen_courses(job, flask_request.form), False, "terms")
+
+        @app.route(f"{base}/setup/parts", methods=["POST"])
+        def setup_parts() -> Response:
+            from flask import request as flask_request
+            job = _setup_job()
+            parts = set(flask_request.form.getlist("part")) & bard_setup.SYNC_PARTS
+            return _save(job, False, parts, "settings")
+
+        def _kind(value: str) -> str:
+            if value not in extras.KINDS:
+                abort(400)
+            return value
+
+        @app.route(f"{base}/setup/download", methods=["POST"])
+        def setup_download() -> Response:
+            # Download a model (never install the Python extra: the page cannot). Downloading
+            # never turns OCR or search by meaning on or off.
+            from flask import request as flask_request
+            _setup_job()
+            assert self.download_job is not None
+            kind = _kind(flask_request.form.get("kind", ""))
+            if extras.status(kind) == extras.NO_EXTRA:
+                abort(409)
+            self.download_job.start(kind)
+            return redirect(f"{base}/setup/settings?done=download#{kind}", 303)
+
+        @app.route(f"{base}/setup/download/status")
+        def setup_download_status() -> Response:
+            from flask import request as flask_request
+            _setup_job()
+            assert self.download_job is not None
+            kind = _kind(flask_request.args.get("kind", ""))
+            snapshot = self.download_job.snapshot(kind)
+            snapshot["ready"] = snapshot["state"] != "running" and extras.status(kind) == extras.READY
+            response = jsonify(snapshot)
+            response.headers["Cache-Control"] = "no-store"
+            return response
+
+        @app.route(f"{base}/setup/feature", methods=["POST"])
+        def setup_feature() -> Response:
+            # Turn OCR or search by meaning on or off: a saved choice, kept with the others.
+            from flask import request as flask_request
+            job = _setup_job()
+            kind = _kind(flask_request.form.get("kind", ""))
+            turn_on = flask_request.form.get("on", "") == "1"
+            choices = job.user.load_choices()
+            if kind == "ocr":
+                choices.ocr = turn_on
+            else:
+                choices.meaning = turn_on
+            try:
+                job.user.save_choices(choices)
+            except ValueError:
+                return redirect(f"{base}/setup/settings?problem=not-connected", 303)
+            return redirect(f"{base}/setup/settings?done={kind}-{'on' if turn_on else 'off'}#{kind}", 303)
 
         @app.route(f"{base}/setup/schedule", methods=["POST"])
         def setup_schedule() -> Response:
@@ -712,7 +974,7 @@ class WebServer:
             if every not in {value for value, _ in _SCHEDULES}:
                 abort(400)
             self.schedule_result = change_schedule(job.user, every)
-            return redirect(f"{base}/setup?done=schedule", 303)
+            return redirect(f"{base}/setup/settings?done=schedule", 303)
 
         # ---- Connect, disconnect, erase (#132, S3-10 slices b and e) ----
 
@@ -738,9 +1000,10 @@ class WebServer:
             if flask_request.args.get("done") not in ("disconnected", "not-disconnected"):
                 worked, lines = True, []
             crumbs = [("Courses", f"{base}/"), ("Setup", f"{base}/setup"), ("Connect", "")]
+            steps = [(key, label, f"{base}/setup/{key}") for key, label in _STEPS]
             return _page(
                 "connect.html", "Connect to Canvas", base, active="setup", crumbs=crumbs,
-                csrf_token=self.csrf_token, account=account,
+                csrf_token=self.csrf_token, account=account, steps=steps, step="connect",
                 url=url or (account[0] if account else ""), token_page=TOKEN_PAGE,
                 note=_CONNECT_NOTES.get(flask_request.args.get("done", ""), ""),
                 problem=problem or [], result_lines=lines, result_worked=worked), status
@@ -762,7 +1025,12 @@ class WebServer:
             worked, lines = check_and_save_token(user, url, flask_request.form.get("token", ""))
             if not worked:
                 return _connect_page(url, lines, 400)
-            return redirect(f"{base}/setup/connect?done=connected", 303)
+            # The next step is choosing terms, which needs the course scan: start it now (only
+            # if no scan is saved yet: the user scans once), so it runs while they read.
+            assert self.setup_job is not None
+            if self.setup_job.state != SCAN_DONE:
+                self.setup_job.start()
+            return redirect(f"{base}/setup/terms?done=connected", 303)
 
         @app.route(f"{base}/disconnect", methods=["POST"])
         def disconnect_now() -> Response | tuple[str, int]:
@@ -803,6 +1071,20 @@ class WebServer:
             self.setup_job.forget()
             return redirect(f"{base}/setup/erase?done={'erased' if self.account_result[0] else 'not-erased'}",
                             303)
+
+        @app.route(f"{base}/heartbeat")
+        def heartbeat() -> Response:
+            # #132: a page is open and someone used it lately. Changes nothing but the clock.
+            self.last_seen = time.monotonic()
+            return Response(status=204, headers={"Cache-Control": "no-store"})
+
+        @app.route(f"{base}/health")
+        def health() -> Response:
+            # #132: the launcher asks whether this is BARD's page for this archive before
+            # opening the browser to it instead of starting another one.
+            response = jsonify({"app": "bard", "home": str(storage.resolve())})
+            response.headers["Cache-Control"] = "no-store"
+            return response
 
         @app.route(f"{base}/export.js")
         def export_js() -> Response:

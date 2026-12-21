@@ -1,0 +1,174 @@
+"""Try BARD's first-time setup as a brand-new student, with made-up data only (#132).
+
+    .venv/bin/python deploy/demo_first_setup.py            # opens the page in your browser
+    .venv/bin/python deploy/demo_first_setup.py --no-browser --port 5055
+
+Runs the real web page (bard-web) in a throwaway BARD home that starts NOT connected, against
+the hand-written fake Canvas from code/backend/tests/fakes.py. Nothing here talks to a real
+Canvas or touches ~/BARD or ~/.bard: the fake answers every Canvas request in this process, the
+computer's scheduler is never changed (automatic sync is only recorded), no model is downloaded
+(the Settings step's downloads are pretend),
+and the throwaway folder is deleted when you stop it with Ctrl-C.
+
+On the Connect step, use the Canvas address and demo token this script prints. The "Get my
+token" link points at the fake address, so it does not open a real page.
+"""
+
+from __future__ import annotations
+
+import argparse
+import os
+import shutil
+import signal
+import sys
+import tempfile
+import threading
+import webbrowser
+from datetime import datetime, timedelta, timezone
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parents[1]
+DEMO_TOKEN = "demo-token-not-real-1234"
+
+
+def _throwaway_home() -> Path:
+    """A fresh folder for the demo's archive, config, models and scheduler files. Set before
+    bard is imported, because bard reads BARD_HOME and BARD_CONFIG when it is imported."""
+    tmp = Path(tempfile.mkdtemp(prefix="bard-demo-"))
+    os.environ["BARD_HOME"] = str(tmp / "BARD")
+    os.environ["BARD_CONFIG"] = str(tmp / ".bard" / "config.json")
+    os.environ["BARD_MODEL_DIR"] = str(tmp / ".bard" / "models")
+    os.environ["HF_HOME"] = str(tmp / ".cache" / "huggingface")
+    os.environ["HF_HUB_OFFLINE"] = "1"  # nothing is downloaded from Hugging Face in the demo
+    return tmp
+
+
+def build_courses(fc) -> None:  # noqa: ANN001  (FakeCanvas, imported late)
+    """Made-up courses over five terms, including a Winter term. Every name here is invented."""
+    from fakes import text_pdf
+
+    soon = datetime.now(timezone.utc).replace(microsecond=0)
+
+    def course(n: int, code: str, name: str, term: str, active: bool):  # noqa: ANN202
+        c = fc.course(n, term=term, active=active)
+        c.code, c.name = code, name
+        return c
+
+    bio = course(1, "DEMO-BIO-106", "Introductory Biology", "2026 Spring", True)
+    for week in range(1, 7):
+        bio.file(f"lecture-{week:02d}.pdf", text_pdf(f"Biology lecture {week}: cells and energy") * 30)
+    bio.assignment("Lab report 3", due=soon + timedelta(days=3))
+    bio.announcement("Greenhouse lab moved", "<p>The greenhouse lab moves to Thursday.</p>")
+
+    cs = course(2, "DEMO-CPTS-322", "Software Engineering", "2026 Spring", True)
+    cs.page("Syllabus", "<p>Weekly sprints, a team project and a final demo.</p>")
+    slides = [cs.file(f"sprint-{n}.pdf", text_pdf(f"Sprint {n} planning slides") * 50, listed=False)
+              for n in range(1, 4)]
+    cs.module("Sprint slides", slides)
+    cs.assignment("Sprint 2 retrospective", due=soon + timedelta(days=6))
+
+    winter = course(3, "DEMO-HIST-105", "World History (winter session)", "2026 Winter", False)
+    winter.file("reading-packet.pdf", text_pdf("Readings for the winter session") * 80)
+    winter.page("Final essay", "<p>Due on the last day of the session.</p>")
+
+    fall = course(4, "DEMO-MATH-171", "Calculus I", "2025 Fall", False)
+    for n in range(1, 4):
+        fall.file(f"worksheet-{n}.pdf", text_pdf(f"Calculus worksheet {n}") * 20)
+    course(5, "DEMO-ENGL-101", "College Composition", "2025 Fall", False).page(
+        "Essay guide", "<p>Thesis, evidence, analysis.</p>")
+
+    summer = course(6, "DEMO-STAT-212", "Statistics", "2025 Summer", False)
+    summer.file("formula-sheet.pdf", text_pdf("Mean, variance and standard deviation") * 10)
+
+
+def _no_real_scheduler() -> None:
+    """Automatic sync on the demo page is recorded, never put in the computer's scheduler."""
+    from bard import schedule
+
+    state = {"every": "off"}
+    schedule.enable = lambda every: state.update(every=every)  # type: ignore[assignment]
+    schedule.disable = lambda: state.update(every="off")  # type: ignore[assignment]
+    schedule.status = lambda: f"{state['every']} (demo: not really scheduled)"  # type: ignore[assignment]
+
+
+def _fake_models(server) -> None:  # noqa: ANN001  (WebServer, imported late)
+    """The Settings step's downloads are pretend in the demo: a few progress lines, no network,
+    and afterwards the part shows as downloaded (a made-up engine stands in for the model)."""
+    import time
+
+    from bard_web import extras
+
+    from bard import ocr, search_index, sync
+    from fakes import FakeEmbedder, FakeOcr
+
+    have = {"ocr": False, "meaning": False}
+
+    def pretend(kind):  # noqa: ANN001, ANN202
+        def download(say):  # noqa: ANN001, ANN202
+            for step in ("Connecting", "Downloading", "Checking"):
+                say(f"{step}... (demo: nothing is really downloaded)")
+                time.sleep(1)
+            have[kind] = True
+            return True
+        return download
+
+    server.download_job = extras.DownloadJob({kind: pretend(kind) for kind in extras.KINDS})
+    extras.ocr_status = lambda: extras.READY if have["ocr"] else extras.NO_MODEL
+    extras.meaning_status = lambda: extras.READY if have["meaning"] else extras.NO_MODEL
+
+    def embedder():  # noqa: ANN202
+        return (FakeEmbedder(), "") if have["meaning"] else (None, "Search by meaning: not downloaded yet")
+    search_index.load_embedder = embedder
+    sync.load_embedder = embedder
+    ocr.find_engine = lambda: FakeOcr() if have["ocr"] else ocr.MissingOcr(ocr.MODEL_HINT)
+
+
+def main(argv: list[str] | None = None) -> int:
+    parser = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
+    parser.add_argument("--port", type=int, default=5055)
+    parser.add_argument("--no-browser", action="store_true", help="only print the address")
+    args = parser.parse_args(argv)
+
+    tmp = _throwaway_home()
+    # Closing the terminal or `kill` stops it the same way as Ctrl-C, so the folder is deleted.
+    signal.signal(signal.SIGTERM, signal.default_int_handler)
+    sys.path[:0] = [str(ROOT / "code" / "backend" / "src"), str(ROOT / "code" / "frontend" / "src"),
+                    str(ROOT / "code" / "backend" / "tests")]
+    from bard_web.server import WebServer
+
+    from bard import schedule
+    from bard.user import User
+    from fakes import URL, FakeCanvas
+
+    schedule.home_dir = lambda: tmp  # the sync lock and schedule state stay in the throwaway home
+    _no_real_scheduler()
+    try:
+        with FakeCanvas(token=DEMO_TOKEN) as fc:
+            build_courses(fc)
+            user = User(tmp / "BARD", tmp / ".bard" / "config.json")
+            server = WebServer(user.storage_path, port=args.port, user=user)
+            _fake_models(server)
+            url = server.url()
+            print("BARD first-time setup demo (made-up courses, nothing real)\n")
+            print(f"  Open:            {url}")
+            print(f"  Canvas address:  {URL}")
+            print(f"  Demo token:      {DEMO_TOKEN}")
+            print(f"  Throwaway home:  {tmp}  (deleted when you stop)\n")
+            print("Press Ctrl-C to stop.")
+            if not args.no_browser:
+                threading.Timer(1.0, webbrowser.open, args=(url,)).start()
+            try:
+                server.run()
+            except KeyboardInterrupt:
+                pass
+    finally:
+        # a second Ctrl-C or kill while cleaning up must not leave the folder behind
+        signal.signal(signal.SIGINT, signal.SIG_IGN)
+        signal.signal(signal.SIGTERM, signal.SIG_IGN)
+        shutil.rmtree(tmp, ignore_errors=True)
+        print("\nStopped; the throwaway home was deleted.")
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())
