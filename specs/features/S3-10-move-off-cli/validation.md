@@ -194,6 +194,22 @@ FakeCanvas; the scheduler lock lives in a throwaway home.
   `test_the_demo_slows_the_fake_canvas_only_during_a_sync`; installers:
   `test_the_installers_build_for_intel_macs_too_with_distinct_names`. Connect staying put:
   `test_connecting_starts_the_course_scan_and_stays_on_connect_until_next` (test_s3_10_web_wizard.py).
+- R10 the rest of the walkthrough (#132, `test_s3_10_last_sync.py`) -> pages:
+  `test_only_setup_is_offered_until_something_is_downloaded`, `test_the_public_demo_always_has_its_tabs`,
+  `test_welcome_says_what_the_student_will_need`,
+  `test_settings_says_when_automatic_sync_runs_as_the_scheduler_does`,
+  `test_erase_is_in_plain_words_with_the_file_list_under_it`; the last sync:
+  `test_a_sync_cut_off_or_failed_elsewhere_is_said_on_every_page` (2 cases),
+  `test_a_good_running_or_unreadable_last_sync_shows_no_banner`,
+  `test_syncing_again_from_the_page_clears_the_banner`,
+  `test_a_failure_after_this_pages_own_sync_still_shows`,
+  `test_this_pages_own_failed_sync_is_not_said_twice`,
+  `test_a_key_rejected_in_a_scheduled_sync_shows_the_banner_until_reconnecting`,
+  `test_every_sync_records_how_it_ended_and_nothing_private`,
+  `test_a_sync_without_the_course_list_counts_as_failed`,
+  `test_a_record_that_cannot_be_written_never_stops_a_sync`,
+  `test_erase_removes_the_last_sync_record`; demo:
+  `test_the_demo_answers_a_wrong_address_like_the_real_app`.
 - By hand on Linux: build, unpack and install into temp folders, launch with a temporary HOME:
   health answers for `$HOME/BARD`, the first page is the welcome step, SIGTERM removes the state file.
 - Windows and macOS installers: only built in CI, not run by hand yet.

@@ -101,6 +101,18 @@ def paced(answer, syncing, delay: float, sleep=None):  # noqa: ANN001, ANN201
     return answer_slowly
 
 
+def only_the_demo_canvas(answer, url: str):  # noqa: ANN001, ANN201
+    """Any address but the demo's is "could not reach", as a mistyped one is in the real app;
+    the fake itself raises an error meant for tests."""
+    import requests
+
+    def answer_or_unreachable(request):  # noqa: ANN001, ANN202
+        if not (request.url or "").startswith(url + "/"):
+            raise requests.ConnectionError("the demo only has its own made-up Canvas")
+        return answer(request)
+    return answer_or_unreachable
+
+
 def _no_real_scheduler() -> None:
     """Automatic sync on the demo page is recorded, never put in the computer's scheduler."""
     from bard import schedule
@@ -178,7 +190,7 @@ def main(argv: list[str] | None = None) -> int:
         fc = FakeCanvas(token=DEMO_TOKEN)
         server = None
         # set before the fake starts: it registers its answer function when it is entered
-        fc._answer = paced(fc._answer, lambda: server is not None and server.sync_job is not None
+        fc._answer = paced(only_the_demo_canvas(fc._answer, URL), lambda: server is not None and server.sync_job is not None
                            and server.sync_job.state == "running", args.delay)
         with fc:
             build_courses(fc)

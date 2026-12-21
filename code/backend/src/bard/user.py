@@ -15,6 +15,7 @@ from datetime import datetime
 from pathlib import Path
 from typing import TYPE_CHECKING
 
+from . import last_sync
 from .canvas_connection import CanvasConnection, TokenRejected
 from .models import Assignment, Course
 
@@ -287,10 +288,11 @@ class User:
                 shutil.rmtree(self.storage_path)
             except OSError as e:
                 failed.append(f"{e.filename or self.storage_path}: {e.strerror or e}")
-        try:
-            self.config_file.unlink(missing_ok=True)
-        except OSError as e:
-            failed.append(f"{self.config_file}: {e.strerror or e}")
+        for saved in (self.config_file, last_sync.record_path(self.config_file)):
+            try:
+                saved.unlink(missing_ok=True)
+            except OSError as e:
+                failed.append(f"{saved}: {e.strerror or e}")
 
         for f in failed:
             print(f"Could not remove {f}")

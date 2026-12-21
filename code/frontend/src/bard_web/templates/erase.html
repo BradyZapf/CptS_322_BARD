@@ -10,7 +10,14 @@
 {% else %}
 {% if problem %}<p class="status-reason" role="alert">Nothing was erased: type yes in the box to confirm.</p>{% endif %}
 {% if busy %}<p class="status-reason" role="alert">{{ busy }}</p>{% endif %}
+<p>This will permanently delete:</p>
+<ul id="erase-summary">
+  {% if has_archive %}<li>Everything in <code class="folder-path">{{ storage }}</code>, including your {{ course_count }} saved course{{ "" if course_count == 1 else "s" }}</li>{% endif %}
+  {% if has_key %}<li>Your saved Canvas access key, and your BARD settings</li>{% endif %}
+</ul>
+<details><summary>Show the list of files and folders</summary>
 <pre class="erase-preview">{{ preview }}</pre>
+</details>
 <p><strong>This cannot be undone.</strong> Canvas keeps all your coursework, so you can download it
 again later by connecting again.</p>
 <form method="post" action="{{ base }}/erase">

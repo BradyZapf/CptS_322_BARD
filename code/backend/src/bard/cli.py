@@ -26,7 +26,7 @@ from urllib.parse import urlsplit
 
 import requests
 
-from . import ocr, schedule, setup
+from . import last_sync, ocr, schedule, setup
 from .canvas_connection import CanvasUnreachable, NotAvailable
 from .coverage_report import build_coverage, render
 from .search_index import SearchIndex
@@ -90,10 +90,17 @@ def run_sync(user: User, progress: Callable[[str], None] | None = None,
     if conn is None:
         return SyncOutcome(connected=False)
     choices = user.load_choices()
-    engine = sync_ocr(choices.ocr if use_ocr is None else use_ocr)
-    report = SyncCoursework(conn, user.storage_path, progress=progress,
-                            choices=choices, ocr=engine).sync(term)
-    if any(reason == TOKEN_REJECTED for _, reason in report.missed):
+    # #132: how it ended is written down, so the page can say so for a scheduled sync too
+    with last_sync.recording(user.config_file) as record:
+        engine = sync_ocr(choices.ocr if use_ocr is None else use_ocr)
+        report = SyncCoursework(conn, user.storage_path, progress=progress,
+                                choices=choices, ocr=engine).sync(term)
+        rejected = any(reason == TOKEN_REJECTED for _, reason in report.missed)
+        if rejected:
+            record.state = last_sync.KEY_REJECTED
+        elif not any(what == "course list" for what, _ in report.missed):
+            record.state = last_sync.DONE  # without the course list, nothing was synced
+    if rejected:
         return SyncOutcome(token_rejected=True, saved=len(report.entries))
     coverage = render(build_coverage(report.courses, report.missed, report.sync_date,
                                      report.part_outcomes))
@@ -366,6 +373,7 @@ def check_and_save_token(user: User, url: str, token: str) -> tuple[bool, list[s
             lines.append(f"Canvas accepted the token, but BARD could not save it: "
                          f"{error.strerror or error}.")
     if accepted:
+        last_sync.forget_rejected_key(user.config_file)
         return True, ["Connected."]
     if accepted is False:
         lines.append(REJECTED_LINE)

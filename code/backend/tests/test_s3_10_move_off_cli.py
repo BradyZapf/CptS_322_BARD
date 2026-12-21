@@ -324,6 +324,7 @@ def test_no_response_ever_contains_the_token(user):
 
 def test_the_header_links_to_the_sync_page(user):
     server, client = _server(user)
+    (user.storage_path / "BIO-106").mkdir()  # before anything is saved only Setup shows (#132)
     page = client.get(f"/{server.secret}/due").data.decode()  # "/" opens the wizard (#132)
     assert f'<a href="/{server.secret}/sync">Sync</a>' in page
 

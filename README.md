@@ -60,8 +60,8 @@ coursework; to delete that too, use **Erase** on BARD's Setup page first.
 
 ## First time: set it up in your browser
 
-Click the **BARD** shortcut. Your browser opens BARD's page, and the first time it walks you
-through five short steps. You can come back to any step later from the **Setup** tab.
+Click the **BARD** shortcut. BARD has no window of its own: after a few seconds your web browser
+opens BARD's page, and the first time it walks you through five short steps. You can come back to any step later from the **Setup** tab.
 
 1. **Welcome.** What BARD saves and where (a folder called `BARD` in your home folder).
 2. **Connect.** Paste your school's Canvas address: open Canvas in another tab and copy any
@@ -81,7 +81,7 @@ through five short steps. You can come back to any step later from the **Setup**
    untick single courses (ticking anything switches to "Only the terms and courses I tick").
    The scan is saved, so you only do this once (use **Rescan** if your courses change).
    **Save and continue** saves your choices and moves on.
-4. **Settings.** Choose what to download, whether BARD syncs by itself every day or week, and
+4. **Settings.** Choose what to download, whether BARD syncs by itself (every day or every Monday, at 8 AM), and
    OCR. One **Save** button saves the whole page and stays there; **Save and continue** moves
    on. **Reading scanned files (OCR)** is optional and experimental. The installed app cannot
    do it yet, and says so. A Python install has a **Download** button (about 1.7 GB, with

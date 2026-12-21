@@ -55,6 +55,7 @@ from markupsafe import Markup
 from werkzeug.datastructures import MultiDict
 from werkzeug.serving import BaseWSGIServer, make_server
 
+from bard import last_sync
 from bard import setup as bard_setup
 from bard.cli import (
     REVOKE_HINT,
@@ -260,7 +261,8 @@ _START_MESSAGES = {
 _PART_LABELS = [("assignments", "Assignments"), ("pages", "Pages"), ("files", "Files"),
                 ("announcements", "Announcements"), ("discussions", "Discussions"),
                 ("submissions", "Your submissions")]
-_SCHEDULES = [("off", "Off"), ("daily", "Every day"), ("weekly", "Every week")]
+# The times are the scheduler's own (bard.schedule: 8:00, and Monday for weekly).
+_SCHEDULES = [("off", "Off"), ("daily", "Every day at 8 AM"), ("weekly", "Every Monday at 8 AM")]
 # The wizard's steps (#132), in order: (path after /setup/, label).
 _STEPS = [("welcome", "Welcome"), ("connect", "Connect"), ("terms", "Terms"),
           ("settings", "Settings"), ("first-sync", "First sync")]
@@ -453,10 +455,34 @@ class WebServer:
         sync, scan = self.sync_job, self.setup_job
         if scan is not None and scan.state == "failed" and scan.message == TOKEN_REJECTED:
             return True
+        # a scheduled sync, or one from an earlier launch, found it (cleared by connecting again)
+        if self.user is not None and self.user.config_file.exists():
+            last = last_sync.read(self.user.config_file)
+            if last is not None and last.state == last_sync.KEY_REJECTED:
+                return True
         if sync is None or sync.state != "failed" or not sync.message.startswith(TOKEN_REJECTED):
             return False
         return (self.connected_at is None or sync.finished_at is None
                 or sync.finished_at > self.connected_at)
+
+    def sync_trouble(self) -> tuple[str, datetime] | None:
+        """#132: ("interrupted" or "failed", when) if the last sync, whoever ran it, was cut off
+        or failed, so every page can say so. None when it went well, while one runs, and for
+        this page's own last sync, whose step already shows how it ended."""
+        job, user = self.sync_job, self.user
+        if job is None or user is None or job.state == RUNNING or not user.config_file.exists():
+            return None
+        last = last_sync.read(user.config_file)
+        if last is None or last.state not in (last_sync.INTERRUPTED, last_sync.FAILED):
+            return None
+        if job.finished_at is not None and last.when <= job.finished_at:
+            return None
+        return last.state, last.when
+
+    def setting_up(self) -> bool:
+        """#132: True on the user's own page until something has been downloaded. The other tabs
+        and the search box have nothing to show before that, so only Setup is offered."""
+        return self.setup_job is not None and not course_folders(self.storage_path)
 
     def idle_for(self) -> float:
         """Seconds since the last heartbeat. Running work counts as being used."""
@@ -529,6 +555,12 @@ class WebServer:
             # #132: Canvas stopped accepting the saved access key during this page's sync or
             # scan: every page says so, with the way to fix it, until the user reconnects.
             return {"key_stopped": self.key_stopped()}
+
+        @app.context_processor
+        def _setup_and_sync_state() -> dict[str, object]:
+            # #132: only the Setup tab during first-time setup, and a banner when the last sync
+            # was cut off or failed
+            return {"setting_up": self.setting_up(), "sync_trouble": self.sync_trouble()}
 
         # ---- security guards ----
 
@@ -1222,7 +1254,9 @@ class WebServer:
             crumbs = [("Courses", f"{base}/"), ("Setup", f"{base}/setup"), ("Erase", "")]
             return _page("erase.html", "Erase everything", base, active="setup", crumbs=crumbs,
                          csrf_token=self.csrf_token, refusal=user.erase_refusal() or "",
-                         preview=erase_preview(user) or "", result_lines=lines,
+                         preview=erase_preview(user) or "", storage=str(storage),
+                         has_archive=storage.is_dir(), course_count=len(course_folders(storage)),
+                         has_key=user.config_file.exists(), result_lines=lines,
                          result_worked=worked, busy=_busy(), revoke_hint=REVOKE_HINT,
                          problem=flask_request.args.get("problem", "") == "not-confirmed")
 

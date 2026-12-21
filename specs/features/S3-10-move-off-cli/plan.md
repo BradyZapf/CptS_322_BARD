@@ -45,6 +45,15 @@ every later action reuses. No new dependency, no Canvas write, no change to what
 - `code/backend/tests/test_s3_10_setup_fixes.py` (new); the S3-10 web tests that asserted a
   jump or the old OCR steps now assert the new behaviour.
 
+## #132: the rest of the walkthrough (R10)
+
+- `code/backend/src/bard/last_sync.py` (new): the record of how the last sync ended. `cli.py`:
+  `run_sync` writes it, an accepted key clears a rejection. `user.py`: erase removes it.
+- `server.py`: `setting_up`, `sync_trouble`, `key_stopped` reads the record, the schedule times,
+  the erase summary. Templates `base.html`, `setup_welcome.html`, `setup_settings.html`,
+  `erase.html`. README.md. `deploy/demo_first_setup.py`: `only_the_demo_canvas`.
+- `code/backend/tests/test_s3_10_last_sync.py` (new).
+
 ## Implementation choices
 
 - **Why POST and a CSRF token, not a GET link.** GET must be safe: a browser prefetch or link

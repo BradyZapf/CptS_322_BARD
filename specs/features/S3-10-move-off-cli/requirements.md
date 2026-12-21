@@ -294,6 +294,29 @@ No step moves on by itself, and nothing happens out of nowhere without visible f
   and the bar visibly fills; its pretend downloads count up to the real sizes. The real app and
   the tests have no delay.
 
+### R10: The rest of the walkthrough, and how the last sync ended (#132)
+
+- **Only Setup until something is downloaded.** On the user's own page, while the archive has no
+  course, the header shows the Setup tab only: no other tabs and no search box, which would all
+  be empty. They appear once a course is on disk. The public demo always has them.
+- **Welcome** lists what the student will need: Canvas open and signed in, about 2 minutes to
+  make an access key, an internet connection.
+- **Automatic sync** says when it runs, the scheduler's own times (every day at 8 AM, or every
+  Monday at 8 AM), and what happens when the computer was asleep or off then.
+- **How the last sync ended** is written by every sync (`cli.run_sync`: the page, `bard sync`,
+  the scheduler) to `last-sync.json` beside the config: running, done, failed or key rejected,
+  the process id, when it started and ended. Owner-only; never a token, a course or an error
+  text. A failure to write it never stops a sync. "Running" with no such process means the sync
+  was cut off. A sync that raised, or could not get the course list, is failed.
+- Every page of the user's own page shows a banner, with a link to Sync, when the last sync was
+  cut off or failed, unless it was this page's own (its step already says so) or one is running.
+  A rejected key found by any sync shows the access-key banner (R9) until a new key is accepted.
+- **Erase** says in plain words what goes (the folder and how many saved courses, the access key
+  and settings), with the full list of files under it. The checks of R4 are unchanged. Erase
+  also removes `last-sync.json`.
+- **Demo** (`deploy/demo_first_setup.py` only): any address but the demo's own answers "Could not
+  reach Canvas", as in the real app, instead of a server error.
+
 ## Known limits of this slice
 
 - Setup's one-file speed probe (S3-14 `measure_rate_from`) is not on the page: it downloads a
@@ -302,9 +325,10 @@ No step moves on by itself, and nothing happens out of nowhere without visible f
 - The saved scan is not redone by itself: new courses show up after Rescan.
 - The sync runs inside the page's process: closing `bard-web` mid-sync stops it. What was saved
   stays, as with an interrupted CLI sync.
-- #132: the access-key banner covers this page's own sync and scan. A scheduled sync runs in
-  another process and records nothing the page reads, so a key that stops working there shows
-  only on the next sync from the page.
+- #132: a cut-off sync is recognised by its process id. If another program has that id by then,
+  the sync counts as running and no banner shows until the next sync.
+- #132: nothing shows on screen between clicking the shortcut and the browser opening (a few
+  seconds); the README says so.
 - #132: "Last synced" for a course with only files (nothing rewritten on disk when nothing
   changed) is known only for courses this page's last sync read; otherwise it stays "unknown".
 - #132: the first-sync progress bar reads the text lines `SyncProgress` writes; a test runs a
