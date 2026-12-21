@@ -13,7 +13,8 @@ dependencies = [
     "pypdf>=4",         # PDF text
     "python-docx>=1",   # Word text
     "flask>=3.0,<4",    # local web page (S2-06)
-    "mcp>=1.0",         # stdio MCP connector for the user's own AI app (FR-09, ai_connector.py)
+    "mcp>=2,<3",        # stdio MCP connector (FR-09, ai_connector.py). 2.0 is the first release with
+                        # the constructor handlers serve() uses (1.x decorators are gone); 3 may break it again
     # S3-13 search by meaning, always included (#132): fastembed runs BAAI/bge-small-en-v1.5 with
     # ONNX Runtime (no PyTorch) and brings NumPy. 0.8+ accepts huggingface-hub 1.x, which [ocr]
     # needs. The model itself (~67 MB) is fetched once, during first-time setup or by

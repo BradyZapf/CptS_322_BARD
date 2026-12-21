@@ -10,7 +10,7 @@ To change a choice, open an issue labelled `decision` first.
 | Search by meaning (always on, #132) | fastembed (ONNX Runtime) running BAAI/bge-small-en-v1.5; vectors in `index.db`; model downloaded once at setup | `semantic.py`, a main dependency (bundled in the installer) |
 | Text extraction | pypdf, python-docx (more later) | text copies beside each original |
 | Web page | Flask + plain HTML/CSS/JS, no framework | `code/frontend/` (later) |
-| AI connector | MCP Python SDK, stdio only, no network port | `ai_connector.py` (later) |
+| AI connector | MCP Python SDK 2.x (`mcp>=2,<3`), stdio only, no network port | `ai_connector.py` (later) |
 | Unit tests | pytest | `code/backend/tests/` |
 | Acceptance tests | behave, running the Gherkin in `features/` | steps to be wired up |
 | Browser tests | Selenium | later |
