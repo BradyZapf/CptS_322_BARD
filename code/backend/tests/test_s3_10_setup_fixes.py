@@ -522,6 +522,18 @@ def test_a_taken_port_gets_a_new_one_but_keeps_the_secret(launch_user):
     assert second.port != first.port and second.secret == first.secret
 
 
+def test_a_port_taken_at_the_last_moment_still_starts_the_page(launch_user, monkeypatch):
+    """The port looked free, then another program took it before the page could."""
+    import socket
+    first = _launch_once(launch_user)
+    monkeypatch.setattr(launcher, "port_free", lambda port: True)
+    with socket.socket() as squatter:
+        squatter.bind(("127.0.0.1", first.port))
+        squatter.listen(1)
+        second = _launch_once(launch_user)
+    assert second.port != first.port and second.secret == first.secret
+
+
 @pytest.mark.parametrize("content", ["{broken", '{"port": 5000, "secret": "short"}'])
 def test_a_damaged_address_file_gets_a_fresh_secret(launch_user, content):
     path = launcher.address_file(launch_user)
