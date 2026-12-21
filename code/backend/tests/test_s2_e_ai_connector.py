@@ -388,7 +388,7 @@ def test_tools_work_without_mcp_installed(archive: Path, monkeypatch) -> None:
 # End to end: the real server over stdio, the way an AI app starts it (issue #129)
 # ---------------------------------------------------------------------------
 #
-# Every test above calls the tool methods directly. These start the real server as a
+# Every test above calls the tool methods directly. These start the real `bard-mcp` server as a
 # subprocess and talk to it over stdin/stdout in plain JSON-RPC, the same messages Claude Code
 # sends. They speak the wire protocol rather than use the SDK's client, so they check what an
 # AI app sees and do not move when the SDK's client API changes. If serve() breaks (an SDK
@@ -398,6 +398,23 @@ _NINE_TOOLS = {"list_courses", "list_assignments", "list_announcements", "search
                "read_document", "course_materials", "get_syllabus", "list_files",
                "archive_status"}
 _REPO = Path(__file__).resolve().parents[3]
+
+
+def _bard_mcp_script() -> Path | None:
+    """The installed `bard-mcp` console script for this interpreter, if `pip install` made one."""
+    scripts = Path(sys.executable).parent
+    for name in ("bard-mcp", "bard-mcp.exe"):
+        if (scripts / name).is_file():
+            return scripts / name
+    return None
+
+
+def _server_command() -> list[str]:
+    """Start the real `bard-mcp` command an AI app runs. Without an install (no console script,
+    e.g. only PYTHONPATH set) fall back to `python -m bard.ai_connector`, which runs the same
+    main(); the mapping is checked in test_bard_mcp_console_script_runs_the_served_main."""
+    script = _bard_mcp_script()
+    return [str(script)] if script else [sys.executable, "-m", "bard.ai_connector"]
 
 
 class _StdioServer:
@@ -413,10 +430,8 @@ class _StdioServer:
         env["PYTHONPATH"] = os.pathsep.join(src + [env.get("PYTHONPATH", "")]).rstrip(os.pathsep)
         self.stderr_path = stderr_path
         self._stderr = stderr_path.open("wb")
-        # `python -m bard.ai_connector` runs the same main() the bard-mcp console script runs
-        # (that mapping is checked below) and starts the same way on every OS.
         self.proc = subprocess.Popen(
-            [sys.executable, "-m", "bard.ai_connector"], env=env, cwd=str(archive.parent),
+            _server_command(), env=env, cwd=str(archive.parent),
             stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=self._stderr)
         self._lines: queue.Queue = queue.Queue()
         threading.Thread(target=self._read, daemon=True).start()
