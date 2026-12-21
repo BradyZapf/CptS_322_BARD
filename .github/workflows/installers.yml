@@ -2,7 +2,9 @@
 # Run workflow), and upload them as workflow artifacts:
 #   Linux:   BARD-linux.tar.gz (unpack, run install.sh)
 #   Windows: BARD-setup.exe    (Inno Setup, per-user, desktop shortcut)
-#   macOS:   BARD.dmg          (drag BARD.app to Applications)
+#   macOS:   BARD.dmg          (drag BARD.app to Applications), built twice (#132): for Apple
+#            chips (M1 and later, macos-latest) and for Intel Macs (macos-15-intel; GitHub retired
+#            macos-13), as the artifacts BARD-macOS-apple-chip and BARD-macOS-intel
 # Python is bundled; OCR and search by meaning are not (see packaging/bard.spec).
 name: Installers
 
@@ -19,7 +21,15 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-latest, windows-latest, macos-latest]
+        include:
+          - os: ubuntu-latest
+            artifact: BARD-Linux
+          - os: windows-latest
+            artifact: BARD-Windows
+          - os: macos-latest
+            artifact: BARD-macOS-apple-chip
+          - os: macos-15-intel
+            artifact: BARD-macOS-intel
     runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@v4
@@ -58,7 +68,7 @@ jobs:
 
       - uses: actions/upload-artifact@v4
         with:
-          name: BARD-${{ runner.os }}
+          name: ${{ matrix.artifact }}
           path: |
             dist/BARD-linux.tar.gz
             dist/BARD-setup.exe
