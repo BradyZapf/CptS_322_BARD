@@ -9,6 +9,11 @@ A small state file beside the config (owner-only, it holds the page's secret add
 where a running page is: its port, process id, secret and archive. It is trusted only after an
 HTTP check (`/<secret>/health`) answers with this archive, so a stale file (a crash, a reboot) is
 simply replaced.
+
+#132: the address stays the same from one launch to the next, so a bookmark keeps working. A
+second owner-only file (`web-address-<hash>.json`, kept when the page stops) remembers the port
+and the secret; the next launch reuses both, unless that port is taken by another program, when
+it picks a free port and keeps the secret.
 """
 
 from __future__ import annotations
@@ -16,7 +21,9 @@ from __future__ import annotations
 import hashlib
 import json
 import os
+import secrets
 import signal
+import socket
 import sys
 import tempfile
 import threading
@@ -40,6 +47,33 @@ def state_file(user: User) -> Path:
     per archive folder."""
     key = hashlib.sha256(str(user.storage_path.resolve()).encode()).hexdigest()[:12]
     return user.config_file.parent / f"web-{key}.json"
+
+
+def address_file(user: User) -> Path:
+    """#132: the remembered port and secret for this archive's page (kept between launches)."""
+    return state_file(user).with_name(state_file(user).name.replace("web-", "web-address-", 1))
+
+
+def port_free(port: int) -> bool:
+    """True if nothing listens on 127.0.0.1:`port` now (so the page can take it)."""
+    if not 0 < port < 65536:
+        return False
+    with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as probe:
+        try:
+            probe.bind((LOCAL_HOST, port))
+        except OSError:
+            return False
+    return True
+
+
+def stable_address(user: User) -> tuple[int, str]:
+    """#132: (port, secret) for a new page: the remembered ones when the port is free, else a
+    free port (0) with the remembered secret; a fresh secret only the first time or when the
+    file is missing or damaged."""
+    saved = read_state(address_file(user))
+    secret = saved["secret"] if saved and len(saved["secret"]) >= 32 else secrets.token_hex(32)
+    port = saved["port"] if saved and port_free(saved["port"]) else 0
+    return port, secret
 
 
 def read_state(path: Path) -> dict | None:
@@ -104,8 +138,9 @@ def launch(user: User, open_browser: Callable[[str], object] = webbrowser.open,
         return "opened"
 
     extra = {} if heartbeat_every is None else {"heartbeat_every": heartbeat_every}
-    server = WebServer(user.storage_path, port=0, user=user, idle_timeout=idle_timeout,
-                       idle_check_every=idle_check_every, **extra)
+    port, secret = stable_address(user)
+    server = WebServer(user.storage_path, port=port, secret=secret, user=user,
+                       idle_timeout=idle_timeout, idle_check_every=idle_check_every, **extra)
     if on_server is not None:
         on_server(server)
     mine = {"port": 0, "pid": os.getpid(), "secret": server.secret,
@@ -114,6 +149,7 @@ def launch(user: User, open_browser: Callable[[str], object] = webbrowser.open,
     def ready() -> None:
         mine["port"] = server.port
         write_state(path, mine)
+        write_state(address_file(user), {"port": server.port, "secret": server.secret})
 
         def open_when_up() -> None:
             if wait_until_running(mine, user.storage_path):
@@ -121,7 +157,13 @@ def launch(user: User, open_browser: Callable[[str], object] = webbrowser.open,
         threading.Thread(target=open_when_up, name="bard-launch-open", daemon=True).start()
 
     try:
-        server.run(ready=ready, warm_up=warm_up)
+        try:
+            server.run(ready=ready, warm_up=warm_up)
+        except OSError:
+            if server.port == 0 or server._httpd is not None:
+                raise
+            server.port = 0  # the remembered port was taken just now: any free one will do
+            server.run(ready=ready, warm_up=False)
     except KeyboardInterrupt:
         pass
     finally:
