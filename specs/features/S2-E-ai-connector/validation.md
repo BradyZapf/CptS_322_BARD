@@ -17,5 +17,7 @@ Done means all of these are true. The pull request template has the checklist to
     soonest first
   - `archive_status` says "unknown" rather than "zero" for what disk cannot prove
   - the tool methods run with `mcp` not installed; `serve()` imports it lazily
+  - the real server, started over stdio, lists all nine tools and returns real data from a
+    tool call (end to end, #129)
 - Pull request reviewed by one teammate, linked to the issue (`Closes #75`), then merged
 - AI use, if any, written in the pull request
