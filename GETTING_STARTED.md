@@ -1,7 +1,9 @@
 # Getting started on BARD
 
 BARD downloads your Canvas coursework to your own computer so you can search it and point
-your own AI tool at it. It only reads from Canvas, and nothing leaves your machine.
+your own AI tool at it. It only reads from Canvas, and the app itself sends network requests
+only to your own Canvas (plus the model downloads you or setup ask for). What you let an AI tool
+read is sent to that AI's provider; that part is your choice.
 
 The code is a skeleton built from our UML diagrams. Every class in the class diagram has a
 file, and every story has a spec and a test file waiting for it. A method that is not built yet
