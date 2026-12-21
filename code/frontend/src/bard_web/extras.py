@@ -8,9 +8,10 @@ syncs and keyword search still work, and the Settings step says so with a retry.
 
 **OCR** stays opt-in, because it needs PyTorch (gigabytes, never bundled):
 - **Downloaded or not.** The model is fetched once, on request, by the same function
-  `bard ocr download` uses (`ocr.download_and_check`), in the background. The page cannot
-  install OCR's Python packages: without them it explains, step by step, what to do instead
-  (different for the installed app and for a Python install).
+  `bard ocr download` uses (`ocr.download_and_check`), in the background, with its progress in
+  MB and the time left. The page cannot install OCR's Python packages: without them (always in
+  the installed app) it says in one sentence that OCR is not available in this version, with a
+  Read more link, and never shows terminal steps; it cannot be downloaded or turned on there.
 - **On or off.** A saved setting (`SyncChoices.ocr`), off by default. Downloading never turns
   it on, and the page says it is not recommended on laptops (#130).
 """
@@ -19,7 +20,9 @@ from __future__ import annotations
 
 import sys
 import threading
+import time
 from collections.abc import Callable
+from pathlib import Path
 
 from bard import ocr, semantic
 
@@ -31,7 +34,6 @@ NO_EXTRA, NO_MODEL, READY = "no-extra", "no-model", "ready"
 REPO_URL = "https://github.com/BradyZapf/CptS_322_BARD"
 OCR_README_ANCHOR = "reading-scanned-files-ocr"  # GitHub's id for README "## Reading scanned files (OCR)"
 OCR_READ_MORE = f"{REPO_URL}#{OCR_README_ANCHOR}"
-OCR_TOTAL_SIZE = "about 2.5 GB"  # the model (about 1.7 GB) plus the PyTorch libraries it runs on
 
 # What the page says when this copy of BARD cannot run search by meaning: only a broken install.
 MEANING_MISSING_TEXT = semantic.INSTALL_HINT
@@ -45,43 +47,15 @@ def installed_app() -> bool:
     return bool(getattr(sys, "frozen", False))
 
 
-def ocr_missing_help(app: bool) -> dict[str, object]:
-    """What to do when OCR's Python packages are missing: honest steps, never a dead button.
-    The installed app can never add them, so it explains how to run the Python version."""
-    linux_torch = ("Linux only: pip install torch torchvision --index-url "
-                   "https://download.pytorch.org/whl/cpu (this gets the smaller CPU build; the default "
-                   "one is about 2.5 GB bigger).")
+def ocr_unavailable_text(app: bool) -> str:
+    """#132: one plain sentence for a copy of BARD that cannot run OCR (its Python packages are
+    missing: always so in the installed app). Never terminal steps: Read more (the README) has
+    them for people who want to set it up from the code."""
     if app:
-        return {
-            "intro": ("The installed BARD app cannot run OCR, and nothing can be added to it: the "
-                      f"libraries OCR needs (PyTorch, {OCR_TOTAL_SIZE} with the model) are too big for "
-                      "the installer. To use OCR, run the Python version of BARD instead. It uses the "
-                      "same saved coursework and settings, so nothing is downloaded from Canvas again. "
-                      "It takes about 15 minutes and needs a terminal:"),
-            "steps": [
-                "Install Python 3.11, 3.12 or 3.13 from python.org (on Windows, tick \"Add "
-                "python.exe to PATH\"). OCR does not work with newer Python versions yet.",
-                f"Download BARD's code: on {REPO_URL} click Code, then Download ZIP, and unzip it.",
-                "Open a terminal in the unzipped folder and run: python -m venv .venv  then "
-                "activate it: .venv\\Scripts\\activate (Windows) or source .venv/bin/activate "
-                "(macOS and Linux).",
-                linux_torch,
-                'Run: pip install ".[ocr]"',
-                "Close this BARD: close its browser tab and wait about 5 minutes until it stops "
-                "by itself. Then start the Python version with: bard-launch",
-                "In the Python version's Setup page, open Settings: OCR now has its Download "
-                "button and on/off switch. If you use automatic sync, save the schedule there "
-                "again, so automatic syncs use the Python version too.",
-            ],
-        }
-    return {
-        "intro": ("This Python install of BARD is missing OCR's packages (PyTorch and its "
-                  f"libraries, {OCR_TOTAL_SIZE} with the model). The page cannot install them. In "
-                  "a terminal, with BARD's Python environment activated:"),
-        "steps": [linux_torch, 'Run: pip install -e ".[ocr]"  (Python 3.11 to 3.13)',
-                  "Restart BARD: close its tab, wait until it stops, and start it again. Then "
-                  "this step offers the download."],
-    }
+        return ("Reading scanned files is not available in this version of BARD yet. Everything "
+                "else works; scanned files are kept and listed on the Coverage page.")
+    return ("Reading scanned files is not available in this copy of BARD: its OCR parts are not "
+            "installed. Everything else works; Read more says how to add them.")
 
 
 SIZES = {"ocr": ocr.MODEL_DOWNLOAD_SIZE, "meaning": semantic.MODEL_DOWNLOAD_SIZE}
@@ -107,35 +81,91 @@ def status(kind: str) -> str:
     return ocr_status() if kind == "ocr" else meaning_status()
 
 
-def _download_ocr(say: Say, progress: Say) -> bool:
-    return ocr.download_and_check(say) == 0
+def progress_text(mb: int, total_mb: int, started: float, start_mb: int,
+                  now: float | None = None) -> str:
+    """#132: "640 of about 1700 MB, about 12 min left". The time left comes from the speed so
+    far, once there is enough to tell."""
+    mb = min(mb, total_mb)
+    line = f"{mb} of about {total_mb} MB"
+    elapsed = (time.monotonic() if now is None else now) - started
+    got = mb - start_mb
+    if elapsed >= 3 and got > 0 and mb < total_mb:
+        seconds = (total_mb - mb) * elapsed / got
+        line += (f", about {max(1, round(seconds / 60))} min left" if seconds >= 60
+                 else ", less than a minute left")
+    return line
+
+
+def _folder_mb(folder: Path) -> int:
+    """Whole MB of every file under `folder` (0 if it is not there yet)."""
+    total = 0
+    for path in folder.rglob("*"):
+        try:
+            if path.is_file():
+                total += path.stat().st_size
+        except OSError:
+            continue  # renamed or removed while counting (a finished part file)
+    return total // 1_000_000
+
+
+def ocr_downloaded_mb() -> int:
+    """How much of the OCR model is in the Hugging Face cache so far, counting the parts still
+    downloading. 0 when the library is missing."""
+    try:
+        from huggingface_hub import constants
+    except ImportError:
+        return 0
+    return _folder_mb(Path(constants.HF_HUB_CACHE) / ("models--" + ocr.OCR_MODEL.replace("/", "--")))
+
+
+RETRY_BUTTON = "Click Download again; it picks up where it stopped."
+
+
+def _watch(progress: Say, count_mb: Callable[[], int], total_mb: int,
+           every: float) -> Callable[[], None]:
+    """Count the bytes on disk every `every` seconds while a library downloads in silence, and
+    say "N of about M MB, about K min left". Returns the function that stops it."""
+    stop = threading.Event()
+    started, start_mb = time.monotonic(), count_mb()
+
+    def watch() -> None:
+        while not stop.wait(every):
+            progress(progress_text(count_mb(), total_mb, started, start_mb))
+
+    watcher = threading.Thread(target=watch, name="bard-web-download-progress", daemon=True)
+    watcher.start()
+
+    def done() -> None:
+        stop.set()
+        watcher.join(every + 1)
+        progress("")
+    return done
+
+
+def _download_ocr(say: Say, progress: Say, every: float = 1.0) -> bool:
+    done = _watch(progress, ocr_downloaded_mb, ocr.MODEL_DOWNLOAD_MB, every)
+    try:
+        return ocr.download_and_check(say, again=RETRY_BUTTON) == 0
+    finally:
+        done()
 
 
 def _download_meaning(say: Say, progress: Say, every: float = 1.0) -> bool:
     say(f"Downloading the search-by-meaning model ({semantic.MODEL_DOWNLOAD_SIZE}). This is the "
         "only time BARD downloads it; your coursework is not sent anywhere.")
-    stop = threading.Event()
-
-    def watch() -> None:  # the library says nothing while it downloads: count the bytes on disk
-        while not stop.wait(every):
-            mb = min(semantic.downloaded_mb(), semantic.MODEL_DOWNLOAD_MB)
-            progress(f"{mb} of about {semantic.MODEL_DOWNLOAD_MB} MB")
-
-    watcher = threading.Thread(target=watch, name="bard-web-download-progress", daemon=True)
-    watcher.start()
+    # the library says nothing while it downloads: count the bytes on disk
+    done = _watch(progress, semantic.downloaded_mb, semantic.MODEL_DOWNLOAD_MB, every)
     try:
         where = semantic.download_model()
     except ImportError:
         say(MEANING_MISSING_TEXT)
         return False
-    except Exception as error:  # a broken network, a full disk: say it plainly, keep the page up
-        say(f"The download failed ({type(error).__name__}). Check the internet connection and "
-            "try again.")
+    except Exception:  # a broken network, a full disk: say it plainly, keep the page up
+        say("The download stopped. Check the internet connection, then click Retry download; "
+            "syncs and search for your exact words work meanwhile.")
         return False
     finally:
-        stop.set()
-        watcher.join(every + 1)
-    progress("")
+        done()
     say(f"Done: the model is in {where}. The next sync makes your archive searchable by meaning.")
     return True
 

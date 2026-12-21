@@ -69,7 +69,7 @@ def test_the_connect_page_explains_the_three_steps_and_links_to_canvas_token_pag
     page = _get(server, client, "setup/connect")
     assert 'action="/' + server.secret + '/connect"' in page
     assert f'name="csrf_token" value="{server.csrf_token}"' in page
-    assert "Get my token" in page and 'target="_blank"' in page and 'rel="noopener noreferrer"' in page
+    assert "Get my access key" in page and 'target="_blank"' in page and 'rel="noopener noreferrer"' in page
     assert "Approved Integrations" in page and "New Access Token" in page
     assert 'type="password"' in page  # the token is not shown while it is typed
     assert "python -m bard" not in page
@@ -80,7 +80,8 @@ def test_connecting_with_a_good_token_saves_it_and_shows_who_is_connected(user):
         server, client = _server(user)
         resp = _connect(server, client)
     assert resp.status_code == 303
-    assert resp.headers["Location"].endswith("/setup/terms?done=connected")  # the next step
+    # #132: it stays on Connect (saying who is connected); only Next goes on to Terms
+    assert resp.headers["Location"].endswith("/setup/connect?done=connected")
     assert TOKEN not in resp.headers["Location"]
     assert json.loads(user.config_file.read_text())["token"] == TOKEN
     page = _get(server, client, "setup/connect")
@@ -145,7 +146,7 @@ def test_a_failed_replace_keeps_the_old_token(user):
         assert user.connect_canvas(URL, TOKEN)
         server, client = _server(user)
         page = _get(server, client, "setup/connect")
-        assert "Use a different token" in page
+        assert "Use a different access key" in page
         resp = _connect(server, client, token=NEW_TOKEN)
     assert "old token is still saved" in resp.data.decode()
     assert json.loads(user.config_file.read_text())["token"] == TOKEN

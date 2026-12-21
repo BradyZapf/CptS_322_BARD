@@ -163,11 +163,43 @@ FakeCanvas; the scheduler lock lives in a throwaway home.
   `test_remove_refuses_a_folder_not_named_bard_app`. SIGTERM: `test_main_uses_the_users_archive`
   (test_s3_10_launcher.py). Not-connected schedule text on the page:
   `test_not_connected_the_page_points_to_connect_and_the_cli_to_the_command` (test_s3_10_web_setup.py).
+- R9 everything is expected (#132, `test_s3_10_setup_fixes.py`) -> Connect:
+  `test_connect_is_written_for_someone_who_never_heard_of_a_token`,
+  `test_the_connect_script_explains_an_empty_address_and_shows_the_address_it_will_use`,
+  `test_a_rejected_key_says_the_likely_reasons`, `test_the_cli_connect_shares_the_reasons`,
+  `test_connect_stays_on_connect_says_who_and_says_what_the_helper_download_is`; Terms:
+  `test_terms_has_one_way_forward_and_it_saves`,
+  `test_ticking_a_course_chooses_only_ticked_and_nothing_is_greyed_out`; Settings:
+  `test_one_save_writes_the_whole_settings_page_and_stays`, `test_save_and_continue_saves_then_moves_on`,
+  `test_a_settings_save_with_nothing_to_download_saves_nothing` (2 cases),
+  `test_a_bad_schedule_is_refused`, `test_the_settings_save_needs_the_csrf_token`; OCR progress:
+  `test_progress_text_gives_mb_and_the_time_left`, `test_the_ocr_download_reports_mb_and_a_web_retry`,
+  `test_the_ocr_box_shows_the_progress_line`, `test_the_cli_still_says_its_own_command_when_the_download_fails`;
+  OCR where it cannot run (test_s3_10_web_settings.py):
+  `test_where_ocr_cannot_run_it_is_one_sentence_with_read_more_and_nothing_to_click` (2 cases),
+  `test_ocr_cannot_be_turned_on_where_it_cannot_run`,
+  `test_ocr_saved_as_on_where_it_cannot_run_can_still_be_turned_off`; First sync:
+  `test_the_progress_bar_follows_a_real_sync`, `test_the_bar_counts_making_things_searchable_after_the_courses`,
+  `test_the_finished_first_sync_stays_with_setup_complete`,
+  `test_first_sync_shows_a_summary_then_syncs_and_stays_with_setup_complete` and
+  `test_the_sync_script_never_opens_another_page_by_itself` (test_s3_10_web_wizard.py); Open folder:
+  `test_open_folder_opens_only_the_archive_folder`, `test_a_failed_open_says_so`,
+  `test_the_file_manager_is_started_with_the_folder_as_one_argument` (2 cases); course list:
+  `test_the_course_list_shows_names_where_files_are_and_when_each_was_synced`; key banner:
+  `test_a_key_that_stops_working_shows_a_banner_until_reconnecting`; closed tab and address:
+  `test_a_tab_left_open_says_bard_closed_instead_of_a_browser_error`,
+  `test_the_launcher_reuses_the_same_address_so_bookmarks_keep_working`,
+  `test_a_taken_port_gets_a_new_one_but_keeps_the_secret`,
+  `test_a_damaged_address_file_gets_a_fresh_secret` (2 cases); demo:
+  `test_the_demo_slows_the_fake_canvas_only_during_a_sync`; installers:
+  `test_the_installers_build_for_intel_macs_too_with_distinct_names`. Connect staying put:
+  `test_connecting_starts_the_course_scan_and_stays_on_connect_until_next` (test_s3_10_web_wizard.py).
 - By hand on Linux: build, unpack and install into temp folders, launch with a temporary HOME:
   health answers for `$HOME/BARD`, the first page is the welcome step, SIGTERM removes the state file.
 - Windows and macOS installers: only built in CI, not run by hand yet.
 - Demo, by hand: `deploy/demo_first_setup.py` runs the page against the fake Canvas in a
-  throwaway home that starts not connected.
+  throwaway home that starts not connected. Its paced first sync (all current courses, 46
+  requests) took 15.7 s in a scratch run; with past terms ticked (89 requests) 31.9 s.
 
 ## Tests that would fail if the feature broke
 

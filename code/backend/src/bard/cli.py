@@ -20,7 +20,7 @@ import io
 import re
 import sys
 from collections.abc import Callable
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from datetime import datetime, timezone
 from urllib.parse import urlsplit
 
@@ -43,6 +43,12 @@ from .sync import TOKEN_REJECTED, SyncCoursework, describe_meaning_update
 from .user import User
 
 REVOKE_HINT = "Also revoke the token in Canvas: Account > Settings > Approved Integrations."
+REJECTED_LINE = "Canvas rejected that token."
+# #132: why Canvas usually turns a new token down, in words a first-time student follows
+REJECTED_REASONS = ("Usually it was only partly copied: go back to Canvas, make a new one and copy "
+                    "the whole thing. It may also have expired or been deleted in Canvas. If Canvas "
+                    "has no + New Access Token button, your school has turned access tokens off and "
+                    "BARD cannot connect; ask the Canvas help desk at your school.")
 SAVED_TOKEN_REJECTED = ("Canvas did not accept your saved token: it expired or was removed in Canvas.\n"
                         "Put in a new one with: bard connect --replace")
 
@@ -62,6 +68,10 @@ class SyncOutcome:
     saved: int = 0  # items saved by this sync
     summary: str = ""  # SyncReport.summarize()
     coverage: str = ""  # the rendered coverage report
+    # #132: for the web page's "Setup complete" summary: (code, name, items saved this sync,
+    # items Canvas listed) per course read, and every (what, reason) the sync could not get
+    courses: list[tuple[str, str, int, int]] = field(default_factory=list)
+    missed: list[tuple[str, str]] = field(default_factory=list)
 
 
 def sync_ocr(use_ocr: bool) -> ocr.OcrReader | ocr.MissingOcr:
@@ -87,7 +97,10 @@ def run_sync(user: User, progress: Callable[[str], None] | None = None,
         return SyncOutcome(token_rejected=True, saved=len(report.entries))
     coverage = render(build_coverage(report.courses, report.missed, report.sync_date,
                                      report.part_outcomes))
-    return SyncOutcome(saved=len(report.entries), summary=report.summarize(), coverage=coverage)
+    courses = [(c.code, c.course_name, sum(1 for e in report.entries if e.startswith(c.code + "/")),
+                len(c.items)) for c in report.courses]
+    return SyncOutcome(saved=len(report.entries), summary=report.summarize(), coverage=coverage,
+                       courses=courses, missed=list(report.missed))
 
 
 class SyncCourseworkUI:
@@ -355,7 +368,8 @@ def check_and_save_token(user: User, url: str, token: str) -> tuple[bool, list[s
     if accepted:
         return True, ["Connected."]
     if accepted is False:
-        lines.append("Canvas rejected that token.")
+        lines.append(REJECTED_LINE)
+        lines.append(REJECTED_REASONS)
     if had_token:
         lines.append("The new token was not saved; your old token is still saved.")
     return False, lines

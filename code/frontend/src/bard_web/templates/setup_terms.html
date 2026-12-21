@@ -48,6 +48,7 @@
         All my current courses (a new term's courses are picked up by themselves)</label>
       <label for="scope-chosen"><input id="scope-chosen" type="radio" name="scope" value="chosen"{% if scope == "chosen" %} checked{% endif %}>
         Only the terms and courses I tick below</label>
+      <p id="scope-note" class="muted" role="status" aria-live="polite">Ticking a term or a course below chooses this second option.</p>
     </fieldset>
     <fieldset>
       <legend>Past terms</legend>
@@ -87,10 +88,13 @@
     <noscript><p class="muted">Tick the courses you want; the term boxes need JavaScript.</p></noscript>
     <p class="muted">Times are rough: they assume about 1 MB a second.</p>
     <p id="setup-total" class="setup-total" role="status" aria-live="polite">{{ total }}</p>
-    <button type="submit" class="primary">Save and continue</button>
   </form>
   {% endif %}
 </section>
-<p class="wizard-next"><a href="{{ base }}/setup/connect">Back</a> &middot; <a href="{{ base }}/setup/settings">Next: settings</a></p>
+{# #132: one way forward. With the choices form, Next saves them first (never a link that
+   leaves without saving); before the scan there is nothing to save. #}
+<p class="wizard-next"><a href="{{ base }}/setup/connect">Back</a>
+  {% if done %}<button type="submit" form="setup-choices" class="primary">Save and continue: settings</button>
+  {% else %}&middot; <a href="{{ base }}/setup/settings">Next: settings</a>{% endif %}</p>
 <script src="{{ url_for('static', filename='js/setup.js') }}"></script>
 {% endblock %}

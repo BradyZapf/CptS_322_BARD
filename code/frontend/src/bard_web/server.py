@@ -37,8 +37,11 @@ from __future__ import annotations
 import hmac
 import html
 import mimetypes
+import os
 import re
 import secrets
+import subprocess
+import sys
 import threading
 import time
 from collections.abc import Callable
@@ -84,8 +87,9 @@ from bard_web.export import build_document, course_items
 from bard_web.setup_job import DONE as SCAN_DONE
 from bard_web.setup_job import NOT_CONNECTED as SETUP_NOT_CONNECTED
 from bard_web.setup_job import RUNNING as SCAN_RUNNING
-from bard_web.setup_job import SetupJob, size_text, term_order, time_text
+from bard_web.setup_job import TOKEN_REJECTED, SetupJob, size_text, term_order, time_text
 from bard_web.sync_job import ALREADY_RUNNING, RUNNING, SCHEDULED_RUNNING, STARTED, SyncJob
+from bard_web.sync_job import DONE as SYNC_DONE
 
 # MIME types that are safe to open inline in the browser.
 _INLINE_TYPES: frozenset[str] = frozenset({
@@ -242,8 +246,8 @@ _NAV = [("courses", "Courses", "/"), ("due", "Due next", "/due"),
         ("sync", "Sync", "/sync"), ("setup", "Setup", "/setup")]
 # The only routes that accept POST (S3-10), as paths after the base.
 _ACTION_PATHS = ("/sync", "/setup/scan", "/setup/save", "/setup/parts", "/setup/schedule",
-                 "/setup/download", "/setup/feature",
-                 "/connect", "/disconnect", "/erase")
+                 "/setup/download", "/setup/feature", "/setup/settings",
+                 "/connect", "/disconnect", "/erase", "/open-folder")
 LOCAL_HOST = "127.0.0.1"
 HEARTBEAT_SECONDS = 30.0  # how often an open, used page says it is there (#132)
 # What the sync page says after the button, keyed by ?started=... (Post/Redirect/Get).
@@ -265,8 +269,8 @@ _SETUP_NOTES = {
     "scan": "Scan started. Each course appears as BARD finishes looking at it.",
     "scanning": "A scan is already running. Its progress is below.",
     "saved": "Choices saved. The next sync, from this page or on its schedule, uses them.",
-    "connected": "Connected. BARD is looking at your courses now; each appears as it is counted.",
-    "download": "Download started. You can keep using BARD; this page shows when it is done.",
+    "settings-saved": "Saved. Nothing on this page changes until you save again.",
+    "download": "Download started. Its progress shows below; you can keep using BARD meanwhile.",
     "ocr-on": f"OCR is on. The next sync reads scanned files. It is {LAPTOP_WARNING}.",
     "ocr-off": "OCR is off. Scanned files are listed as unreadable in the sync report.",
 }
@@ -275,14 +279,37 @@ _SETUP_PROBLEMS = {
     "no-courses": "Tick at least one course, or choose all current courses. Nothing was saved.",
     "no-parts": "Tick at least one kind of coursework to download. Nothing was saved.",
     "not-connected": "Connect to Canvas before saving choices. Nothing was saved.",
+    "ocr-unavailable": "OCR is not available in this version of BARD, so it stays off.",
 }
 # The Connect page (#132): what it says after an action, keyed by ?done=... (Post/Redirect/Get).
 _CONNECT_NOTES = {
-    "connected": "Connected. BARD checked the token with Canvas and saved it on this computer.",
+    "connected": ("Connected. Canvas accepted your access key, and BARD saved it on this computer. "
+                  "BARD has started counting the files in your courses for the next step."),
+}
+# #132: what the page says after Open folder, keyed by ?folder=...
+_FOLDER_NOTES = {
+    "opened": "Your BARD folder is open in a new window.",
+    "not-opened": "BARD could not open the folder by itself. Its address is shown on this page.",
 }
 # Canvas's own page for making an access token, after the school's address.
 TOKEN_PAGE = "/profile/settings"
 _MODULES_OPEN_LIMIT = 5  # a course with more modules than this starts with them collapsed
+
+
+def open_in_file_manager(folder: Path) -> bool:
+    """#132: show the archive folder in the computer's own file manager (Explorer, Finder, the
+    Linux desktop's). Only the page on this computer calls it, only for its own archive folder,
+    never for a path from the request. True if the file manager was started."""
+    try:
+        if sys.platform == "win32":
+            os.startfile(str(folder))  # type: ignore[attr-defined]  # noqa: S606
+        elif sys.platform == "darwin":
+            subprocess.Popen(["open", str(folder)])  # noqa: S603, S607
+        else:
+            subprocess.Popen(["xdg-open", str(folder)])  # noqa: S603, S607
+    except OSError:
+        return False
+    return True
 
 
 def _path_url(path: str) -> str:
@@ -303,13 +330,16 @@ def _page(template: str, title: str, base: str, active: str = "",
                            active=active, crumbs=crumbs or [], query=search_query, **context)
 
 
-def _total_line(total: bard_setup.StorageTotal) -> str:
-    """S3-14's running total in words: "2 courses: 14 files, 3.1 MB, about 4 min (rough)"."""
+def _total_line(total: bard_setup.StorageTotal, with_count: bool = True) -> str:
+    """S3-14's running total in words: "2 courses: 14 files, 3.1 MB, about 4 min (rough)".
+    Without the count ("14 files, ...") where the words before it already say how many (#132:
+    "3 chosen courses: 3 courses: ..." said it twice)."""
     if total.course_count == 0:
         return "No courses chosen."
     courses = f"{total.course_count} course{'' if total.course_count == 1 else 's'}"
     files = f"{total.file_count} file{'' if total.file_count == 1 else 's'}"
-    line = f"{courses}: {files}, {size_text(total.total_bytes)}"
+    line = f"{courses}: {files}, {size_text(total.total_bytes)}" if with_count else \
+        f"{files}, {size_text(total.total_bytes)}"
     if total.estimated_seconds is not None:
         line += f", {time_text(total.estimated_seconds)} (rough)"
     if not total.complete:
@@ -396,6 +426,10 @@ class WebServer:
         self.idle_check_every = idle_check_every
         self.last_seen = time.monotonic()  # the last heartbeat (or start, or busy moment)
         self.stopped_for_idle = False
+        # #132: when this page last connected to Canvas, so an old "access key stopped working"
+        # banner goes away after a reconnect; and the file-manager opener (tests replace it)
+        self.connected_at: datetime | None = None
+        self.open_folder: Callable[[Path], bool] = open_in_file_manager
         self._httpd: BaseWSGIServer | None = None
         self.app = self._build_app()
 
@@ -412,6 +446,17 @@ class WebServer:
         return ((self.sync_job is not None and self.sync_job.state == RUNNING)
                 or (self.setup_job is not None and self.setup_job.state == SCAN_RUNNING)
                 or (self.download_job is not None and self.download_job.busy()))
+
+    def key_stopped(self) -> bool:
+        """#132: True when this page's last sync or course scan found that Canvas no longer
+        accepts the saved access key, and the user has not connected again since."""
+        sync, scan = self.sync_job, self.setup_job
+        if scan is not None and scan.state == "failed" and scan.message == TOKEN_REJECTED:
+            return True
+        if sync is None or sync.state != "failed" or not sync.message.startswith(TOKEN_REJECTED):
+            return False
+        return (self.connected_at is None or sync.finished_at is None
+                or sync.finished_at > self.connected_at)
 
     def idle_for(self) -> float:
         """Seconds since the last heartbeat. Running work counts as being used."""
@@ -479,6 +524,12 @@ class WebServer:
                                   "every_ms": int(self.heartbeat_every * 1000),
                                   "idle_ms": int(self.idle_timeout * 1000)}}
 
+        @app.context_processor
+        def _key_banner() -> dict[str, object]:
+            # #132: Canvas stopped accepting the saved access key during this page's sync or
+            # scan: every page says so, with the way to fix it, until the user reconnects.
+            return {"key_stopped": self.key_stopped()}
+
         # ---- security guards ----
 
         action_paths = {f"/{secret}{path}" for path in _ACTION_PATHS}
@@ -527,7 +578,46 @@ class WebServer:
                     and not course_folders(storage)):
                 return redirect(f"{base}/setup/welcome", 302)
             courses = all_course_views(storage)
-            return _page("courses.html", "Your courses", base, active="courses", courses=courses)
+            names, synced = _names_and_sync_times()
+            for view in courses:
+                when = synced.get(view.code)
+                if when is not None and (view.last_synced is None or when > view.last_synced):
+                    view.last_synced = when
+            from flask import request as flask_request
+            return _page("courses.html", "Your courses", base, active="courses", courses=courses,
+                         names=names, storage=str(storage),
+                         can_open=self.setup_job is not None, csrf_token=self.csrf_token,
+                         folder_note=_FOLDER_NOTES.get(flask_request.args.get("folder", ""), ""))
+
+        def _names_and_sync_times() -> tuple[dict[str, str], dict[str, datetime]]:
+            """#132: each course's name (the sync saves only its code: the saved course scan and
+            this page's last sync know the names) and, for the courses this page's last sync
+            read, when it finished (a course with only files rewrites nothing on disk when
+            nothing changed, so the folder alone cannot say it was synced)."""
+            names: dict[str, str] = {}
+            if self.setup_job is not None:
+                names.update({row.code: row.name for row in self.setup_job.rows if row.name})
+            synced: dict[str, datetime] = {}
+            sync = self.sync_job
+            if sync is not None and sync.outcome is not None and sync.finished_at is not None:
+                for code, name, _saved, _listed in sync.outcome.courses:
+                    if name:
+                        names[code] = name
+                    synced[code] = sync.finished_at
+            return names, synced
+
+        @app.route(f"{base}/open-folder", methods=["POST"])
+        def open_folder() -> Response:
+            # #132: open the archive folder in the file manager. Only this computer's own page
+            # (local mode, with a user) has it, and it opens only the archive folder itself.
+            from flask import request as flask_request
+            if self.setup_job is None:
+                abort(404)
+            storage.mkdir(parents=True, exist_ok=True)
+            opened = self.open_folder(storage)
+            back = "setup/first-sync" if flask_request.form.get("then") == "first-sync" else ""
+            anchor = "#setup-complete" if back else ""
+            return redirect(f"{base}/{back}?folder={'opened' if opened else 'not-opened'}{anchor}", 303)
 
         @app.route(f"{base}/course/<course_code>")
         def course_view(course_code: str) -> str:
@@ -805,12 +895,13 @@ class WebServer:
                 return _step_page("setup.html", "settings", "Settings")
             choices = job.user.load_choices()
             schedule_worked, schedule_line = self.schedule_result
-            if flask_request.args.get("done") != "schedule":
+            if flask_request.args.get("done") not in ("schedule", "settings-saved"):
                 schedule_worked, schedule_line = True, ""
             assert self.download_job is not None
-            ocr_part = {"status": extras.ocr_status(), "size": extras.SIZES["ocr"],
-                        "total_size": extras.OCR_TOTAL_SIZE, "on": choices.ocr,
-                        "missing": extras.ocr_missing_help(extras.installed_app()),
+            ocr_status = extras.ocr_status()
+            ocr_part = {"status": ocr_status, "size": extras.SIZES["ocr"], "on": choices.ocr,
+                        "available": ocr_status != extras.NO_EXTRA,
+                        "unavailable": extras.ocr_unavailable_text(extras.installed_app()),
                         "read_more": extras.OCR_READ_MORE,
                         "download": self.download_job.snapshot("ocr")}
             return _step_page(
@@ -832,12 +923,30 @@ class WebServer:
             connected = job.user.config_file.exists()
             total = ""
             if job.state == SCAN_DONE:
-                total = _total_line(job.total(choices.courses, choices.past_terms))
+                total = _total_line(job.total(choices.courses, choices.past_terms),
+                                    with_count=choices.courses is None)
+            ocr_status = extras.ocr_status()
+            ocr_now = ("on" if choices.ocr and ocr_status == extras.READY
+                       else "on, but it cannot run until it is downloaded (Settings)" if choices.ocr
+                       else "off")
+            complete = None
+            if sync.state == SYNC_DONE and sync.outcome is not None:
+                names, _ = _names_and_sync_times()
+                complete = {
+                    "saved": sync.outcome.saved,
+                    "courses": [{"code": code, "name": names.get(code, name), "saved": saved,
+                                 "listed": listed}
+                                for code, name, saved, listed in sync.outcome.courses],
+                    "missed": sync.outcome.missed[:20], "more_missed": max(0, len(sync.outcome.missed) - 20),
+                }
+            folder = flask_request.args.get("folder", "")
             return _step_page(
                 "setup_sync.html", "first-sync", "First sync", connected=connected,
                 chosen=_chosen_summary(job, choices), total=total,
                 parts_text=", ".join(label for value, label in _PART_LABELS if value in choices.parts),
-                schedule_now=change_schedule(job.user, "status")[1],
+                schedule_now=change_schedule(job.user, "status")[1], ocr_now=ocr_now,
+                storage=str(storage), complete=complete,
+                folder_note=_FOLDER_NOTES.get(folder, ""),
                 snapshot=sync.snapshot(), running=sync.state == RUNNING,
                 started=_START_MESSAGES.get(flask_request.args.get("started", ""), ""))
 
@@ -911,8 +1020,10 @@ class WebServer:
                     problem = "not-connected"
             if problem:
                 return redirect(f"{base}/setup/{back}?problem={problem}", 303)
-            return redirect(f"{base}/setup/{'settings' if back == 'terms' else 'first-sync'}?done=saved",
-                            303)
+            # #132: Terms' one button is "Next", so it moves on; Settings stays (only Next moves)
+            if back == "terms":
+                return redirect(f"{base}/setup/settings?done=saved", 303)
+            return redirect(f"{base}/setup/settings?done=settings-saved", 303)
 
         @app.route(f"{base}/setup/save", methods=["POST"])
         def setup_save() -> Response:
@@ -968,6 +1079,8 @@ class WebServer:
             job = _setup_job()
             kind = _kind(flask_request.form.get("kind", ""), extras.SWITCHES)
             turn_on = flask_request.form.get("on", "") == "1"
+            if turn_on and extras.ocr_status() == extras.NO_EXTRA:
+                abort(409)  # #132: it could never run here; turning it off always works
             choices = job.user.load_choices()
             choices.ocr = turn_on
             try:
@@ -975,6 +1088,42 @@ class WebServer:
             except ValueError:
                 return redirect(f"{base}/setup/settings?problem=not-connected", 303)
             return redirect(f"{base}/setup/settings?done={kind}-{'on' if turn_on else 'off'}#{kind}", 303)
+
+        @app.route(f"{base}/setup/settings", methods=["POST"])
+        def setup_settings_save() -> Response:
+            # #132: the Settings step's one Save: what to download, automatic sync and OCR's
+            # on/off together. It stays on Settings and says "Saved"; only Next moves on.
+            from flask import request as flask_request
+            job = _setup_job()
+            form = flask_request.form
+            parts = set(form.getlist("part")) & bard_setup.SYNC_PARTS
+            every = form.get("every", "")
+            if every not in {value for value, _ in _SCHEDULES}:
+                abort(400)
+            if not parts:
+                return redirect(f"{base}/setup/settings?problem=no-parts", 303)
+            saved = job.user.load_choices()
+            want_ocr = form.get("ocr") == "on"
+            problem = ""
+            if want_ocr and not saved.ocr and extras.ocr_status() == extras.NO_EXTRA:
+                want_ocr, problem = False, "ocr-unavailable"
+            try:
+                job.user.save_choices(bard_setup.SyncChoices(
+                    courses=saved.courses, parts=parts, schedule=saved.schedule, ocr=want_ocr,
+                    past_terms=saved.past_terms))
+            except ValueError:
+                return redirect(f"{base}/setup/settings?problem=not-connected", 303)
+            # Only a changed schedule goes to the computer's scheduler (it rewrites an entry).
+            self.schedule_result = (True, "")
+            if every != saved.schedule:
+                if every != "off" and job.user.load_connection() is None:
+                    self.schedule_result = (False, SETUP_NOT_CONNECTED)
+                else:
+                    self.schedule_result = change_schedule(job.user, every)
+            if form.get("then") == "next" and self.schedule_result[0] and not problem:
+                return redirect(f"{base}/setup/first-sync", 303)
+            query = f"done=settings-saved{'&problem=' + problem if problem else ''}"
+            return redirect(f"{base}/setup/settings?{query}", 303)
 
         @app.route(f"{base}/setup/schedule", methods=["POST"])
         def setup_schedule() -> Response:
@@ -1019,6 +1168,7 @@ class WebServer:
                 "connect.html", "Connect to Canvas", base, active="setup", crumbs=crumbs,
                 csrf_token=self.csrf_token, account=account, steps=steps, step="connect",
                 url=url or (account[0] if account else ""), token_page=TOKEN_PAGE,
+                meaning=_meaning_state(),
                 note=_CONNECT_NOTES.get(flask_request.args.get("done", ""), ""),
                 problem=problem or [], result_lines=lines, result_worked=worked), status
 
@@ -1044,10 +1194,13 @@ class WebServer:
             assert self.setup_job is not None
             if self.setup_job.state != SCAN_DONE:
                 self.setup_job.start()
-            # #132: and the search-by-meaning model, so it is ready for the first sync
+            # #132: and the search-by-meaning model, so it is ready for the first sync (the
+            # Connect page shows it downloading, with what it is for)
             assert self.download_job is not None
             self.download_job.start_meaning_if_missing()
-            return redirect(f"{base}/setup/terms?done=connected", 303)
+            self.connected_at = datetime.now(timezone.utc)
+            # #132: stay here, saying who is connected; only Next moves on
+            return redirect(f"{base}/setup/connect?done=connected", 303)
 
         @app.route(f"{base}/disconnect", methods=["POST"])
         def disconnect_now() -> Response | tuple[str, int]:

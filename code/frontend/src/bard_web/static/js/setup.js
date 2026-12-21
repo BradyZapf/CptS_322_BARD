@@ -50,34 +50,44 @@
   var courseBoxesOf = function (term) {
     return form.querySelectorAll('input[name="course"][data-term="' + term + '"]');
   };
-  var showTerms = function (all) {
+  var showTerms = function () {
     termBoxes.forEach(function (termBox) {
       var courses = Array.prototype.slice.call(courseBoxesOf(termBox.getAttribute('data-term')));
       var ticked = courses.filter(function (box) { return box.checked; }).length;
       termBox.checked = courses.length > 0 && ticked === courses.length;
       termBox.indeterminate = ticked > 0 && ticked < courses.length;
-      termBox.disabled = all;
     });
+  };
+  // #132: the boxes are never greyed out. Ticking or unticking one means "only what I tick",
+  // so it chooses that option by itself and says so (a greyed box that ignores clicks did not).
+  var chosenRadio = document.getElementById('scope-chosen');
+  var scopeNote = document.getElementById('scope-note');
+  var chooseTicked = function () {
+    if (chosenRadio && !chosenRadio.checked) {
+      chosenRadio.checked = true;
+      if (scopeNote) { scopeNote.textContent = 'Switched to "Only the terms and courses I tick below".'; }
+    }
   };
   termBoxes.forEach(function (termBox) {
     termBox.addEventListener('change', function () {
       courseBoxesOf(termBox.getAttribute('data-term')).forEach(function (box) {
         box.checked = termBox.checked;
       });
+      chooseTicked();
     });
   });
+  boxes.forEach(function (box) { box.addEventListener('change', chooseTicked); });
 
   var refresh = function () {
     var chosen = form.querySelector('input[name="scope"]:checked');
     var all = !chosen || chosen.value === 'all';
     var query = ['scope=' + (all ? 'all' : 'chosen')];
     boxes.forEach(function (box) {
-      box.disabled = all;
       if (box.checked) { query.push('course=' + encodeURIComponent(box.value)); }
     });
     var pastTerms = form.querySelector('input[name="past_terms"]');
     if (pastTerms && pastTerms.checked) { query.push('past_terms=on'); }
-    showTerms(all);
+    showTerms();
     fetch(totalUrl + '?' + query.join('&'), { cache: 'no-store' })
       .then(function (r) { return r.json(); })
       .then(function (data) { totalEl.textContent = data.total; })

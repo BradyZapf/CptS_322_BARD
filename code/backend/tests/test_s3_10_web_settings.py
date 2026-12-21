@@ -95,20 +95,23 @@ def test_ocr_is_off_by_default_and_labelled_not_for_laptops(user, status):
     page = _settings(server, client)
     assert '<strong id="ocr-now">off</strong>' in page
     assert ocr.LAPTOP_WARNING in page
-    assert "Turn on" in _ocr_part(page)
+    part = _ocr_part(page)
+    # #132: an on/off box inside the page's one form, unticked, saved with the page's Save
+    assert 'id="ocr-on" type="checkbox" name="ocr" value="on">' in part
 
 
 def test_the_ocr_section_explains_why_when_the_cost_and_that_it_is_experimental(user, status):
     server, client = _server(user)
     part = " ".join(_ocr_part(_settings(server, client)).split())
-    assert "experimental" in part
-    # why: scans and photos are invisible to search and to the AI tool without it
-    assert "scanned PDFs" in part and "photos of" in part
-    assert "never show up when you search" in part and "your AI tool" in part
+    assert "optional" in part and "Most people skip it." in part
+    # why: scans and photos are invisible to search without it
+    assert "scanned readings" in part and "photos of notes" in part
+    assert "cannot search inside them" in part
     # when: lots of scans, a desktop or always-on computer
     assert "lots of scans" in part and "desktop or a computer that stays on" in part
-    # the cost: the download, slow and CPU-heavy, hours on a laptop
-    assert f"{extras.OCR_TOTAL_SIZE} in all" in part and extras.OCR_TOTAL_SIZE == "about 2.5 GB"
+    # the cost: ONE size (#132: the page said 1.7 GB on the button and 2.5 GB in the text)
+    assert f"a one-time download of {ocr.MODEL_DOWNLOAD_SIZE}" in part
+    assert "2.5 GB" not in part and "your AI tool" not in part
     assert "20 to 45 seconds a page" in part and "laptop" in part and "can take hours" in part
     assert "Still experimental:" in part
 
@@ -131,37 +134,61 @@ def test_each_download_shows_its_size_before_downloading(user, status):
     server, client = _server(user)
     page = _settings(server, client)
     assert f"Download ({ocr.MODEL_DOWNLOAD_SIZE})" in page and ocr.MODEL_DOWNLOAD_SIZE == "about 1.7 GB"
+    assert 'form="ocr-download"' in page  # its own small form, not the page's Save
     assert "Downloading does not turn it on." in page
 
 
-def test_without_the_python_extra_the_page_explains_and_offers_no_download(user, status):
+_TERMINAL_WORDS = ("pip", "python", "venv", "terminal", "bard-launch", "bard ocr", "PATH",
+                   "Download ZIP", "PyTorch")
+
+
+@pytest.mark.parametrize("app", [True, False])
+def test_where_ocr_cannot_run_it_is_one_sentence_with_read_more_and_nothing_to_click(
+        user, status, monkeypatch, app):
+    # #132: in the installed app (sys.frozen) OCR's packages are never there; a Python install
+    # may lack them too. Either way: one plain sentence, Read more, no download, no switch, and
+    # never terminal steps on the page.
     status["ocr"] = extras.NO_EXTRA
+    if app:
+        monkeypatch.setattr(extras.sys, "frozen", True, raising=False)
     server, client = _server(user)
     said: list[str] = []
     _fake_downloads(server, said)
-    ocr_part = _ocr_part(_settings(server, client))
-    assert "This Python install of BARD is missing OCR" in ocr_part
-    assert "pip install -e &#34;.[ocr]&#34;" in ocr_part
-    assert "Download (" not in ocr_part
+    part = " ".join(_ocr_part(_settings(server, client)).split())
+    assert extras.ocr_unavailable_text(app) in part
+    if app:
+        assert "not available in this version of BARD yet" in part
+    assert ">Read more</a>" in part
+    for word in _TERMINAL_WORDS:
+        assert word not in part, word
+    assert "Download (" not in part and 'name="ocr"' not in part and "<ol>" not in part
     assert _post(server, client, "setup/download", {"kind": "ocr"}).status_code == 409
     assert "ocr" not in said
 
 
-def test_the_installed_app_says_step_by_step_how_to_get_ocr(user, status, monkeypatch):
-    # In the installer's app OCR's packages are never there (PyInstaller sets sys.frozen):
-    # the page says honestly that the app cannot run it and how to use the Python version.
+def test_ocr_cannot_be_turned_on_where_it_cannot_run(user, status):
+    # #132: "Turn on" in the installed app used to work, and every sync then reported pip steps.
     status["ocr"] = extras.NO_EXTRA
-    monkeypatch.setattr(extras.sys, "frozen", True, raising=False)
     server, client = _server(user)
-    part = " ".join(_ocr_part(_settings(server, client)).split())
-    assert "The installed BARD app cannot run OCR" in part
-    for step in ("Python 3.11, 3.12 or 3.13", "Download ZIP", "python -m venv .venv",
-                 "download.pytorch.org/whl/cpu", "pip install &#34;.[ocr]&#34;", "bard-launch",
-                 "save the schedule there again"):
-        assert step in part
-    steps = part.split('class="status-reason ocr-missing"', 1)[1].split("</div>", 1)[0]
-    assert steps.count("<li>") == len(extras.ocr_missing_help(True)["steps"])
-    assert "Download (" not in part
+    assert _post(server, client, "setup/feature", {"kind": "ocr", "on": "1"}).status_code == 409
+    resp = _post(server, client, "setup/settings", {"part": ["files"], "every": "off", "ocr": "on"})
+    assert resp.status_code == 303 and "problem=ocr-unavailable" in resp.headers["Location"]
+    assert user.load_choices().ocr is False
+    assert "OCR is not available in this version of BARD" in _settings(
+        server, client, "?done=settings-saved&problem=ocr-unavailable")
+
+
+def test_ocr_saved_as_on_where_it_cannot_run_can_still_be_turned_off(user, status):
+    status["ocr"] = extras.NO_EXTRA
+    choices = user.load_choices()
+    choices.ocr = True
+    user.save_choices(choices)
+    server, client = _server(user)
+    part = _ocr_part(_settings(server, client))
+    assert 'name="ocr" value="on" checked' in part and "untick and save to turn it off" in part
+    _post(server, client, "setup/settings", {"part": ["files"], "every": "off"})
+    assert user.load_choices().ocr is False
+    assert _post(server, client, "setup/feature", {"kind": "ocr", "on": "0"}).status_code == 303
 
 
 def test_a_ready_ocr_model_says_so(user, status):
@@ -224,7 +251,8 @@ def test_one_download_of_each_at_a_time(user):
 def test_the_page_uses_the_commands_own_download_functions(monkeypatch):
     # Wiring: the OCR download is `bard ocr download`'s function; the meaning one is semantic's.
     calls: list[str] = []
-    monkeypatch.setattr(ocr, "download_and_check", lambda say: calls.append("ocr") or 0)
+    monkeypatch.setattr(ocr, "download_and_check",
+                        lambda say, again: calls.append("ocr") or 0)
     monkeypatch.setattr(semantic, "download_model", lambda: calls.append("meaning") or Path("/m"))
     job = extras.DownloadJob()
     for kind in extras.KINDS:
@@ -324,11 +352,13 @@ def test_the_line_shows_the_download_running_with_its_progress(user, status):
         assert reported.wait(WAIT)
         part = " ".join(_meaning_part(_settings(server, client)).split())
         assert 'data-state="running"' in _settings(server, client)
-        assert "Search by meaning: downloading its model (about 67 MB)" in part
+        # #132: it says what it is the moment it starts, not just "downloading its model"
+        assert "Search by meaning: BARD is downloading a small helper (about 67 MB, once)" in part
+        assert 'searching "late work" also finds "extension policy"' in part
         assert "23 of about 67 MB" in part
         assert "uses keyword search; the next one adds meaning" in part
         first_sync = client.get(f"/{server.secret}/setup/first-sync").data.decode()
-        assert "Search by meaning: downloading" in first_sync and "js/settings.js" in first_sync
+        assert "Search by meaning: BARD is downloading" in first_sync and "js/settings.js" in first_sync
         snap = client.get(f"/{server.secret}/setup/download/status?kind=meaning").get_json()
         assert snap["progress"] == "23 of about 67 MB"
     finally:
@@ -368,8 +398,10 @@ def test_the_real_meaning_download_reports_progress_and_a_failure_plainly(monkey
     monkeypatch.setattr(semantic, "download_model", slow_then_fail)
     assert extras._download_meaning(lines.append, progress.append, every=0.05) is False
     assert "23 of about 67 MB" in progress
-    assert lines[-1] == ("The download failed (ConnectionError). Check the internet connection "
-                         "and try again.")
+    # #132: plain words and what to click, no exception names
+    assert lines[-1] == ("The download stopped. Check the internet connection, then click Retry "
+                         "download; syncs and search for your exact words work meanwhile.")
+    assert "ConnectionError" not in " ".join(lines) and "internal detail" not in " ".join(lines)
 
 
 def test_sync_uses_search_by_meaning_with_no_setting(tmp_path):

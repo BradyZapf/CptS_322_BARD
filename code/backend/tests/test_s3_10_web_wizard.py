@@ -156,15 +156,19 @@ def test_the_setup_tab_shows_each_step_and_what_is_set_now(user):
 # ------------------------------------------------------------------ Terms: scan once, saved
 
 
-def test_connecting_starts_the_course_scan_and_lands_on_terms(user):
+def test_connecting_starts_the_course_scan_and_stays_on_connect_until_next(user):
+    # #132: no jumping ahead. Connect stays on Connect, says who is connected, and only its
+    # Next button goes to Terms; the scan for Terms runs meanwhile.
     with FakeCanvas() as fc:
         _canvas(fc)
         server, client = _server(user)
         resp = _post(server, client, "connect", {"url": URL, "token": TOKEN})
-        assert resp.headers["Location"].endswith("/setup/terms?done=connected")
+        assert resp.headers["Location"].endswith("/setup/connect?done=connected")
         assert server.setup_job.wait(WAIT)
-    page = _get(server, client, "setup/terms?done=connected")
-    assert "Connected. BARD is looking at your courses now" in page
+    page = _get(server, client, "setup/connect?done=connected")
+    assert "as <strong>Pat Student</strong>" in page
+    assert "BARD has started counting the files in your courses" in page
+    assert f'href="/{server.secret}/setup/terms">Next: choose terms' in page
     assert server.setup_job.state == "done"
 
 
@@ -283,29 +287,40 @@ def test_settings_saves_the_parts_and_keeps_the_courses_and_schedule(user):
         _post(server, client, "setup/save", {"scope": "chosen", "course": ["1002"]})
         _post(server, client, "setup/schedule", {"every": "weekly"})
     resp = _post(server, client, "setup/parts", {"part": ["files"]})
-    assert resp.headers["Location"].endswith("/setup/first-sync?done=saved")
+    # #132: saving stays on Settings (it used to jump to First sync)
+    assert resp.headers["Location"].endswith("/setup/settings?done=settings-saved")
     choices = user.load_choices()
     assert (choices.courses, choices.parts, choices.schedule) == ([1002], {"files"}, "weekly")
-    page = _get(server, client, "setup/settings")
+    page = _get(server, client, "setup/settings?done=settings-saved")
     assert 'value="files" checked' in page and 'value="pages">' in page
-    assert f'href="/{server.secret}/setup/first-sync">Next: first sync' in page
+    assert "Saved." in page
+    # the only way on is the button that saves first
+    assert 'form="settings-form" name="then" value="next"' in page
+    assert f'href="/{server.secret}/setup/first-sync">Next: first sync' not in page
 
 
-def test_first_sync_shows_a_summary_then_syncs_and_leads_to_the_course_list(user):
+def test_first_sync_shows_a_summary_then_syncs_and_stays_with_setup_complete(user):
     with FakeCanvas() as fc:
         server, client = _connected_and_scanned(fc, user)
         _post(server, client, "setup/save", {"scope": "chosen", "course": ["1002"]})
         page = _get(server, client, "setup/first-sync")
-        assert "1 chosen course: 1 course: 2 files," in page
+        # #132: the count is said once, not "1 chosen course: 1 course: 2 files"
+        assert "1 chosen course: 2 files," in page and "1 course:" not in page
         assert "Pat Student" in page and 'name="then" value="first-sync"' in page
-        assert f'data-done-url="/{server.secret}/"' in page
+        assert str(user.storage_path) in page  # where the files go
+        assert "Setup complete" not in page
+        # it reloads itself, never opens another page
+        assert f'data-reload-when-done="/{server.secret}/setup/first-sync?finished=1#setup-complete"' in page
+        assert "data-done-url" not in page
         resp = _post(server, client, "sync", {"then": "first-sync"})
         assert resp.headers["Location"].endswith("/setup/first-sync?started=started")
         assert server.sync_job.wait(WAIT)
     assert (user.storage_path / "FAKE-202").is_dir() and not (user.storage_path / "FAKE-101").exists()
-    page = _get(server, client, "setup/first-sync")
-    assert f'Finished. <a href="/{server.secret}/">See your courses</a>' in page
-    assert "Coverage" in page
+    page = _get(server, client, "setup/first-sync?finished=1")
+    complete = page.split('id="setup-complete"', 1)[1].split("</section>", 1)[0]
+    assert "Setup complete" in complete and str(user.storage_path) in complete
+    assert "FAKE-202" in complete and "Open folder" in complete
+    assert f'href="/{server.secret}/">See my courses' in complete
     assert "Done: your courses are on this computer." in _get(server, client, "setup")
 
 
@@ -317,10 +332,13 @@ def test_a_sync_from_the_sync_tab_still_goes_to_the_sync_tab(user):
         assert server.sync_job.wait(WAIT)
 
 
-def test_the_sync_script_opens_the_courses_only_where_asked():
+def test_the_sync_script_never_opens_another_page_by_itself():
+    # #132: the finished first sync stays on its step: the script only reloads that step (the
+    # address the page gives it), never the course list, and only where asked.
     js = (Path(__file__).resolve().parents[2] / "frontend" / "src" / "bard_web" / "static" / "js"
           / "sync.js").read_text(encoding="utf-8")
-    assert "data-done-url" in js and "snapshot.state === 'done'" in js
+    assert "data-reload-when-done" in js and "snapshot.state === 'done'" in js
+    assert "data-done-url" not in js and "setTimeout(function () { window.location" not in js
 
 
 def test_no_wizard_page_contains_the_token(user):

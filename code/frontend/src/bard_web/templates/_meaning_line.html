@@ -1,5 +1,5 @@
-{# #132: search by meaning is always on and has no setting: one quiet line saying whether its
-   model is ready. The model downloads by itself once the user has connected; a failed download
+{# #132: search by meaning is always on and has no setting: one quiet line saying what it is
+   (so a download never starts unexplained) and whether its model is ready. The model downloads by itself once the user has connected; a failed download
    gets a retry, and syncs still work meanwhile (keyword search). settings.js follows a running
    download and reloads when it ends. #}
 {% if meaning %}
@@ -7,9 +7,10 @@
      data-status-url="{{ base }}/setup/download/status?kind=meaning">
   <p class="muted download-state" role="status" aria-live="polite">
   {%- if meaning.state == "ready" -%}
-    Search by meaning: ready.
+    Search by meaning: ready. Searching "late work" also finds "extension policy".
   {%- elif meaning.state == "downloading" -%}
-    Search by meaning: downloading its model ({{ meaning.size }})<span class="download-line">{% if meaning.download.progress %}, {{ meaning.download.progress }}{% endif %}</span>.
+    Search by meaning: BARD is downloading a small helper ({{ meaning.size }}, once) so that
+    searching "late work" also finds "extension policy"<span class="download-line">{% if meaning.download.progress %}, {{ meaning.download.progress }}{% endif %}</span>.
     A sync before it finishes uses keyword search; the next one adds meaning.
   {%- elif meaning.state == "no-extra" -%}
     Search by meaning: not available. {{ meaning.missing }}

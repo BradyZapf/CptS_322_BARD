@@ -30,6 +30,11 @@
     </form>
   </div>
 </header>
+{% if key_stopped %}
+<p class="key-banner" role="alert">Your Canvas access key stopped working: it expired or was
+deleted in Canvas. BARD cannot sync until you <a href="{{ base }}/setup/connect">make a new one
+and connect again</a>. Everything already saved stays.</p>
+{% endif %}
 <main id="main" tabindex="-1">
 {% if crumbs %}
   <nav class="breadcrumb" aria-label="Breadcrumb">

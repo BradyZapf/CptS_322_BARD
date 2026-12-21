@@ -7,14 +7,17 @@
     if (box.getAttribute('data-state') !== 'running') { return; }
     var url = box.getAttribute('data-status-url');
     var log = box.querySelector('.download-log');  // OCR: every line it said
-    var line = box.querySelector('.download-line');  // search by meaning: "23 of about 67 MB"
+    // "23 of about 67 MB, about 1 min left": both downloads count the bytes on disk (#132)
+    var line = box.querySelector('.download-line');
+    var prefix = line ? (line.getAttribute('data-prefix') || ', ') : '';
+    var empty = line ? (line.getAttribute('data-empty') || '') : '';
     var stateEl = box.querySelector('.download-state');
     var poll = function () {
       fetch(url, { cache: 'no-store' })
         .then(function (r) { return r.json(); })
         .then(function (snapshot) {
           if (log) { log.textContent = snapshot.lines.join('\n'); }
-          if (line) { line.textContent = snapshot.progress ? ', ' + snapshot.progress : ''; }
+          if (line) { line.textContent = snapshot.progress ? prefix + snapshot.progress : empty; }
           if (snapshot.state === 'running') {
             setTimeout(poll, 1000);
           } else {

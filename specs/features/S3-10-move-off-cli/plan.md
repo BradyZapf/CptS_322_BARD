@@ -26,6 +26,25 @@ every later action reuses. No new dependency, no Canvas write, no change to what
 - `features/using_bard_without_a_terminal.feature` (new, the issue's Gherkin as written),
   `docs/TraceabilityMatrix.md` (one row), `specs/features/S3-10-move-off-cli/`.
 
+## #132 fixes: everything is expected (R9)
+
+- `server.py`: Connect stays on Connect; `/setup/settings` (one Save for the Settings step);
+  `/open-folder` and `open_in_file_manager`; the First sync "Setup complete" summary; course
+  names and this page's sync times on the course list; the access-key banner (`key_stopped`);
+  OCR cannot be turned on where it cannot run.
+- `sync_job.py`: the progress bar's numbers, read from the sync's own progress lines.
+- `extras.py`: OCR download progress in MB with the time left, one-sentence "not available"
+  text instead of terminal steps. `ocr.py`: `MODEL_DOWNLOAD_MB`, `download_and_check(again=...)`.
+  `cli.py`: `SyncOutcome.courses`/`missed`, `REJECTED_REASONS`.
+- `launcher.py`: the same port and secret every launch (`address_file`, `stable_address`).
+- Templates `connect.html`, `setup_terms.html`, `setup_settings.html`, `setup_sync.html`,
+  `sync.html`, `courses.html`, `base.html`, `_meaning_line.html`; scripts `connect.js`,
+  `setup.js`, `settings.js`, `sync.js`, `heartbeat.js`; `style.css`.
+- `deploy/demo_first_setup.py`: `paced()` and realistic pretend download sizes (demo only).
+- `.github/workflows/installers.yml`: an Intel macOS build. README.md: the new wording.
+- `code/backend/tests/test_s3_10_setup_fixes.py` (new); the S3-10 web tests that asserted a
+  jump or the old OCR steps now assert the new behaviour.
+
 ## Implementation choices
 
 - **Why POST and a CSRF token, not a GET link.** GET must be safe: a browser prefetch or link

@@ -105,9 +105,9 @@ The issue suggests splitting the story. Each slice is one pull request on top of
 - The Setup page says whether BARD is connected, to which Canvas and as whom (the name Canvas
   gave at connect time, saved beside the token; never the token), and links to a Connect page.
   Nothing on the page tells the user to run a command.
-- Connect: the school's Canvas address, a "Get my token" link that opens
+- Connect: the school's Canvas address, a "Get my access key" link that opens
   `<address>/profile/settings` in a new tab, three short steps, and the token in a password
-  box. It goes through `cli.check_and_save_token`, the function `bard connect` uses: the address
+  box (R9 says how the page words it). It goes through `cli.check_and_save_token`, the function `bard connect` uses: the address
   is cut down to `https://host` (a bare host name gets https; anything else is refused before
   Canvas is asked), the token is saved only after Canvas accepts it, a failed replace keeps the
   old token, and "could not reach Canvas" (ConnectionError, Timeout) and "did not answer like
@@ -133,7 +133,8 @@ The issue suggests splitting the story. Each slice is one pull request on top of
 - The first visit to the course list on the user's own page, when not connected and nothing is
   downloaded yet, opens the wizard's Welcome step. A user who disconnected but has an archive
   keeps the course list; the public demo never redirects.
-- Connecting starts the course scan when none is saved, and lands on Terms.
+- Connecting starts the course scan when none is saved and stays on Connect, saying who is
+  connected, with a Next button to Terms (R9).
 - Terms: the scan (R3) is **saved** in the archive folder (`.setup-scan.json`, owner-only, no
   token) and loaded when the page starts, so the user scans once; later visits, even after a
   restart, show the saved terms and courses with when they were scanned and a Rescan button,
@@ -144,11 +145,13 @@ The issue suggests splitting the story. Each slice is one pull request on top of
   the dated ones and "No term" last. Each term shows its course count, files and size, is marked
   Current when it has current courses, and has a box that ticks or unticks all its courses
   (script; without it, tick courses one by one); the courses are behind "Show the courses".
-- Save on Terms saves only the courses (`/setup/save`); Settings saves only the parts
-  (`/setup/parts`) and the schedule. Each keeps the rest of the saved choices.
-- First sync: a summary (Canvas account, courses with the running total, parts, automatic sync)
-  with links back to each step, Start sync (the same job as the Sync tab), live progress, and
-  when it finishes the page opens the course list (without a script, a link appears).
+- Save on Terms saves only the courses (`/setup/save`); Settings saves the parts, the schedule
+  and OCR's on/off with one Save (`/setup/settings`, R9). Each keeps the rest of the saved
+  choices. (`/setup/parts`, `/setup/schedule` and `/setup/feature` still answer, and stay on
+  Settings, but the page no longer uses them.)
+- First sync: a summary (Canvas account, courses with the running total, parts, OCR, automatic
+  sync, the folder it saves to) with links back to each step, Start sync (the same job as the
+  Sync tab), a progress bar, and when it finishes the step stays with "Setup complete" (R9).
 - A course chosen one by one from a past term is really synced: with chosen courses, sync looks
   them up among all of Canvas's courses (S3-14 change). "All my current courses" is unchanged.
 - Terms asks one question, "Download all your past terms too? (one time)" (a box, off until
@@ -173,20 +176,23 @@ The issue suggests splitting the story. Each slice is one pull request on top of
   search finds the exact words until it is downloaded, shows why, and offers **Retry download**
   (a failure is not retried by itself). The First sync step shows the same line.
 - **OCR**, written for a student who is not technical: why it is valuable (scans and photos of
-  notes and slides become searchable; otherwise they are invisible to search and to their AI
-  tool), when to consider it (lots of scans; a desktop or always-on computer), the cost (about
-  2.5 GB in all, slow and CPU-heavy, a big first sync can take hours on a laptop), that it is
-  still experimental, and a **Read more** link to the README's "Reading scanned files (OCR)"
+  notes and slides become searchable; otherwise search cannot see inside them; most people
+  skip it), and, folded under "Is it worth it for me?", when to consider it (lots of scans; a
+  desktop or always-on computer), the cost (one size: a one-time download of about 1.7 GB; slow
+  and CPU-heavy, a big first sync can take hours on a laptop), that it is still experimental, and a **Read more** link to the README's "Reading scanned files (OCR)"
   section on GitHub. Then two separate halves:
-  - **Download:** a button that says the size first (about 1.7 GB) and runs `bard ocr
-    download`'s own function (`ocr.download_and_check`) in the background, with live progress
+  - **Download:** a button that says the size first (about 1.7 GB, the one size the page gives)
+    and runs `bard ocr download`'s own function (`ocr.download_and_check`) in the background,
+    with live progress in MB and the time left (bytes in the Hugging Face cache, like search by
+    meaning's), and a failure that says to click Download again, never a command
     (`static/js/settings.js`, text only).
   - **On/off:** a saved setting, off by default and labelled "not recommended on laptops"
     (`ocr.LAPTOP_WARNING`). Downloading never turns it on.
-  - Without OCR's Python packages there is no download button (409 if forced). Instead the
-    page says step by step what to do: in the installed app (`sys.frozen`), that the app
-    cannot run OCR and how to run the Python version of BARD with `.[ocr]` on the same archive;
-    in a Python install, the pip commands.
+  - Without OCR's Python packages (always so in the installed app, `sys.frozen`) there is no
+    download button and no on/off box (409 if either is forced; a saved "on" can still be
+    turned off). The page says in one sentence that reading scanned files is not available in
+    this version (or, in a Python install, this copy) of BARD, with a Read more link. It never
+    shows terminal or pip steps (#132 walkthrough).
 - OCR's off reason (`ocr.OCR_OFF_HINT`) names the Setup page's Settings step first, and the
   commands second.
 - `bard setup` keeps the saved schedule and OCR setting when it saves.
@@ -200,12 +206,19 @@ The issue suggests splitting the story. Each slice is one pull request on top of
   port, process id, the address's secret part, archive), owner-only, and trusted only when its
   health address answers with this archive. A stale, damaged or other-archive file is
   replaced. The file is removed when the page stops.
+- The same address every launch (#132), so a bookmark works whenever BARD runs: the port and
+  secret are kept in `web-address-<archive hash>.json` beside the config (owner-only, kept when
+  the page stops) and reused; a port taken by another program gets a free one and keeps the
+  secret. A missing or damaged file gets a new secret.
 - Idle shutdown, only for a page the launcher started (`bard-web` and the public demo never
   stop by themselves): every open page sends a heartbeat every 30 s while there was mouse,
   keyboard, touch or scroll activity in the last 5 minutes (`static/js/heartbeat.js`); the
   server stops when no heartbeat came for 5 minutes. So closing every BARD tab, or leaving them
   untouched, stops it. It never stops while a sync, a scan or a model download runs, and that
-  work counts as activity. The timings are WebServer arguments, so tests use fractions of a
+  work counts as activity. A page left open checks as soon as someone uses it again, and if
+  BARD has stopped (two checks with no answer) it covers itself with "BARD has closed": it
+  closed after 5 minutes without use, open it again from the shortcut (#132), instead of the
+  browser's "This site can't be reached" on the next click. The timings are WebServer arguments, so tests use fractions of a
   second.
 - A windowed app has no console: the launcher then writes Flask's log to `web.log` beside the
   config.
@@ -224,7 +237,9 @@ The issue suggests splitting the story. Each slice is one pull request on top of
   them away and keeps the archive and settings. Built and smoke-tested locally.
 - Windows: `BARD-setup.exe` (Inno Setup, `packaging/windows/bard.iss`), per user, no
   administrator prompt, Start menu entry and desktop shortcut. macOS: `BARD.dmg` holding
-  `BARD.app` (`packaging/macos/build_dmg.sh`). Both are built only by
+  `BARD.app` (`packaging/macos/build_dmg.sh`), built twice: for Apple chips (`macos-latest`,
+  artifact `BARD-macOS-apple-chip`) and for Intel Macs (`macos-15-intel`, artifact
+  `BARD-macOS-intel`; GitHub retired `macos-13`). Both are built only by
   `.github/workflows/installers.yml` (on a `v*` tag or by hand), which also builds and
   smoke-tests Linux and uploads all three. Unsigned: README.md explains the SmartScreen and
   Gatekeeper warnings.
@@ -232,6 +247,52 @@ The issue suggests splitting the story. Each slice is one pull request on top of
   `python -m bard` (`~/BARD`, or `BARD_HOME`/`BARD_CONFIG` if set); given a command it runs
   it, so automatic sync is scheduled as `BARD sync --quiet` (`schedule.sync_arguments`).
 - A kill or logging out (SIGTERM) stops the page like Ctrl-C, so its state file is removed.
+
+### R9: Everything is expected (#132, Ryan's try and the first-time student walkthrough)
+
+No step moves on by itself, and nothing happens out of nowhere without visible feedback.
+
+- **Connect** stays on Connect after a good key: "Connected to <address> as <name>", a note that
+  the course count has started, and Next: choose terms. The page calls the token an **access
+  key** ("token", Canvas's word, said once), says that anyone with it can see everything the
+  student can see in Canvas and that BARD only reads, suggests an expiry date (BARD says when it
+  stops working), says to paste any Canvas link from the browser (the address is cut down to its
+  first part; the script shows "BARD will use: ..."), and has "I don't see + New Access Token"
+  help (the school turned keys off). "Get my access key" with no address says to paste it first
+  and focuses the box instead of doing nothing. A rejected key gets the likely reasons
+  (`cli.REJECTED_REASONS`: partly copied, expired or deleted, keys turned off), the same in the
+  CLI. "Show the key" shows the pasted key.
+- **Search by meaning's download** says what it is when it starts (on Connect, Settings and
+  First sync): a small helper, about 67 MB, once, so "late work" also finds "extension
+  policy". A failure says what to click, never an exception name.
+- **Terms**: the course and term boxes are never greyed out; ticking one chooses "Only the terms
+  and courses I tick" and says so. With the choices form there is one way forward, "Save and
+  continue: settings", which saves first; no link leaves without saving.
+- **Settings**: one form, one **Save** (stays on Settings with "Saved") and **Save and continue:
+  first sync** (saves, then moves on). A schedule is sent to the computer's scheduler only
+  when it changed. Nothing to download -> nothing saved. OCR cannot be turned on where it cannot
+  run (R6).
+- **First sync**: a progress bar (courses and files done of the total, then "Making your files
+  searchable"), read from the sync's own progress lines; the raw log is under Details. When it
+  finishes, the step reloads itself once and stays: "Setup complete", the folder it saved to,
+  each course (name and code) with what was saved now and what Canvas listed, what it could not
+  get (or "Nothing was blocked or skipped"), OCR and automatic sync, **Open folder** and **See
+  my courses**. It never opens another page by itself. The summary says a count once ("1 chosen
+  course: 2 files", not "1 chosen course: 1 course: 2 files") and lists OCR and "Saving to".
+- **Open folder** (POST `/<secret>/open-folder`, CSRF like every action, only on this computer's
+  own page; 404 on the public demo) opens the archive folder, never a path from the request,
+  in the OS file manager (`os.startfile`, `open`, `xdg-open`, the folder as one argument); a
+  failure says so. The course list has it too, with the folder's path.
+- **Course list**: each course's name with its code (names from the saved scan and this page's
+  last sync), and "Last synced" from this page's last sync for courses it read, so a course with
+  only files is not "unknown" right after it was synced.
+- **Access key stopped working**: when this page's sync or scan finds Canvas no longer accepts
+  the saved key, every page shows a banner with a link to make a new one and connect again,
+  until the user reconnects.
+- **Demo** (`deploy/demo_first_setup.py` only): the fake Canvas answers 0.6 s slower per
+  request while a sync runs (`--delay`), so the demo's first sync takes about 15 to 20 seconds
+  and the bar visibly fills; its pretend downloads count up to the real sizes. The real app and
+  the tests have no delay.
 
 ## Known limits of this slice
 
@@ -241,6 +302,13 @@ The issue suggests splitting the story. Each slice is one pull request on top of
 - The saved scan is not redone by itself: new courses show up after Rescan.
 - The sync runs inside the page's process: closing `bard-web` mid-sync stops it. What was saved
   stays, as with an interrupted CLI sync.
+- #132: the access-key banner covers this page's own sync and scan. A scheduled sync runs in
+  another process and records nothing the page reads, so a key that stops working there shows
+  only on the next sync from the page.
+- #132: "Last synced" for a course with only files (nothing rewritten on disk when nothing
+  changed) is known only for courses this page's last sync read; otherwise it stays "unknown".
+- #132: the first-sync progress bar reads the text lines `SyncProgress` writes; a test runs a
+  real sync through it, so a changed line format fails there.
 
 ## Depends on / provides
 

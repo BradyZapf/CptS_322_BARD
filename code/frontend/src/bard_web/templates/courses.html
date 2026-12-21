@@ -1,13 +1,23 @@
 {% extends "base.html" %}
 {% from "_macros.html" import item_row, missing_row %}
+{# #132: each course's name beside its code (from the saved course scan or this page's last
+   sync), where the files are, and an Open folder button on the user's own page. #}
 {% block content %}
 <h1>Your courses</h1>
+{% if folder_note %}<p class="notice" role="status">{{ folder_note }}</p>{% endif %}
 {% if courses %}
-<p class="muted">{{ courses | length }} course{{ "" if courses | length == 1 else "s" }} in your archive.</p>
+<p class="muted">{{ courses | length }} saved course{{ "" if courses | length == 1 else "s" }}{% if can_open %}, in <code class="folder-path">{{ storage }}</code>{% endif %}.</p>
+{% if can_open %}
+<form method="post" action="{{ base }}/open-folder" class="open-folder">
+  <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+  <button type="submit" class="secondary">Open folder</button>
+</form>
+{% endif %}
 <ul class="course-grid">
 {% for c in courses %}
   <li class="course-card">
-    <h2><a href="{{ base }}/course/{{ c.code | path_url }}">{{ c.code }}</a></h2>
+    <h2><a href="{{ base }}/course/{{ c.code | path_url }}">{{ names.get(c.code) or c.code }}</a></h2>
+    {% if names.get(c.code) %}<p class="muted">{{ c.code }}</p>{% endif %}
     <p>{{ c.items | length }} item{{ "" if c.items | length == 1 else "s" }}
       {% if c.new_count %}<span class="tag badge-new">{{ c.new_count }} new since last sync</span>{% endif %}</p>
     <p class="muted">Last synced: {{ c.last_synced | local_time if c.last_synced else "unknown" }}</p>
@@ -16,6 +26,7 @@
 </ul>
 {% else %}
 <p>nothing downloaded yet</p>
-<p class="muted">Run <code>python -m bard sync</code>, then reload this page.</p>
+{% if can_open %}<p class="muted">Start one on the <a href="{{ base }}/sync">Sync</a> page.</p>
+{% else %}<p class="muted">Run <code>python -m bard sync</code>, then reload this page.</p>{% endif %}
 {% endif %}
 {% endblock %}

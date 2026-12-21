@@ -18,8 +18,9 @@ course closes, and point your own AI tool at it if you want to.
 
 Download the installer for your computer. The installers are built by the project's
 **Installers** workflow on GitHub: open the repo's **Actions** tab, pick **Installers**, open the
-latest run, and download the file under **Artifacts** (`BARD-Windows`, `BARD-macOS` or
-`BARD-Linux`). Unzip it first if your browser leaves it zipped.
+latest run, and download the file under **Artifacts** (`BARD-Windows`, `BARD-Linux`,
+`BARD-macOS-apple-chip` for Macs with an M1 or later chip, or `BARD-macOS-intel` for older Intel
+Macs; Apple menu → About This Mac says which). Unzip it first if your browser leaves it zipped.
 
 The installers are **not signed** (signing costs money every year). Your computer will warn you
 the first time. That warning is expected; the steps below get you past it.
@@ -63,32 +64,42 @@ Click the **BARD** shortcut. Your browser opens BARD's page, and the first time 
 through five short steps. You can come back to any step later from the **Setup** tab.
 
 1. **Welcome.** What BARD saves and where (a folder called `BARD` in your home folder).
-2. **Connect.** Type your school's Canvas address (like `canvas.yourschool.edu`). Click
-   **Get my token**: it opens your Canvas settings in a new tab. There, under
-   **Approved Integrations**, click **+ New Access Token**, give it a name like "BARD", and
-   copy the token. Paste it back into BARD and click **Connect**. BARD checks it with Canvas and
-   shows who you are connected as. The token is saved on your computer where only your account
-   can read it. BARD now also downloads its search-by-meaning model in the background (see
-   [Search by meaning](#search-by-meaning)).
+2. **Connect.** Paste your school's Canvas address: open Canvas in another tab and copy any
+   link from the top of the browser (BARD keeps only the first part). Click
+   **Get my access key**: it opens your Canvas settings in a new tab. There, under
+   **Approved Integrations**, click **+ New Access Token**, give it a name like "BARD", pick an
+   end date (like the end of the term; BARD tells you when it stops working), and copy the key
+   (Canvas calls it a token). Paste it back into BARD and click **Check and connect**. BARD
+   checks it with Canvas and shows who you are connected as; click **Next** when you are ready.
+   The key is saved on your computer where only your account can read it. BARD now also
+   downloads a small search helper in the background and says so on the page (see
+   [Search by meaning](#search-by-meaning)). No **+ New Access Token** button? Your school has
+   turned access keys off for students, and BARD cannot connect.
 3. **Terms.** BARD scans your courses once and lists every term (Fall, Spring, Summer, Winter)
    with how many courses and how much there is to download. Your current term is ticked. Tick
    past terms too if you want them; downloading old terms is a one-time job. Open a term to
-   untick single courses. The scan is saved, so you only do this once (use **Rescan** if your
-   courses change).
-4. **Settings.** Choose what to download, and whether BARD syncs by itself every day or week.
-   **Reading scanned files (OCR)** is optional and experimental: the page explains whether it
-   is worth it for you, then has a **Download** button (showing its size first) and a separate
-   on/off switch, off by default. See [Reading scanned files (OCR)](#reading-scanned-files-ocr).
-   A quiet line at the bottom says whether search by meaning is ready.
-5. **First sync.** BARD shows a summary and how long it should take. Click **Start sync** and
-   watch the progress. When it finishes you land on your course list.
+   untick single courses (ticking anything switches to "Only the terms and courses I tick").
+   The scan is saved, so you only do this once (use **Rescan** if your courses change).
+   **Save and continue** saves your choices and moves on.
+4. **Settings.** Choose what to download, whether BARD syncs by itself every day or week, and
+   OCR. One **Save** button saves the whole page and stays there; **Save and continue** moves
+   on. **Reading scanned files (OCR)** is optional and experimental. The installed app cannot
+   do it yet, and says so. A Python install has a **Download** button (about 1.7 GB, with
+   progress and time left) and a separate on/off box, off by default. See
+   [Reading scanned files (OCR)](#reading-scanned-files-ocr). A quiet line at the bottom says
+   whether search by meaning is ready.
+5. **First sync.** BARD shows a summary, including the folder it saves to. Click
+   **Start sync** and watch the progress bar. When it finishes, the page stays put and shows
+   **Setup complete**: where everything was saved, what each course got, anything it could not
+   get, and **Open folder** / **See my courses** buttons.
 
 After that, the shortcut opens straight to your courses: browse them, search, see what is due
 next, and check **Coverage** to see what could not be saved and why.
 
 **BARD closes by itself.** When you close BARD's tab (or leave it untouched for 5 minutes),
-BARD stops a few minutes later. It never stops in the middle of a sync. Click the shortcut to
-open it again.
+BARD stops a few minutes later. It never stops in the middle of a sync. A tab left open then
+says "BARD has closed"; click the shortcut to open it again. BARD keeps the same address from
+one launch to the next, so a bookmark works whenever BARD is running.
 
 **Disconnect or erase.** The Setup page's **Connect** step can disconnect (forget the token)
 or erase everything BARD saved. After either, also delete the token in Canvas
@@ -138,13 +149,15 @@ OCR, BARD reads them on your computer and they become searchable like everything
   What it reads is a best guess; the original file is always kept beside it.
 
 **How to turn it on (Python install of BARD).** On the Setup page's **Settings** step, click
-**Download (about 1.7 GB)**, wait for it to finish, then click **Turn on**. Downloading never
+**Download (about 1.7 GB)** and wait for it to finish (the page shows how many MB and the time
+left), then tick **Read scanned files on each sync** and click **Save**. Downloading never
 turns it on. The next sync reads your scans, including ones skipped earlier, without
 downloading them from Canvas again. You can turn it off the same way at any time.
 
-**The installed app cannot run OCR.** The libraries OCR needs are too big to put in the
-installer, and nothing can be added to the installed app. To use OCR, run the Python version
-of BARD instead. It uses the same saved coursework and settings. It takes about 15 minutes and
+**The installed app cannot run OCR yet.** Its Settings step says so and offers nothing to
+click. The libraries OCR needs are too big to put in the installer, and nothing can be added
+to the installed app. To use OCR today, run the Python version of BARD instead (for people
+comfortable with a terminal). It uses the same saved coursework and settings. It takes about 15 minutes and
 a terminal:
 
 1. Install Python 3.11, 3.12 or 3.13 from [python.org](https://www.python.org/downloads/). On
