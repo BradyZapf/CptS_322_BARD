@@ -45,12 +45,13 @@ from collections.abc import Callable
 from datetime import datetime, timezone
 from html.parser import HTMLParser
 from pathlib import Path
+from socketserver import TCPServer
 from urllib.parse import quote
 
 from flask import Flask, Response, abort, jsonify, redirect, render_template, send_file
 from markupsafe import Markup
 from werkzeug.datastructures import MultiDict
-from werkzeug.serving import BaseWSGIServer, make_server
+from werkzeug.serving import ThreadedWSGIServer
 
 from bard import setup as bard_setup
 from bard.cli import (
@@ -354,6 +355,15 @@ def _highlight(text: str, query: str) -> Markup:
 # ---------------------------------------------------------------------------
 
 
+class LocalServer(ThreadedWSGIServer):
+    """The threaded server, without Python's DNS lookup of its own address at start. BARD does
+    not use that name, and on a Mac the lookup can hang for many seconds (#132)."""
+
+    def server_bind(self) -> None:
+        TCPServer.server_bind(self)
+        self.server_name, self.server_port = str(self.server_address[0]), self.server_address[1]
+
+
 class WebServer:
     """A local Flask server for the BARD archive: browsing, plus actions when given a User.
 
@@ -399,7 +409,7 @@ class WebServer:
         self.idle_check_every = idle_check_every
         self.last_seen = time.monotonic()  # the last heartbeat (or start, or busy moment)
         self.stopped_for_idle = False
-        self._httpd: BaseWSGIServer | None = None
+        self._httpd: LocalServer | None = None
         self.app = self._build_app()
 
     def _search_index(self) -> SearchIndex:
@@ -437,7 +447,7 @@ class WebServer:
         if ready is None and self.idle_timeout is None:  # bard-web and the demo, as before
             self.app.run(host=self.host, port=self.port)
             return
-        self._httpd = make_server(self.host, self.port, self.app, threaded=True)
+        self._httpd = LocalServer(self.host, self.port, self.app)
         self.port = self._httpd.server_port
         self.last_seen = time.monotonic()
         if self.idle_timeout is not None:
