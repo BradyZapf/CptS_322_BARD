@@ -47,6 +47,13 @@ The existing FR-09 behaviour spec describes the connector, not this file.
 - It contains no token and no coursework text, and a test checks for both against the fake data
 - It also explains the `modules/` folder and how each module entry names its item by id, first-seen times, the `(earlier <date>)` copies of re-uploaded files, and the coverage report (blocked is normal; a blocked Files tab does not mean the course has no files)
 - The status names match `FileStatus` exactly, and a test fails if `FileStatus` gains a status the guide does not explain
+- It is for the user's own AI tool, not for agents working on this repo (that is `AGENTS.md`)
+- It says what the tool is and how the archive got there: synced read-only from the user's own Canvas, text copies of readable files, OCR when turned on, the search index and search by meaning
+- It explains how to connect an AI app with the `bard-mcp` connector, and names every tool the connector serves (a test fails if the connector gains a tool the guide does not name)
+- It says plainly what is shared: the app only sends network requests to the user's own Canvas (and model downloads the user asks for), and anything an AI reads is sent to that AI's provider
+- It says how a student sets the tool up themselves: connect, setup, sync, schedule, the web page
+- The sync rewrites it only when its text changed; a failure to write it is reported and does not undo the sync
+- The product and command names come from one constant each, so renaming the product is a one-line change
 
 ## S2-16 A test harness: one fake Canvas for every test
 

@@ -25,6 +25,7 @@ from this table, so add a row when you add either.
 | FR-09 | My own AI tool reading the archive | Answer AI tool requests | AiConnector, SearchIndex | my_own_ai_tool_reading_the_archive |  |  |
 | FR-08 | Exporting part of the archive | Export coursework | Exporter, CourseItem | exporting_part_of_the_archive |  |  |
 | FR-09 | My own AI tool reading the archive | Answer AI tool requests | AiConnector, SearchIndex | my_own_ai_tool_reading_the_archive | test_s2_e_ai_connector | S2-E |
+| FR-09 | Guide file in the archive for the user's own AI tool (README-for-AI.md) | Answer AI tool requests | SyncCoursework, ai_guide | (none) | test_s2_d_guide_file | S2-15 |
 | FR-10 | Erasing everything | Delete all data | User | erasing_everything | test_s1_05_erase | S1-05, S2-14 |
 | FR-06, NFR-05 | Local web page: course list and item view | Browse/view archive | WebServer, archive, modules | (none) | test_s2_b_web_page | S2-06 |
 | FR-08, NFR-05 | Export UI on the web page | Export coursework | WebServer, export, Exporter | exporting_part_of_the_archive | test_s2_e_export | S2-E |
