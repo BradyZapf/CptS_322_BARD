@@ -65,6 +65,7 @@ class SyncOutcome:
 
     connected: bool = True
     token_rejected: bool = False
+    no_course_list: bool = False  # #132: Canvas did not give the course list, so nothing was synced
     saved: int = 0  # items saved by this sync
     summary: str = ""  # SyncReport.summarize()
     coverage: str = ""  # the rendered coverage report
@@ -96,10 +97,11 @@ def run_sync(user: User, progress: Callable[[str], None] | None = None,
         report = SyncCoursework(conn, user.storage_path, progress=progress,
                                 choices=choices, ocr=engine).sync(term)
         rejected = any(reason == TOKEN_REJECTED for _, reason in report.missed)
+        no_course_list = any(what == "course list" for what, _ in report.missed)
         if rejected:
             record.state = last_sync.KEY_REJECTED
-        elif not any(what == "course list" for what, _ in report.missed):
-            record.state = last_sync.DONE  # without the course list, nothing was synced
+        elif not no_course_list:
+            record.state = last_sync.DONE
     if rejected:
         return SyncOutcome(token_rejected=True, saved=len(report.entries))
     coverage = render(build_coverage(report.courses, report.missed, report.sync_date,
@@ -107,7 +109,7 @@ def run_sync(user: User, progress: Callable[[str], None] | None = None,
     courses = [(c.code, c.course_name, sum(1 for e in report.entries if e.startswith(c.code + "/")),
                 len(c.items)) for c in report.courses]
     return SyncOutcome(saved=len(report.entries), summary=report.summarize(), coverage=coverage,
-                       courses=courses, missed=list(report.missed))
+                       courses=courses, missed=list(report.missed), no_course_list=no_course_list)
 
 
 class SyncCourseworkUI:

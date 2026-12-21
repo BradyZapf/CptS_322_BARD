@@ -237,6 +237,20 @@ def test_a_sync_without_the_course_list_counts_as_failed(connected_user):
     assert last_sync.read(connected_user.config_file).state == last_sync.FAILED
 
 
+def test_a_first_sync_without_the_course_list_is_not_setup_complete(user):
+    with FakeCanvas() as fc:
+        _canvas(fc)
+        server, client = _server(user)
+        _post(server, client, "connect", {"url": URL, "token": TOKEN})
+        assert server.setup_job.wait(WAIT)
+        fc.fail(500, "/api/v1/courses")
+        _post(server, client, "sync", {"then": "first-sync"})
+        assert server.sync_job.wait(WAIT)
+    page = _get(server, client, "setup/first-sync")
+    assert "Canvas did not send your course list" in page and "Stopped." in page
+    assert "Setup complete" not in page
+
+
 def test_a_record_that_cannot_be_written_never_stops_a_sync(connected_user, monkeypatch):
     def full(*args, **kwargs):
         raise OSError("disk full")
