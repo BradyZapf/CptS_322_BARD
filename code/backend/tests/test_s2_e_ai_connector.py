@@ -12,11 +12,19 @@ no real coursework), run every connector tool, and check:
   - list_assignments honours a due_within_days window, soonest first
   - archive_status says "unknown", not "zero", for what disk cannot prove
   - the tool methods run with the MCP SDK not installed (serve() imports it lazily)
+  - end to end: the real server, started over stdio as an AI app starts it, lists the nine
+    tools and answers a tool call with real archive data (issue #129)
 """
 
 from __future__ import annotations
 
 import hashlib
+import json
+import os
+import queue
+import subprocess
+import sys
+import threading
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
@@ -374,3 +382,167 @@ def test_tools_work_without_mcp_installed(archive: Path, monkeypatch) -> None:
     assert conn.list_courses()
     assert conn.get_syllabus("CPT_S-322")
     assert conn.search("policy") is not None
+
+
+# ---------------------------------------------------------------------------
+# End to end: the real server over stdio, the way an AI app starts it (issue #129)
+# ---------------------------------------------------------------------------
+#
+# Every test above calls the tool methods directly. These start the real `bard-mcp` server as a
+# subprocess and talk to it over stdin/stdout in plain JSON-RPC, the same messages Claude Code
+# sends. They speak the wire protocol rather than use the SDK's client, so they check what an
+# AI app sees and do not move when the SDK's client API changes. If serve() breaks (an SDK
+# upgrade renames its API, a handler crashes) the server dies or never answers, and they fail.
+
+_NINE_TOOLS = {"list_courses", "list_assignments", "list_announcements", "search",
+               "read_document", "course_materials", "get_syllabus", "list_files",
+               "archive_status"}
+_REPO = Path(__file__).resolve().parents[3]
+
+
+def _bard_mcp_script() -> Path | None:
+    """The installed `bard-mcp` console script for this interpreter, if `pip install` made one."""
+    scripts = Path(sys.executable).parent
+    for name in ("bard-mcp", "bard-mcp.exe"):
+        if (scripts / name).is_file():
+            return scripts / name
+    return None
+
+
+def _server_command() -> list[str]:
+    """Start the real `bard-mcp` command an AI app runs. Without an install (no console script,
+    e.g. only PYTHONPATH set) fall back to `python -m bard.ai_connector`, which runs the same
+    main(); the mapping is checked in test_bard_mcp_console_script_runs_the_served_main."""
+    script = _bard_mcp_script()
+    return [str(script)] if script else [sys.executable, "-m", "bard.ai_connector"]
+
+
+class _StdioServer:
+    """The real BARD MCP server in a subprocess, spoken to in newline-delimited JSON-RPC."""
+
+    TIMEOUT = 60  # seconds to wait for one answer: a dead or hung server fails, never hangs
+
+    def __init__(self, archive: Path, stderr_path: Path) -> None:
+        env = dict(os.environ)
+        env["BARD_HOME"] = str(archive)  # main() serves DEFAULT_HOME, which reads BARD_HOME
+        # Import the bard package under test, not some other installed copy of it.
+        src = [str(_REPO / "code" / "backend" / "src"), str(_REPO / "code" / "frontend" / "src")]
+        env["PYTHONPATH"] = os.pathsep.join(src + [env.get("PYTHONPATH", "")]).rstrip(os.pathsep)
+        self.stderr_path = stderr_path
+        self._stderr = stderr_path.open("wb")
+        self.proc = subprocess.Popen(
+            _server_command(), env=env, cwd=str(archive.parent),
+            stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=self._stderr)
+        self._lines: queue.Queue = queue.Queue()
+        threading.Thread(target=self._read, daemon=True).start()
+        self._next_id = 0
+
+    def _read(self) -> None:
+        for line in self.proc.stdout:  # type: ignore[union-attr]
+            self._lines.put(line)
+        self._lines.put(None)  # the server closed its stdout (it exited)
+
+    def _send(self, msg: dict) -> None:
+        self.proc.stdin.write((json.dumps(msg) + "\n").encode())  # type: ignore[union-attr]
+        self.proc.stdin.flush()  # type: ignore[union-attr]
+
+    def notify(self, method: str) -> None:
+        self._send({"jsonrpc": "2.0", "method": method})
+
+    def request(self, method: str, params: dict | None = None) -> dict:
+        """Send one request and return its response, skipping any server notifications."""
+        self._next_id += 1
+        self._send({"jsonrpc": "2.0", "id": self._next_id, "method": method,
+                    "params": params or {}})
+        while True:
+            try:
+                line = self._lines.get(timeout=self.TIMEOUT)
+            except queue.Empty:
+                pytest.fail(f"no answer to {method} in {self.TIMEOUT}s; stderr:\n{self.log()}")
+            if line is None:
+                pytest.fail(f"server exited during {method}; stderr:\n{self.log()}")
+            reply = json.loads(line)
+            if reply.get("id") == self._next_id:
+                return reply
+
+    def call_tool(self, name: str, arguments: dict) -> dict:
+        reply = self.request("tools/call", {"name": name, "arguments": arguments})
+        assert "result" in reply, f"tools/call {name} failed: {reply}"
+        return reply["result"]
+
+    def log(self) -> str:
+        self._stderr.flush()
+        return self.stderr_path.read_text(encoding="utf-8", errors="replace")[-4000:]
+
+    def close(self) -> None:
+        if self.proc.stdin and not self.proc.stdin.closed:
+            self.proc.stdin.close()  # end of input: a stdio server exits on its own
+        try:
+            self.proc.wait(timeout=15)
+        except subprocess.TimeoutExpired:
+            self.proc.kill()
+            self.proc.wait()
+        self.proc.stdout.close()  # type: ignore[union-attr]
+        self._stderr.close()
+
+
+@pytest.fixture
+def live_server(archive: Path, tmp_path: Path):  # type: ignore[no-untyped-def]
+    server = _StdioServer(archive, tmp_path / "bard-mcp-stderr.log")
+    try:
+        init = server.request("initialize", {
+            "protocolVersion": "2025-06-18", "capabilities": {},
+            "clientInfo": {"name": "bard-e2e-test", "version": "1"}})
+        assert "result" in init, f"initialize failed: {init}; stderr:\n{server.log()}"
+        assert init["result"]["serverInfo"]["name"] == "bard"
+        assert "tools" in init["result"]["capabilities"]
+        server.notify("notifications/initialized")
+        yield server
+    finally:
+        server.close()
+
+
+def _text(result: dict) -> str:
+    (block,) = result["content"]
+    assert block["type"] == "text"
+    return block["text"]
+
+
+def test_real_server_over_stdio_lists_the_nine_tools(live_server: _StdioServer) -> None:
+    tools = {t["name"]: t for t in live_server.request("tools/list")["result"]["tools"]}
+    assert set(tools) == _NINE_TOOLS
+    assert tools["read_document"]["inputSchema"]["required"] == ["path"]
+    assert tools["search"]["inputSchema"]["properties"]["exact"]["type"] == "boolean"
+
+
+def test_real_server_over_stdio_returns_real_archive_data(live_server: _StdioServer) -> None:
+    courses = live_server.call_tool("list_courses", {})
+    assert not courses.get("isError")
+    assert {c["code"] for c in json.loads(_text(courses))} == {"CPT_S-322", "MATH-171"}
+
+    syllabus = live_server.call_tool("get_syllabus", {"course": "CPT_S-322"})
+    assert "Late work policy: ten percent per day." in _text(syllabus)
+
+
+def test_real_server_over_stdio_refuses_and_reports_errors(live_server: _StdioServer,
+                                                           archive: Path) -> None:
+    (archive.parent / "outside.txt").write_text("keep out", encoding="utf-8")
+    refused = _text(live_server.call_tool("read_document", {"path": "../outside.txt"}))
+    assert refused.startswith("refused:") and "keep out" not in refused
+
+    unknown = live_server.call_tool("delete_everything", {})
+    assert unknown["isError"] is True and "unknown tool: delete_everything" in _text(unknown)
+
+    bad = live_server.call_tool("read_document", {"path": 42})
+    assert bad["isError"] is True and "Input validation error" in _text(bad)
+
+    # Still serving after the errors.
+    assert live_server.request("tools/list")["result"]["tools"]
+
+
+def test_bard_mcp_console_script_runs_the_served_main() -> None:
+    """The e2e tests run `python -m bard.ai_connector`; bard-mcp must run that same main()."""
+    import tomllib
+
+    pyproject = tomllib.loads((_REPO / "pyproject.toml").read_text(encoding="utf-8"))
+    assert pyproject["project"]["scripts"]["bard-mcp"] == "bard.ai_connector:main"

@@ -277,31 +277,48 @@ class AiConnector:
 
     def serve(self) -> None:
         """Start the stdio MCP server exposing the nine tools above. Blocks until the pipe
-        closes. The ``mcp`` import is lazy so the rest of BARD and the tests do not need it."""
+        closes. The ``mcp`` import is lazy so the rest of BARD and the tests do not need it.
+
+        Written for MCP Python SDK 2.x, where handlers are passed to the ``Server`` constructor
+        (``on_list_tools=``, ``on_call_tool=``); 1.x's ``@server.list_tools()`` decorators are
+        gone (issue #129)."""
         import anyio  # bundled with the mcp SDK
+        import jsonschema  # a dependency of the mcp SDK; 2.x no longer validates tool input
         import mcp.types as types
         from mcp.server import Server
         from mcp.server.stdio import stdio_server
 
-        server: Server = Server("bard")
         tools = self._tool_schemas(types)
+        schemas = {t.name: t.input_schema for t in tools}
         dispatch = self._dispatch_table()
 
-        @server.list_tools()
-        async def _list_tools() -> list:  # type: ignore[no-untyped-def]
-            return tools
+        def text_result(text: str, is_error: bool = False):  # type: ignore[no-untyped-def]
+            return types.CallToolResult(content=[types.TextContent(type="text", text=text)],
+                                        is_error=is_error)
 
-        @server.call_tool()
-        async def _call_tool(name: str, arguments: dict) -> list:  # type: ignore[no-untyped-def]
-            handler = dispatch.get(name)
+        async def _list_tools(ctx, params):  # type: ignore[no-untyped-def]
+            return types.ListToolsResult(tools=tools)
+
+        async def _call_tool(ctx, params):  # type: ignore[no-untyped-def]
+            # Errors come back as an is_error result the AI can read, as SDK 1.x did.
+            handler = dispatch.get(params.name)
             if handler is None:
-                raise ValueError(f"unknown tool: {name}")
+                return text_result(f"unknown tool: {params.name}", is_error=True)
+            arguments = params.arguments or {}
             try:
-                result = handler(**(arguments or {}))
+                jsonschema.validate(instance=arguments, schema=schemas[params.name])
+            except jsonschema.ValidationError as e:
+                return text_result(f"Input validation error: {e.message}", is_error=True)
+            try:
+                result = handler(**arguments)
             except (PathOutsideArchive, FileNotFoundError, ValueError) as e:
-                return [types.TextContent(type="text", text=f"refused: {e}")]
+                return text_result(f"refused: {e}")
+            except Exception as e:  # noqa: BLE001 - report it to the AI, keep serving
+                return text_result(str(e), is_error=True)
             text = result if isinstance(result, str) else json.dumps(result, indent=2, default=str)
-            return [types.TextContent(type="text", text=text)]
+            return text_result(text)
+
+        server = Server("bard", on_list_tools=_list_tools, on_call_tool=_call_tool)
 
         async def _run() -> None:
             async with stdio_server() as (read, write):
@@ -328,8 +345,8 @@ class AiConnector:
         """The MCP tool list: name, one-line description and JSON input schema for each."""
         def tool(name: str, description: str, properties: dict, required: list[str] | None = None):
             return types.Tool(name=name, description=description,
-                              inputSchema={"type": "object", "properties": properties,
-                                           "required": required or []})
+                              input_schema={"type": "object", "properties": properties,
+                                            "required": required or []})
         s = {"type": "string"}
         i = {"type": "integer"}
         return [
