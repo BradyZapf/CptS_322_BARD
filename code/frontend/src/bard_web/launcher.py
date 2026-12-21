@@ -16,6 +16,7 @@ from __future__ import annotations
 import hashlib
 import json
 import os
+import signal
 import sys
 import tempfile
 import threading
@@ -141,6 +142,14 @@ def quiet_output(log_dir: Path) -> None:
 
 
 def main(argv: list[str] | None = None) -> int:
+    """Open BARD's page. With a command after it (`BARD sync --quiet`, what the computer's
+    scheduler runs for automatic sync in the installed app), run that command instead."""
+    argv = sys.argv[1:] if argv is None else argv
+    if argv:
+        from bard import cli
+        return cli.main(argv)
+    # logging out or a kill sends SIGTERM: stop like Ctrl-C, so the state file is removed
+    signal.signal(signal.SIGTERM, signal.default_int_handler)
     user = User()
     quiet_output(user.config_file.parent)
     print("Opening BARD in your browser. This window can stay in the background; BARD stops by "

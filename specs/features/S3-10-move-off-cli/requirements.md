@@ -188,6 +188,26 @@ The issue suggests splitting the story. Each slice is one pull request on top of
 - A windowed app has no console: the launcher then writes Flask's log to `web.log` beside the
   config.
 
+### R8: Installers (#132)
+
+- One program per OS, Python bundled, built with PyInstaller (`packaging/bard.spec`, one
+  folder; `pyinstaller` is the build-only `[build]` extra, never a runtime dependency). OCR and
+  search by meaning are not bundled (gigabytes); the Settings step explains that.
+- Linux: `sh packaging/linux/build.sh` makes `dist/BARD-linux.tar.gz`; its `install.sh` (no
+  sudo) puts the app in `~/.local/share/bard-app`, a menu entry in
+  `~/.local/share/applications` and a shortcut on the Desktop; `install.sh --remove` takes
+  them away and keeps the archive and settings. Built and smoke-tested locally.
+- Windows: `BARD-setup.exe` (Inno Setup, `packaging/windows/bard.iss`), per user, no
+  administrator prompt, Start menu entry and desktop shortcut. macOS: `BARD.dmg` holding
+  `BARD.app` (`packaging/macos/build_dmg.sh`). Both are built only by
+  `.github/workflows/installers.yml` (on a `v*` tag or by hand), which also builds and
+  smoke-tests Linux and uploads all three. Unsigned: README.md explains the SmartScreen and
+  Gatekeeper warnings.
+- The program is the launcher (R7): double-clicked it opens the page for the same archive as
+  `python -m bard` (`~/BARD`, or `BARD_HOME`/`BARD_CONFIG` if set); given a command it runs
+  it, so automatic sync is scheduled as `BARD sync --quiet` (`schedule.sync_arguments`).
+- A kill or logging out (SIGTERM) stops the page like Ctrl-C, so its state file is removed.
+
 ## Known limits of this slice
 
 - Setup's one-file speed probe (S3-14 `measure_rate_from`) is not on the page: it downloads a

@@ -130,6 +130,27 @@ FakeCanvas; the scheduler lock lives in a throwaway home.
   `test_a_page_for_another_archive_is_not_reused`, `test_a_damaged_state_file_counts_as_not_running`,
   `test_bard_launch_is_an_installed_command`, `test_a_windowed_app_logs_to_a_file_instead_of_a_missing_console`,
   `test_main_uses_the_users_archive`.
+- R8 installers (#132, `test_s3_10_installers.py`) -> scheduled command:
+  `test_a_python_install_is_scheduled_as_python_dash_m_bard`,
+  `test_the_installed_app_is_scheduled_as_the_program_itself`,
+  `test_every_scheduler_uses_the_same_command` (2 cases); entry point:
+  `test_the_app_runs_a_command_it_is_given`, `test_the_app_with_no_command_opens_the_page`,
+  `test_the_app_opens_the_same_archive_as_python_dash_m_bard`,
+  `test_the_app_honors_bard_home_and_bard_config`, `test_the_launcher_and_the_cli_use_the_same_defaults`;
+  build files: `test_pyinstaller_is_a_build_only_extra`, `test_the_bundle_leaves_out_ocr_and_search_by_meaning`,
+  `test_the_windows_installer_is_per_user_with_a_desktop_shortcut`,
+  `test_the_workflow_builds_all_three_on_a_tag_or_by_hand`; Linux install script (temp folders):
+  `test_install_puts_the_app_a_menu_entry_and_a_desktop_shortcut`,
+  `test_installing_again_replaces_the_old_program_whole`,
+  `test_without_a_desktop_folder_only_the_menu_entry_is_written`,
+  `test_an_incomplete_download_is_refused_plainly`,
+  `test_remove_deletes_the_app_and_shortcuts_but_keeps_the_archive`,
+  `test_remove_refuses_a_folder_not_named_bard_app`. SIGTERM: `test_main_uses_the_users_archive`
+  (test_s3_10_launcher.py). Not-connected schedule text on the page:
+  `test_not_connected_the_page_points_to_connect_and_the_cli_to_the_command` (test_s3_10_web_setup.py).
+- By hand on Linux: build, unpack and install into temp folders, launch with a temporary HOME:
+  health answers for `$HOME/BARD`, the first page is the welcome step, SIGTERM removes the state file.
+- Windows and macOS installers: only built in CI, not run by hand yet.
 - Demo, by hand: `deploy/demo_first_setup.py` runs the page against the fake Canvas in a
   throwaway home that starts not connected.
 

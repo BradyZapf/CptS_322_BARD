@@ -83,6 +83,7 @@ from bard_web.browse import (
 )
 from bard_web.export import build_document, course_items
 from bard_web.setup_job import DONE as SCAN_DONE
+from bard_web.setup_job import NOT_CONNECTED as SETUP_NOT_CONNECTED
 from bard_web.setup_job import RUNNING as SCAN_RUNNING
 from bard_web.setup_job import SetupJob, size_text, term_order, time_text
 from bard_web.sync_job import ALREADY_RUNNING, RUNNING, SCHEDULED_RUNNING, STARTED, SyncJob
@@ -963,7 +964,11 @@ class WebServer:
             every = flask_request.form.get("every", "")
             if every not in {value for value, _ in _SCHEDULES}:
                 abort(400)
-            self.schedule_result = change_schedule(job.user, every)
+            if every != "off" and job.user.load_connection() is None:
+                # the page's own words: connect on the Setup page, not a terminal command
+                self.schedule_result = (False, SETUP_NOT_CONNECTED)
+            else:
+                self.schedule_result = change_schedule(job.user, every)
             return redirect(f"{base}/setup/settings?done=schedule", 303)
 
         # ---- Connect, disconnect, erase (#132, S3-10 slices b and e) ----

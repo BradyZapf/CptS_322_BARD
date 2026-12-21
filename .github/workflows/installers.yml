@@ -1,0 +1,66 @@
+# Build the unsigned installers (#132) on a version tag or by hand (Actions -> Installers ->
+# Run workflow), and upload them as workflow artifacts:
+#   Linux:   BARD-linux.tar.gz (unpack, run install.sh)
+#   Windows: BARD-setup.exe    (Inno Setup, per-user, desktop shortcut)
+#   macOS:   BARD.dmg          (drag BARD.app to Applications)
+# Python is bundled; OCR and search by meaning are not (see packaging/bard.spec).
+name: Installers
+
+on:
+  push:
+    tags: ["v*"]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest, macos-latest]
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+      - name: Install BARD with the build tools
+        run: python -m pip install ".[build]"
+
+      - name: Linux bundle
+        if: runner.os == 'Linux'
+        run: PYTHON=python sh packaging/linux/build.sh
+      - name: Linux smoke test (install into a temp folder)
+        if: runner.os == 'Linux'
+        run: |
+          T=$(mktemp -d)
+          tar -C "$T" -xzf dist/BARD-linux.tar.gz
+          XDG_DATA_HOME="$T/data" BARD_DESKTOP_DIR="$T/desk" sh "$T/BARD-linux/install.sh"
+          test -x "$T/data/bard-app/BARD/BARD"
+          grep -q "Exec=" "$T/data/applications/bard.desktop"
+          BARD_HOME="$T/home" BARD_CONFIG="$T/cfg/config.json" "$T/data/bard-app/BARD/BARD" --help
+
+      - name: Windows installer
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          python -m PyInstaller --noconfirm --clean --distpath dist/pyinstaller --workpath build/pyinstaller packaging/bard.spec
+          choco install innosetup --no-progress -y
+          & "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe" packaging\windows\bard.iss
+
+      - name: macOS disk image
+        if: runner.os == 'macOS'
+        run: |
+          python -m PyInstaller --noconfirm --clean --distpath dist/pyinstaller --workpath build/pyinstaller packaging/bard.spec
+          sh packaging/macos/build_dmg.sh
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: BARD-${{ runner.os }}
+          path: |
+            dist/BARD-linux.tar.gz
+            dist/BARD-setup.exe
+            dist/BARD.dmg
+          if-no-files-found: error
