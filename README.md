@@ -7,8 +7,8 @@ course closes, and point your own AI tool at it if you want to.
 - **It only reads Canvas.** BARD never submits, edits or deletes anything in Canvas.
 - **BARD talks only to your school's Canvas.** It sends no data anywhere else. The one other
   download is the search-by-meaning model (about 67 MB, from Hugging Face), fetched once during
-  setup; nothing of yours is sent. What you do with the saved folder afterwards (for example,
-  letting an AI tool read it) is up to you.
+  setup; nothing of yours is sent. What you do with the saved folder afterwards is up to you:
+  if you let an AI tool read it, what it reads is sent to that AI's provider.
 - **No terminal needed.** You install it, click the BARD shortcut, and set it up in your web
   browser.
 

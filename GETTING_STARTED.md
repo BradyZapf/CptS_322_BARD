@@ -8,8 +8,10 @@ browser walks you through connecting Canvas, picking terms and your first sync. 
 **This page is for working on BARD itself** (the team, and anyone who wants to build it).
 
 BARD downloads your Canvas coursework to your own computer so you can search it and point
-your own AI tool at it. It only reads from Canvas, and the only place BARD itself sends
-anything is your school's Canvas.
+your own AI tool at it. It only reads from Canvas, and the app itself sends network requests
+only to your school's Canvas (plus the search-by-meaning model, downloaded once during setup, and
+any OCR model you ask for). What you let an AI tool read is sent to that AI's provider; that part
+is your choice.
 
 The code is a skeleton built from our UML diagrams. Every class in the class diagram has a
 file, and every story has a spec and a test file waiting for it. A method that is not built yet

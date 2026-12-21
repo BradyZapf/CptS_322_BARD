@@ -9,7 +9,7 @@ Run from the repo root:
     python scripts/eval_search.py           the real model (after bard semantic download)
     python scripts/eval_search.py --fake    the hand-written FakeEmbedder the tests use
 
-Nothing leaves the computer: the model runs locally, and the index is a temporary file.
+No network call: the model runs locally, and the index is a temporary file.
 """
 
 from __future__ import annotations

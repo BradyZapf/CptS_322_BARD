@@ -1,7 +1,7 @@
 /* BARD web page stylesheet (S3-11).
    Served from /<secret>/static/css/style.css: a same-origin file, because the
    Content-Security-Policy (default-src 'self') blocks inline <style>. System fonts only:
-   nothing is fetched from a CDN, so nothing leaves the computer. Light and dark follow the
+   nothing is fetched from a CDN, so the page makes no outside request. Light and dark follow the
    computer's setting (prefers-color-scheme). Text colours keep at least 4.5:1 contrast on their
    background in both. */
 :root {
