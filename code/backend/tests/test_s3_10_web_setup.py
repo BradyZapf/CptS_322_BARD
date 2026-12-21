@@ -19,7 +19,6 @@ from bard_web.server import WebServer
 from bard_web.setup_job import CRASHED, NOT_CONNECTED, SetupJob, size_text, time_text
 
 from bard import cli, schedule, setup
-from bard.cli import SAVED_TOKEN_REJECTED
 from bard.models import Course, CourseEstimate
 from bard.user import User
 from fakes import TOKEN, URL, FakeCanvas, text_pdf
@@ -199,7 +198,8 @@ def test_a_second_press_while_scanning_does_not_start_another(user):
 def test_not_connected_disables_the_scan_and_says_how_to_connect(user):
     server, client = _server(user)
     page = _page(server, client)
-    assert "Not connected to Canvas yet." in page and "python -m bard connect" in page
+    assert "Not connected to Canvas yet." in page and f'href="/{server.secret}/setup/connect"' in page
+    assert "python -m bard connect" not in page  # #132: the page, not the terminal
     assert '<button type="submit" disabled>Scan my courses</button>' in page
     _post(server, client, "scan")  # a forged press still cannot scan
     assert server.setup_job.wait(WAIT)
@@ -215,7 +215,7 @@ def test_a_rejected_token_says_how_to_replace_it_and_never_shows_it(user):
         _post(server, client, "scan")
         assert server.setup_job.wait(WAIT)
     page = _page(server, client)
-    assert SAVED_TOKEN_REJECTED.split("\n")[0] in page
+    assert setup_job.TOKEN_REJECTED.split("\n")[1] in page  # #132: how to fix it on the page
     assert "The scan stopped." in page and TOKEN not in page
 
 

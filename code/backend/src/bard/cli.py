@@ -14,11 +14,15 @@
 from __future__ import annotations
 
 import argparse
+import contextlib
 import getpass
+import io
+import re
 import sys
 from collections.abc import Callable
 from dataclasses import dataclass
 from datetime import datetime, timezone
+from urllib.parse import urlsplit
 
 import requests
 
@@ -265,6 +269,62 @@ def ocr_setting(user: User, action: str) -> int:
     return 0
 
 
+def canvas_address(text: str) -> str | None:
+    """#132. A Canvas address as typed or pasted ("wsu.instructure.com", a course link) cut down
+    to "https://host", or None when it is not a web address. http:// is kept only for a
+    computer's own name (a test server); a school's Canvas is always https."""
+    text = text.strip()
+    if not text:
+        return None
+    if "://" not in text:
+        text = "https://" + text
+    parts = urlsplit(text)
+    host = parts.hostname or ""
+    try:
+        parts.port  # noqa: B018  (raises ValueError for "javascript:alert(1)" and the like)
+    except ValueError:
+        return None
+    if parts.scheme not in ("https", "http") or not re.fullmatch(r"[a-z0-9.-]+", host) or " " in text:
+        return None
+    if parts.scheme == "http" and host not in ("localhost", "127.0.0.1"):
+        return None
+    return f"{parts.scheme}://{parts.netloc}"
+
+
+def check_and_save_token(user: User, url: str, token: str) -> tuple[bool, list[str]]:
+    """FR-01, S2-17, #132. Check a token with Canvas and save it only if Canvas accepts it.
+    Returns (connected, the lines to show). Shared by `bard connect` and the web page, so both
+    say the same. A failed replace keeps the old token, and the token is never in a line."""
+    had_token = user.config_file.exists()
+    address = canvas_address(url)
+    lines: list[str] = []
+    accepted: bool | None = None
+    if address is None:
+        lines.append(f"{url.strip() or 'That'} is not a web address. Use your school's Canvas "
+                     "address, like https://wsu.instructure.com.")
+    elif not token.strip():
+        lines.append("Paste your access token first.")
+    else:
+        try:
+            accepted = user.connect_canvas(address, token.strip())
+        except (requests.ConnectionError, requests.Timeout):
+            # #60: the token was never checked, so do not say Canvas rejected it
+            lines.append(f"Could not reach Canvas at {address}. Check the address and your "
+                         "internet connection.")
+        except requests.RequestException:
+            lines.append(f"{address} did not answer like Canvas does. Check the address.")
+        except OSError as error:
+            lines.append(f"Canvas accepted the token, but BARD could not save it: "
+                         f"{error.strerror or error}.")
+    if accepted:
+        return True, ["Connected."]
+    if accepted is False:
+        lines.append("Canvas rejected that token.")
+    if had_token:
+        lines.append("The new token was not saved; your old token is still saved.")
+    return False, lines
+
+
 def connect(user: User, replace: bool) -> int:
     """FR-01, S2-17. With a saved token, say so and ask nothing (no call to Canvas) unless
     --replace. A new token is saved only after Canvas accepts it, so a failed replace keeps the
@@ -277,36 +337,30 @@ def connect(user: User, replace: bool) -> int:
         return 0
     url = input("Canvas address (e.g. https://wsu.instructure.com): ")
     token = getpass.getpass("Access token: ")
+    worked, lines = check_and_save_token(user, url, token)
+    print("\n".join(lines))
+    return 0 if worked else 1
+
+
+def remove_token(user: User) -> tuple[bool, list[str]]:
+    """S2-17, #132. Remove the saved token and nothing else. Returns (worked, the lines to
+    show); shared by `bard disconnect` and the web page."""
     try:
-        accepted = user.connect_canvas(url, token)
-    except (requests.ConnectionError, requests.Timeout):
-        # #60: the token was never checked, so do not say Canvas rejected it
-        print(f"Could not reach Canvas at {url}. Check the address and your internet connection.")
-        accepted = None
-    if accepted:
-        print("Connected.")
-        return 0
-    if accepted is False:
-        print("Canvas rejected that token.")
-    if saved is not None:
-        print("The new token was not saved; your old token is still saved.")
-    return 1
+        removed = user.disconnect()
+    except OSError as e:
+        return False, [f"Could not remove the saved token at {user.config_file}: {e.strerror or e}. "
+                       "Nothing was changed."]
+    if not removed:
+        return True, ["Not connected: there is no saved token to remove."]
+    return True, [f"Disconnected: the saved token was removed. Your archive at {user.storage_path} "
+                  "was not changed.", REVOKE_HINT]
 
 
 def disconnect(user: User) -> int:
     """S2-17. Remove the saved token and nothing else."""
-    try:
-        removed = user.disconnect()
-    except OSError as e:
-        print(f"Could not remove the saved token at {user.config_file}: {e.strerror or e}. "
-              "Nothing was changed.")
-        return 1
-    if not removed:
-        print("Not connected: there is no saved token to remove.")
-        return 0
-    print(f"Disconnected: the saved token was removed. Your archive at {user.storage_path} was not changed.\n"
-          + REVOKE_HINT)
-    return 0
+    worked, lines = remove_token(user)
+    print("\n".join(lines))
+    return 0 if worked else 1
 
 
 def erase_preview(user: User, max_entries: int = 20) -> str | None:
@@ -329,6 +383,24 @@ def erase_preview(user: User, max_entries: int = 20) -> str | None:
     return "This will permanently delete:\n" + "\n".join(lines)
 
 
+def erase_confirmed(user: User) -> tuple[bool, list[str]]:
+    """FR-10, S2-14, #132. Erase after the user confirmed: the refusal check again, then
+    delete_all_data, with what it could not remove as lines. Every outcome ends with the revoke
+    reminder, because removing the file never cancels the token in Canvas. Shared by `bard
+    erase` and the web page."""
+    refusal = user.erase_refusal()
+    if refusal:
+        return False, [refusal, REVOKE_HINT]
+    printed = io.StringIO()
+    with contextlib.redirect_stdout(printed):
+        erased = user.delete_all_data()
+    failures = [line for line in printed.getvalue().splitlines() if line.strip()]
+    if erased:
+        return True, ["Erased. " + REVOKE_HINT]
+    return False, failures + ["Some things could not be removed (see above). The erase is NOT "
+                              "complete.", REVOKE_HINT]
+
+
 def erase(user: User) -> int:
     """FR-10, S2-14. An unsafe folder is refused before asking anything. The revoke reminder
     is shown after every outcome but "nothing to erase" and "not confirmed", because removing
@@ -345,11 +417,9 @@ def erase(user: User) -> int:
     if input(f"{preview}\nType yes to erase everything: ").strip().lower() != "yes":
         print("Nothing was erased.")
         return 0
-    if user.delete_all_data():
-        print("Erased. " + REVOKE_HINT)
-        return 0
-    print("Some things could not be removed (see above). The erase is NOT complete.\n" + REVOKE_HINT)
-    return 1
+    worked, lines = erase_confirmed(user)
+    print("\n".join(lines))
+    return 0 if worked else 1
 
 
 def search(user: User, query: str, mode: str) -> int:

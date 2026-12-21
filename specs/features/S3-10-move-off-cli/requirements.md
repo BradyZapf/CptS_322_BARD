@@ -18,11 +18,11 @@ The issue suggests splitting the story. Each slice is one pull request on top of
 | Slice | What | Status |
 |---|---|---|
 | (a) | Launch with one command or a double-click, and open the browser | later |
-| (b) | Connect and disconnect from the page | later |
+| (b) | Connect and disconnect from the page | done (#132) |
 | (c) | Sync with live progress and the coverage report | done (its own PR) |
 | (d) | Due and search | done by S3-11 (Due next and Search pages) |
-| (e) | Erase with its confirmation and the revoke-the-token reminder | later |
-| (f) | Setup: choose courses and parts with S3-14's estimates, and automatic sync | **this PR** |
+| (e) | Erase with its confirmation and the revoke-the-token reminder | done (#132) |
+| (f) | Setup: choose courses and parts with S3-14's estimates, and automatic sync | done |
 
 (c) also lays the groundwork the later actions reuse: the POST rules, the CSRF token, and the
 "actions only on the user's own page" rule.
@@ -32,8 +32,8 @@ The issue suggests splitting the story. Each slice is one pull request on top of
 ### R1: Actions stay safe (all slices)
 
 - The page still accepts only GET, except POST to an action route. Today the only action route
-  are `/<secret>/sync` and the Setup actions `/<secret>/setup/scan`, `/setup/save` and
-  `/setup/schedule`. PUT, DELETE and PATCH are refused everywhere (405), and so is POST to any
+  are `/<secret>/sync`, the Setup actions `/<secret>/setup/scan`, `/setup/save` and
+  `/setup/schedule`, and the account actions `/<secret>/connect`, `/disconnect` and `/erase` (#132). PUT, DELETE and PATCH are refused everywhere (405), and so is POST to any
   other route.
 - An action POST is refused (403) unless it carries this run's CSRF token: a fresh random value
   each time the page starts, put in every action form as a hidden field and compared in constant
@@ -100,10 +100,32 @@ The issue suggests splitting the story. Each slice is one pull request on top of
 - The public demo has no Setup: the page says it is not available, and the Setup routes answer
   404. Course names and codes are escaped like every other value on the page.
 
+### R4: Connect, disconnect and erase from the page (slices b and e, #132)
+
+- The Setup page says whether BARD is connected, to which Canvas and as whom (the name Canvas
+  gave at connect time, saved beside the token; never the token), and links to a Connect page.
+  Nothing on the page tells the user to run a command.
+- Connect: the school's Canvas address, a "Get my token" link that opens
+  `<address>/profile/settings` in a new tab, three short steps, and the token in a password
+  box. It goes through `cli.check_and_save_token`, the function `bard connect` uses: the address
+  is cut down to `https://host` (a bare host name gets https; anything else is refused before
+  Canvas is asked), the token is saved only after Canvas accepts it, a failed replace keeps the
+  old token, and "could not reach Canvas" (ConnectionError, Timeout) and "did not answer like
+  Canvas" (403, 500, ...) never say "rejected" (#17). A replace keeps the saved sync choices.
+- The token is only in the POST body. It is never in an address, a redirect, a log line or a
+  page sent back; after a failure the form keeps the address and asks for the token again.
+- Disconnect goes through `cli.remove_token` (what `bard disconnect` says, including the
+  revoke reminder); the archive is kept.
+- Erase goes through the same checks as `bard erase`: an unsafe folder is refused first, the
+  page lists what will be deleted (`cli.erase_preview`), nothing happens unless the user types
+  yes, and every outcome but "nothing to erase" and "not confirmed" ends with the revoke
+  reminder (`cli.erase_confirmed`). A partial erase lists what could not be removed and says
+  the erase is not complete. The page's saved course scan is forgotten after an erase.
+- Connect, disconnect and erase wait while a sync or a scan runs. They follow R1 (CSRF, Origin,
+  secret) and do not exist on the public demo (404).
+
 ## Known limits of this slice
 
-- Connecting is still `python -m bard connect` (slice b), and the token-rejected message still
-  names `bard connect --replace`, until slice (b) gives the page a Connect form.
 - The page does not start on its own or open the browser yet (slice a).
 - Setup's one-file speed probe (S3-14 `measure_rate_from`) is not on the page: it downloads a
   real file and needs the user's consent, so the page's times use S3-14's rough 1 MB/s rate and

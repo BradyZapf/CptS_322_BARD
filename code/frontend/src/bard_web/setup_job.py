@@ -20,16 +20,19 @@ from dataclasses import dataclass
 
 from bard import setup
 from bard.canvas_connection import CanvasUnreachable, NotAvailable, TokenRejected
-from bard.cli import SAVED_TOKEN_REJECTED
 from bard.models import CourseEstimate
 from bard.user import User
+
+# What the page says when Canvas no longer accepts the saved token (#132: the page's own fix,
+# not the CLI's `bard connect --replace`).
+TOKEN_REJECTED = ("Canvas did not accept your saved token: it expired or was removed in Canvas.\n"
+                  "Put in a new one on the Setup page, under Connect.")
 
 IDLE, RUNNING, DONE, FAILED = "idle", "running", "done", "failed"
 STARTED, ALREADY_RUNNING = "started", "already running"
 
-NOT_CONNECTED = "Not connected to Canvas yet. Run: python -m bard connect"
-CRASHED = ("The scan stopped because of an unexpected error. Nothing was changed. Try again, or "
-           "run python -m bard setup to see the details.")
+NOT_CONNECTED = "Not connected to Canvas yet. Connect on the Setup page first."
+CRASHED = "The scan stopped because of an unexpected error. Nothing was changed. Try again."
 
 
 def size_text(n: int) -> str:
@@ -115,6 +118,14 @@ class SetupJob:
             self._thread.start()
         return STARTED
 
+    def forget(self) -> None:
+        """#132. Drop the last scan's results (after an erase). Does nothing while one runs."""
+        with self._guard:
+            if self.state == RUNNING:
+                return
+            self.state, self.message, self.course_count = IDLE, "", 0
+            self.estimates, self.rows, self._current = [], [], set()
+
     def wait(self, timeout: float | None = None) -> bool:
         """Block until the running scan ends (for tests). True if it ended."""
         thread = self._thread
@@ -161,7 +172,7 @@ class SetupJob:
                 self.course_count, self._current = len(courses), current
             (self._scan or setup.scan_courses)(conn, courses, progress=self._progress)
         except TokenRejected:
-            self._finish(FAILED, SAVED_TOKEN_REJECTED)
+            self._finish(FAILED, TOKEN_REJECTED)
         except (CanvasUnreachable, NotAvailable) as error:
             self._finish(FAILED, f"Could not list your courses: {getattr(error, 'reason', error)}")
         except Exception:  # never let a crash leave the scan "running" forever

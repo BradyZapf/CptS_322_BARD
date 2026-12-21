@@ -8,14 +8,17 @@ Security model
 - Every URL carries a secret; a request whose path does not start with /<secret>/ is refused
   with 403. By default the secret is generated at startup. The demo container passes a fixed
   one so its public link survives a redeploy.
-- GET only, with one exception: POST to an action route (S3-10: /<secret>/sync and the three
-  Setup actions, /<secret>/setup/scan, /setup/save and /setup/schedule).
+- GET only, with one exception: POST to an action route (S3-10: /<secret>/sync, the three
+  Setup actions, /<secret>/setup/scan, /setup/save and /setup/schedule, and the account
+  actions /<secret>/connect, /disconnect and /erase, #132).
   PUT/DELETE/PATCH anywhere, and POST anywhere else -> 405. An action POST must also carry this
   run's CSRF token (a hidden form field, compared in constant time) and, when the browser sends
   an Origin header, come from this page's own origin; otherwise -> 403. Actions exist only when
   the page was given a User and listens on 127.0.0.1: the public demo has none.
 - No response contains the Canvas token. The page never reads it: actions call backend
   functions (bard.cli.run_sync, the S3-14 setup functions) that load the connection themselves.
+  The Connect form sends a new token in the POST body only; it is passed straight to
+  bard.cli.check_and_save_token and never put in a page, an address, a redirect or a log.
 - Content-Security-Policy: default-src 'self' blocks inline script on every page;
   form-action, base-uri and frame-ancestors limit forms, <base> and framing (#123).
 - Canvas HTML in an item is cut down to an allowlist of formatting tags (#123).
@@ -43,7 +46,14 @@ from markupsafe import Markup
 from werkzeug.datastructures import MultiDict
 
 from bard import setup as bard_setup
-from bard.cli import change_schedule
+from bard.cli import (
+    REVOKE_HINT,
+    change_schedule,
+    check_and_save_token,
+    erase_confirmed,
+    erase_preview,
+    remove_token,
+)
 from bard.exporter import Exporter
 from bard.search_index import SearchIndex
 from bard.semantic import Embedder
@@ -221,7 +231,8 @@ _NAV = [("courses", "Courses", "/"), ("due", "Due next", "/due"),
         ("coverage", "Coverage", "/coverage"), ("search", "Search", "/search"),
         ("sync", "Sync", "/sync"), ("setup", "Setup", "/setup")]
 # The only routes that accept POST (S3-10), as paths after the base.
-_ACTION_PATHS = ("/sync", "/setup/scan", "/setup/save", "/setup/schedule")
+_ACTION_PATHS = ("/sync", "/setup/scan", "/setup/save", "/setup/schedule",
+                 "/connect", "/disconnect", "/erase")
 LOCAL_HOST = "127.0.0.1"
 # What the sync page says after the button, keyed by ?started=... (Post/Redirect/Get).
 _START_MESSAGES = {
@@ -246,6 +257,12 @@ _SETUP_PROBLEMS = {
     "no-parts": "Tick at least one kind of coursework to download. Nothing was saved.",
     "not-connected": "Connect to Canvas before saving choices. Nothing was saved.",
 }
+# The Connect page (#132): what it says after an action, keyed by ?done=... (Post/Redirect/Get).
+_CONNECT_NOTES = {
+    "connected": "Connected. BARD checked the token with Canvas and saved it on this computer.",
+}
+# Canvas's own page for making an access token, after the school's address.
+TOKEN_PAGE = "/profile/settings"
 _MODULES_OPEN_LIMIT = 5  # a course with more modules than this starts with them collapsed
 
 
@@ -329,6 +346,9 @@ class WebServer:
         self.sync_job = SyncJob(user) if user is not None and host == LOCAL_HOST else None
         self.setup_job = SetupJob(user) if user is not None and host == LOCAL_HOST else None
         self.schedule_result: tuple[bool, str] = (True, "")  # what the last schedule change said
+        # #132: what the last disconnect or erase said, shown once on the page after it
+        self.account_result: tuple[bool, list[str]] = (True, [])
+        self.user = user if host == LOCAL_HOST else None
         self.embedder = embedder
         self.app = self._build_app()
 
@@ -607,7 +627,7 @@ class WebServer:
             return _page(
                 "setup.html", "Setup", base, active="setup", crumbs=crumbs, available=True,
                 connected=job.user.config_file.exists(), csrf_token=self.csrf_token,
-                snapshot=snapshot, scanning=snapshot["state"] == SCAN_RUNNING, done=done,
+                account=job.user.connected_as(), snapshot=snapshot, scanning=snapshot["state"] == SCAN_RUNNING, done=done,
                 terms=_by_term(snapshot["courses"]),
                 scope="all" if choices.courses is None else "chosen",
                 ticked=set(choices.courses or []), parts=_PART_LABELS, chosen_parts=choices.parts,
@@ -693,6 +713,96 @@ class WebServer:
                 abort(400)
             self.schedule_result = change_schedule(job.user, every)
             return redirect(f"{base}/setup?done=schedule", 303)
+
+        # ---- Connect, disconnect, erase (#132, S3-10 slices b and e) ----
+
+        def _local_user() -> User:
+            if self.user is None or self.setup_job is None:
+                abort(404)  # the public demo: no user, no actions
+            return self.user
+
+        def _busy() -> str:
+            """Why the account cannot be changed now, or "": never under a running sync or scan."""
+            if self.sync_job is not None and self.sync_job.state == RUNNING:
+                return "A sync is running. Wait until it has finished."
+            if self.setup_job is not None and self.setup_job.state == SCAN_RUNNING:
+                return "A course scan is running. Wait until it has finished."
+            return ""
+
+        def _connect_page(url: str = "", problem: list[str] | None = None,
+                          status: int = 200) -> tuple[str, int]:
+            from flask import request as flask_request
+            user = _local_user()
+            account = user.connected_as()
+            worked, lines = self.account_result
+            if flask_request.args.get("done") not in ("disconnected", "not-disconnected"):
+                worked, lines = True, []
+            crumbs = [("Courses", f"{base}/"), ("Setup", f"{base}/setup"), ("Connect", "")]
+            return _page(
+                "connect.html", "Connect to Canvas", base, active="setup", crumbs=crumbs,
+                csrf_token=self.csrf_token, account=account,
+                url=url or (account[0] if account else ""), token_page=TOKEN_PAGE,
+                note=_CONNECT_NOTES.get(flask_request.args.get("done", ""), ""),
+                problem=problem or [], result_lines=lines, result_worked=worked), status
+
+        @app.route(f"{base}/setup/connect", methods=["GET"])
+        def connect_page() -> tuple[str, int]:
+            return _connect_page()
+
+        @app.route(f"{base}/connect", methods=["POST"])
+        def connect_save() -> Response | tuple[str, int]:
+            # The CSRF and origin checks ran in _check_secret. The token is only ever in this
+            # POST body: never in an address, a redirect, a log line or the page sent back.
+            from flask import request as flask_request
+            user = _local_user()
+            url = flask_request.form.get("url", "")
+            busy = _busy()
+            if busy:
+                return _connect_page(url, [busy], 409)
+            worked, lines = check_and_save_token(user, url, flask_request.form.get("token", ""))
+            if not worked:
+                return _connect_page(url, lines, 400)
+            return redirect(f"{base}/setup/connect?done=connected", 303)
+
+        @app.route(f"{base}/disconnect", methods=["POST"])
+        def disconnect_now() -> Response | tuple[str, int]:
+            user = _local_user()
+            busy = _busy()
+            if busy:
+                return _connect_page(problem=[busy], status=409)
+            self.account_result = remove_token(user)
+            done = "disconnected" if self.account_result[0] else "not-disconnected"
+            return redirect(f"{base}/setup/connect?done={done}", 303)
+
+        @app.route(f"{base}/setup/erase", methods=["GET"])
+        def erase_page() -> str:
+            from flask import request as flask_request
+            user = _local_user()
+            worked, lines = self.account_result
+            if flask_request.args.get("done") not in ("erased", "not-erased"):
+                worked, lines = True, []
+            crumbs = [("Courses", f"{base}/"), ("Setup", f"{base}/setup"), ("Erase", "")]
+            return _page("erase.html", "Erase everything", base, active="setup", crumbs=crumbs,
+                         csrf_token=self.csrf_token, refusal=user.erase_refusal() or "",
+                         preview=erase_preview(user) or "", result_lines=lines,
+                         result_worked=worked, busy=_busy(), revoke_hint=REVOKE_HINT,
+                         problem=flask_request.args.get("problem", "") == "not-confirmed")
+
+        @app.route(f"{base}/erase", methods=["POST"])
+        def erase_now() -> Response:
+            # The same checks as `bard erase`: the refusal first (inside erase_confirmed), and
+            # nothing happens unless the user typed yes.
+            from flask import request as flask_request
+            user = _local_user()
+            if flask_request.form.get("confirm", "").strip().lower() != "yes":
+                return redirect(f"{base}/setup/erase?problem=not-confirmed", 303)
+            if _busy():
+                return redirect(f"{base}/setup/erase", 303)
+            self.account_result = erase_confirmed(user)
+            assert self.setup_job is not None
+            self.setup_job.forget()
+            return redirect(f"{base}/setup/erase?done={'erased' if self.account_result[0] else 'not-erased'}",
+                            303)
 
         @app.route(f"{base}/export.js")
         def export_js() -> Response:
