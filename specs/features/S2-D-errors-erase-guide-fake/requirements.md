@@ -46,6 +46,9 @@ The existing FR-09 behaviour spec describes the connector, not this file.
 - It explains how files are laid out and named, what each of the five file statuses means, and to use `bard search`
 - It contains no token and no coursework text, and a test checks for both against the fake data
 - It also explains the `modules/` folder and how each module entry names its item by id, first-seen times, the `(earlier <date>)` copies of re-uploaded files, and the coverage report (blocked is normal; a blocked Files tab does not mean the course has no files)
+- The `(earlier <date>)` copies are explained as "if you see one": the re-upload work that makes them is not in `main` yet (S2-C plan), so the guide does not promise them
+- It says the coverage report is shown after a sync but not saved in the archive, so an AI reading the folder cannot see it; it names every coverage state, says OCR text may contain mistakes (`OCR_HEADER`), and that a `saved` PDF can be partly read
+- It says where the install steps are (the project URL, one constant) and that an MCP app needs the full path to `bard-mcp` when it is installed in a virtual environment
 - The status names match `FileStatus` exactly, and a test fails if `FileStatus` gains a status the guide does not explain
 - It is for the user's own AI tool, not for agents working on this repo (that is `AGENTS.md`)
 - It says what the tool is and how the archive got there: synced read-only from the user's own Canvas, text copies of readable files, OCR when turned on, the search index and search by meaning

@@ -10,7 +10,7 @@ from bard_web.archive import course_folders
 
 from bard import ai_guide
 from bard.ai_connector import AiConnector
-from bard.models import FileStatus
+from bard.models import OCR_HEADER, FileStatus
 from bard.search_index import SearchIndex
 from bard.sync import SyncCoursework
 from fakes import TOKEN, FakeCanvas, text_pdf
@@ -80,6 +80,26 @@ def test_the_guide_explains_layout_naming_and_search(archive):
                   "files/", "submissions/", "modules/", "index.db", "-<id>", ".pdf.md",
                   f"{ai_guide.CLI} search", "--exact", "--meaning"):
         assert words in text, words
+    # the text-copy example matches what the sync really wrote (a name, its id, then .md)
+    saved = sorted(p.name for p in (archive / "FAKE-101" / "files").iterdir())
+    assert len(saved) == 2 and saved[1] == saved[0] + ".md"
+    assert "slides-102.pdf` ->\n   `slides-102.pdf.md`" in text
+
+
+def test_the_guide_says_ocr_text_may_have_mistakes_and_pdfs_can_be_partly_read(archive):
+    _sync(archive)
+    text = _guide(archive)
+    assert OCR_HEADER in text
+    assert "partly read" in text and "pages not read" in text
+
+
+def test_the_guide_says_the_coverage_report_is_not_in_the_folder(archive):
+    _sync(archive)
+    text = _guide(archive)
+    assert "not saved in this folder" in text
+    assert "n/a" in text  # every coverage state is named, including "not recorded yet"
+    # the first_seen example uses the real key: course code, item type (class name), id
+    assert "/Assignment/" in text and "/CourseFile/" in text
 
 
 def test_the_guide_explains_modules_first_seen_earlier_copies_and_coverage(archive):
@@ -105,8 +125,12 @@ def test_the_guide_names_every_connector_tool_and_how_to_connect(archive):
     _sync(archive)
     text = _guide(archive)
     assert ai_guide.MCP_COMMAND in text and '"command"' in text
-    for tool in AiConnector(archive)._dispatch_table():
+    served = set(AiConnector(archive)._dispatch_table())
+    # every served tool is named, and no tool is named that the connector does not serve
+    assert set(ai_guide.CONNECTOR_TOOLS) == served
+    for tool in served:
         assert f"`{tool}`" in text, tool
+    assert f"which {ai_guide.MCP_COMMAND}" in text  # a venv install needs the full path
 
 
 def test_the_guide_says_what_is_shared_honestly(archive):
@@ -122,14 +146,16 @@ def test_the_guide_says_how_to_set_it_up_yourself(archive):
     for command in ("connect", "setup", "sync", "schedule"):
         assert f"{ai_guide.CLI} {command}" in text, command
     assert ai_guide.WEB_COMMAND in text
+    assert ai_guide.PROJECT_URL in text  # where the install steps are
 
 
 def test_the_product_name_comes_from_one_constant(monkeypatch):
     monkeypatch.setattr(ai_guide, "PRODUCT_NAME", "Some Other Name")
     text = ai_guide.guide_text()
     assert "Some Other Name" in text
-    # BARD_HOME and ~/BARD are the folder setting and default folder, not the product name
-    assert "BARD" not in text.replace("BARD_HOME", "").replace("~/BARD", "")
+    # BARD_HOME, ~/BARD and the repo URL are the folder setting, default folder and repo name
+    rest = text.replace("BARD_HOME", "").replace("~/BARD", "").replace(ai_guide.PROJECT_URL, "")
+    assert "BARD" not in rest
 
 
 def test_an_unchanged_guide_is_not_rewritten(archive):
