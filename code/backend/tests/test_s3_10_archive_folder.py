@@ -121,6 +121,35 @@ def test_another_programs_index_db_does_not_make_it_a_bard_folder(home, config):
     assert "other files" in archive_folder.check(str(other), config).problem
 
 
+def test_an_archive_from_the_first_version_is_still_a_bard_folder(home, config):
+    # its index.db had only the search table
+    (home / "old" / "FAKE-101").mkdir(parents=True)
+    db = sqlite3.connect(home / "old" / "index.db")
+    db.execute("create virtual table docs using fts5(key UNINDEXED, course, title, body)")
+    db.commit()
+    db.close()
+    assert archive_folder.check(str(home / "old"), config).kind == archive_folder.ARCHIVE
+
+
+def test_a_first_sync_cut_off_at_its_first_file_leaves_a_bard_folder(home, config, monkeypatch):
+    # or neither Erase nor the Folder step would know the folder again
+    user = _picked(config, home / "Mine")
+
+    def die(self, *_args, **_kwargs):
+        raise KeyboardInterrupt
+    with FakeCanvas() as fc:
+        course = fc.course(1)
+        course.page("Week 1")
+        course.file("week1.pdf", text_pdf("Week one"))
+        assert user.connect_canvas(URL, TOKEN)
+        monkeypatch.setattr(SearchIndex, "add_item", die)
+        with pytest.raises(KeyboardInterrupt):
+            cli.run_sync(user)
+    assert any(p.is_file() and p.name != "index.db" for p in (home / "Mine").rglob("*"))
+    assert archive_folder.check(str(home / "Mine"), config).kind == archive_folder.ARCHIVE
+    assert user.erase_refusal() is None
+
+
 @pytest.mark.parametrize("name", ["Documents", "Desktop", "Downloads", "OneDrive", "OneDrive/Documents"])
 def test_an_empty_shared_folder_is_still_refused(home, config, name):
     # empty today, full of the user's own files on the day they erase
@@ -417,6 +446,19 @@ def test_a_scan_is_not_left_behind_in_a_folder_that_never_held_coursework(home, 
     assert (home / "First" / SCAN_FILE).is_file()
     _post(server, client, "setup/folder", folder=str(home / "Second"))
     assert not (home / "First" / SCAN_FILE).exists() and (home / "Second" / SCAN_FILE).is_file()
+
+
+@pytest.mark.skipif(os.name != "posix", reason="links need special rights on Windows")
+def test_choosing_the_folder_the_default_links_to_keeps_the_scan(home, config):
+    (home / "real").mkdir()
+    (home / "BARD").symlink_to(home / "real")
+    with FakeCanvas() as fc:
+        fc.course(1).page("Week 1")
+        server, client = _server(_user(config))
+        _post(server, client, "connect", url=URL, token=TOKEN)
+        assert server.setup_job.wait(WAIT)
+    _post(server, client, "setup/folder", folder=str(home / "BARD"))
+    assert (home / "real" / SCAN_FILE).is_file()
 
 
 def test_erasing_on_the_page_goes_back_to_the_default_without_making_it(home, config):

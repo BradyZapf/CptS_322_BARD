@@ -326,7 +326,7 @@ No step moves on by itself, and nothing happens out of nowhere without visible f
   folder window and only fills in the box. **Use this folder** saves and stays, saying where the
   coursework goes, how many saved courses are already there, and to keep the folder where it is.
 - **What may be chosen** (`archive_folder.check`): a new folder, an empty one, or an archive BARD
-  made (its `index.db` has BARD's tables). Refused, with a `BARD` folder inside it offered when that
+  made (its `index.db` has BARD's search table). Refused, with a `BARD` folder inside it offered when that
   would work: a folder with other files, a whole drive, the home folder and those around it, the
   shared folders (Documents, Desktop, Downloads, ...) even when empty, BARD's settings folder, and a
   folder inside another archive. Erase deletes this folder, so none of these may ever be it.

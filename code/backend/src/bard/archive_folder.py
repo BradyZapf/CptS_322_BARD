@@ -21,8 +21,9 @@ from pathlib import Path
 FOLDER_NAME = "BARD"  # the default folder's name, and the one offered inside a fuller folder
 NEW, EMPTY, ARCHIVE = "new", "empty", "archive"
 
-# Tables every sync creates in index.db: they tell BARD's index from another program's file.
-_OUR_TABLES = {"docs", "first_seen"}
+# What tells BARD's index.db from another program's: the search table every version has made
+# since the first, with these columns. A sync makes it before it saves any coursework.
+_OUR_COLUMNS = {"key", "course", "title", "body"}
 # What does not make a folder "used": the page's saved course scan, and files the computer adds.
 _IGNORED = {".setup-scan.json", ".ds_store", ".localized", "desktop.ini", "thumbs.db"}
 # Folders the computer gives everyone. One may be empty today and full of the user's own files
@@ -86,12 +87,12 @@ def is_archive(folder: Path) -> bool:
     try:
         db = sqlite3.connect(f"{index.resolve().as_uri()}?mode=ro", uri=True)
         try:
-            names = {row[0] for row in db.execute("select name from sqlite_master where type = 'table'")}
+            columns = {row[1] for row in db.execute("pragma table_info(docs)")}
         finally:
             db.close()
     except (sqlite3.Error, OSError):
         return False
-    return _OUR_TABLES <= names
+    return _OUR_COLUMNS <= columns
 
 
 def is_unused(folder: Path) -> bool:

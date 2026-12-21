@@ -229,8 +229,9 @@ class SetupJob:
             self._save()
         else:
             self._load()
-        if old != self.user.storage_path and not archive_folder.is_archive(old):
-            with suppress(OSError):
+        with suppress(OSError):  # the old folder may be gone
+            # samefile: the default may be a link to the folder just chosen
+            if not os.path.samefile(old, self.user.storage_path) and not archive_folder.is_archive(old):
                 (old / SCAN_FILE).unlink(missing_ok=True)
 
     def forget(self) -> None:
