@@ -55,9 +55,12 @@ from bard.cli import (
     remove_token,
 )
 from bard.exporter import Exporter
+from bard.ocr import LAPTOP_WARNING
 from bard.search_index import SearchIndex
+from bard.semantic import TURNED_OFF_HINT as MEANING_TURNED_OFF
 from bard.semantic import Embedder
 from bard.user import User
+from bard_web import extras
 from bard_web.archive import course_folders
 from bard_web.browse import (
     KIND_LABELS,
@@ -232,6 +235,7 @@ _NAV = [("courses", "Courses", "/"), ("due", "Due next", "/due"),
         ("sync", "Sync", "/sync"), ("setup", "Setup", "/setup")]
 # The only routes that accept POST (S3-10), as paths after the base.
 _ACTION_PATHS = ("/sync", "/setup/scan", "/setup/save", "/setup/parts", "/setup/schedule",
+                 "/setup/download", "/setup/feature",
                  "/connect", "/disconnect", "/erase")
 LOCAL_HOST = "127.0.0.1"
 # What the sync page says after the button, keyed by ?started=... (Post/Redirect/Get).
@@ -254,6 +258,11 @@ _SETUP_NOTES = {
     "scanning": "A scan is already running. Its progress is below.",
     "saved": "Choices saved. The next sync, from this page or on its schedule, uses them.",
     "connected": "Connected. BARD is looking at your courses now; each appears as it is counted.",
+    "download": "Download started. You can keep using BARD; this page shows when it is done.",
+    "ocr-on": f"OCR is on. The next sync reads scanned files. It is {LAPTOP_WARNING}.",
+    "ocr-off": "OCR is off. Scanned files are listed as unreadable in the sync report.",
+    "meaning-on": "Search by meaning is on.",
+    "meaning-off": "Search by meaning is off. Search finds your exact words only.",
 }
 _SETUP_PROBLEMS = {
     "scan-first": "Scan your courses first, so BARD knows which courses there are. Nothing was saved.",
@@ -362,6 +371,8 @@ class WebServer:
         # Actions (S3-10) only for the user's own page on this computer, never the demo.
         self.sync_job = SyncJob(user) if user is not None and host == LOCAL_HOST else None
         self.setup_job = SetupJob(user) if user is not None and host == LOCAL_HOST else None
+        # #132: model downloads from the Settings step, only on the user's own page
+        self.download_job = extras.DownloadJob() if self.setup_job is not None else None
         self.schedule_result: tuple[bool, str] = (True, "")  # what the last schedule change said
         # #132: what the last disconnect or erase said, shown once on the page after it
         self.account_result: tuple[bool, list[str]] = (True, [])
@@ -371,6 +382,9 @@ class WebServer:
 
     def _search_index(self) -> SearchIndex:
         path = self.storage_path / "index.db"
+        user = self.setup_job.user if self.setup_job is not None else None
+        if user is not None and not user.load_choices().meaning:  # #132: turned off in Settings
+            return SearchIndex(path, embedder=None, off_reason=MEANING_TURNED_OFF)
         return SearchIndex(path) if self.embedder is None else SearchIndex(path, embedder=self.embedder)
 
     def url(self) -> str:
@@ -707,8 +721,16 @@ class WebServer:
             schedule_worked, schedule_line = self.schedule_result
             if flask_request.args.get("done") != "schedule":
                 schedule_worked, schedule_line = True, ""
+            assert self.download_job is not None
+            features = [{
+                "kind": kind, "status": extras.status(kind), "size": extras.SIZES[kind],
+                "no_extra": extras.NO_EXTRA_TEXT[kind],
+                "on": choices.ocr if kind == "ocr" else choices.meaning,
+                "download": self.download_job.snapshot(kind),
+            } for kind in extras.KINDS]
             return _step_page(
-                "setup_settings.html", "settings", "Settings",
+                "setup_settings.html", "settings", "Settings", features=features,
+                laptop_warning=LAPTOP_WARNING,
                 connected=job.user.config_file.exists(), parts=_PART_LABELS,
                 chosen_parts=choices.parts, schedules=_SCHEDULES,
                 schedule_now=change_schedule(job.user, "status")[1],
@@ -793,7 +815,7 @@ class WebServer:
                     job.user.save_choices(bard_setup.SyncChoices(
                         courses=saved.courses if courses is False else courses,
                         parts=saved.parts if parts is False else parts,
-                        schedule=saved.schedule, ocr=saved.ocr))
+                        schedule=saved.schedule, ocr=saved.ocr, meaning=saved.meaning))
                 except ValueError:
                     problem = "not-connected"
             if problem:
@@ -814,6 +836,54 @@ class WebServer:
             job = _setup_job()
             parts = set(flask_request.form.getlist("part")) & bard_setup.SYNC_PARTS
             return _save(job, False, parts, "settings")
+
+        def _kind(value: str) -> str:
+            if value not in extras.KINDS:
+                abort(400)
+            return value
+
+        @app.route(f"{base}/setup/download", methods=["POST"])
+        def setup_download() -> Response:
+            # Download a model (never install the Python extra: the page cannot). Downloading
+            # never turns OCR or search by meaning on or off.
+            from flask import request as flask_request
+            _setup_job()
+            assert self.download_job is not None
+            kind = _kind(flask_request.form.get("kind", ""))
+            if extras.status(kind) == extras.NO_EXTRA:
+                abort(409)
+            self.download_job.start(kind)
+            return redirect(f"{base}/setup/settings?done=download#{kind}", 303)
+
+        @app.route(f"{base}/setup/download/status")
+        def setup_download_status() -> Response:
+            from flask import request as flask_request
+            _setup_job()
+            assert self.download_job is not None
+            kind = _kind(flask_request.args.get("kind", ""))
+            snapshot = self.download_job.snapshot(kind)
+            snapshot["ready"] = snapshot["state"] != "running" and extras.status(kind) == extras.READY
+            response = jsonify(snapshot)
+            response.headers["Cache-Control"] = "no-store"
+            return response
+
+        @app.route(f"{base}/setup/feature", methods=["POST"])
+        def setup_feature() -> Response:
+            # Turn OCR or search by meaning on or off: a saved choice, kept with the others.
+            from flask import request as flask_request
+            job = _setup_job()
+            kind = _kind(flask_request.form.get("kind", ""))
+            turn_on = flask_request.form.get("on", "") == "1"
+            choices = job.user.load_choices()
+            if kind == "ocr":
+                choices.ocr = turn_on
+            else:
+                choices.meaning = turn_on
+            try:
+                job.user.save_choices(choices)
+            except ValueError:
+                return redirect(f"{base}/setup/settings?problem=not-connected", 303)
+            return redirect(f"{base}/setup/settings?done={kind}-{'on' if turn_on else 'off'}#{kind}", 303)
 
         @app.route(f"{base}/setup/schedule", methods=["POST"])
         def setup_schedule() -> Response:

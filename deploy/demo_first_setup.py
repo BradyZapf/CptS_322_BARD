@@ -6,7 +6,8 @@
 Runs the real web page (bard-web) in a throwaway BARD home that starts NOT connected, against
 the hand-written fake Canvas from code/backend/tests/fakes.py. Nothing here talks to a real
 Canvas or touches ~/BARD or ~/.bard: the fake answers every Canvas request in this process, the
-computer's scheduler is never changed (automatic sync is only recorded), no model is downloaded,
+computer's scheduler is never changed (automatic sync is only recorded), no model is downloaded
+(the Settings step's downloads are pretend),
 and the throwaway folder is deleted when you stop it with Ctrl-C.
 
 On the Connect step, use the Canvas address and demo token this script prints. The "Get my
@@ -90,6 +91,38 @@ def _no_real_scheduler() -> None:
     schedule.status = lambda: f"{state['every']} (demo: not really scheduled)"  # type: ignore[assignment]
 
 
+def _fake_models(server) -> None:  # noqa: ANN001  (WebServer, imported late)
+    """The Settings step's downloads are pretend in the demo: a few progress lines, no network,
+    and afterwards the part shows as downloaded (a made-up engine stands in for the model)."""
+    import time
+
+    from bard_web import extras
+
+    from bard import ocr, search_index, sync
+    from fakes import FakeEmbedder, FakeOcr
+
+    have = {"ocr": False, "meaning": False}
+
+    def pretend(kind):  # noqa: ANN001, ANN202
+        def download(say):  # noqa: ANN001, ANN202
+            for step in ("Connecting", "Downloading", "Checking"):
+                say(f"{step}... (demo: nothing is really downloaded)")
+                time.sleep(1)
+            have[kind] = True
+            return True
+        return download
+
+    server.download_job = extras.DownloadJob({kind: pretend(kind) for kind in extras.KINDS})
+    extras.ocr_status = lambda: extras.READY if have["ocr"] else extras.NO_MODEL
+    extras.meaning_status = lambda: extras.READY if have["meaning"] else extras.NO_MODEL
+
+    def embedder():  # noqa: ANN202
+        return (FakeEmbedder(), "") if have["meaning"] else (None, "Search by meaning: not downloaded yet")
+    search_index.load_embedder = embedder
+    sync.load_embedder = embedder
+    ocr.find_engine = lambda: FakeOcr() if have["ocr"] else ocr.MissingOcr(ocr.MODEL_HINT)
+
+
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
     parser.add_argument("--port", type=int, default=5055)
@@ -114,6 +147,7 @@ def main(argv: list[str] | None = None) -> int:
             build_courses(fc)
             user = User(tmp / "BARD", tmp / ".bard" / "config.json")
             server = WebServer(user.storage_path, port=args.port, user=user)
+            _fake_models(server)
             url = server.url()
             print("BARD first-time setup demo (made-up courses, nothing real)\n")
             print(f"  Open:            {url}")
@@ -128,6 +162,9 @@ def main(argv: list[str] | None = None) -> int:
             except KeyboardInterrupt:
                 pass
     finally:
+        # a second Ctrl-C or kill while cleaning up must not leave the folder behind
+        signal.signal(signal.SIGINT, signal.SIG_IGN)
+        signal.signal(signal.SIGTERM, signal.SIG_IGN)
         shutil.rmtree(tmp, ignore_errors=True)
         print("\nStopped; the throwaway home was deleted.")
     return 0

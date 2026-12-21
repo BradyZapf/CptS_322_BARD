@@ -5,7 +5,7 @@
     python -m bard sync [--term T] [--ocr | --no-ocr]  FR-02  (S1-00 + S1-02a, S1-02b; #130)
     python -m bard due              FR-07  (S1-03)
     python -m bard search "late policy" [--exact | --meaning]   FR-06, FR-11  (S1-04, S3-13)
-    python -m bard semantic download|rebuild|status           FR-11  (S3-13)
+    python -m bard semantic download|rebuild|status|on|off    FR-11  (S3-13; on/off #132)
     python -m bard erase            FR-10  (S1-05)
     python -m bard ocr download     S3-12: get the OCR model once (about 1.7 GB)
     python -m bard ocr on|off|status   #130: OCR on sync is off unless turned on here
@@ -30,7 +30,15 @@ from . import ocr, schedule, setup
 from .canvas_connection import CanvasUnreachable, NotAvailable
 from .coverage_report import build_coverage, render
 from .search_index import SearchIndex
-from .semantic import MODEL_NAME, VectorIndex, download_model, load_embedder, model_dir
+from .semantic import (
+    MODEL_DOWNLOAD_SIZE,
+    MODEL_NAME,
+    TURNED_OFF_HINT,
+    VectorIndex,
+    download_model,
+    load_embedder,
+    model_dir,
+)
 from .sync import TOKEN_REJECTED, SyncCoursework, describe_meaning_update
 from .user import User
 
@@ -144,7 +152,10 @@ def setup_choices(user: User) -> int:
         return 1
     course_ids = _ask_courses(courses)
     parts = _ask_parts()
-    choices = setup.SyncChoices(courses=course_ids, parts=parts, ocr=user.load_choices().ocr)
+    # #132: keep the saved automatic-sync, OCR and search-by-meaning settings
+    saved = user.load_choices()
+    choices = setup.SyncChoices(courses=course_ids, parts=parts, schedule=saved.schedule,
+                                ocr=saved.ocr, meaning=saved.meaning)
     _report_sync_times(conn, estimates, files_by_course, choices)
     user.save_choices(choices)
     print("Sync choices saved.")
@@ -440,7 +451,11 @@ def erase(user: User) -> int:
 
 def search(user: User, query: str, mode: str) -> int:
     """FR-06, FR-11. Hybrid by default; --exact is keyword only, --meaning meaning only."""
-    index = SearchIndex(user.storage_path / "index.db")
+    if user.load_choices().meaning:
+        index = SearchIndex(user.storage_path / "index.db")
+    else:  # #132: turned off in Settings
+        index = SearchIndex(user.storage_path / "index.db", embedder=None,
+                            off_reason=TURNED_OFF_HINT)
     hits = index.search(query, mode=mode)
     # The "how it matched" label only means something when both kinds of search ran.
     reason = index.meaning_off_reason() if mode != "exact" and query.strip() else None
@@ -465,7 +480,7 @@ def semantic(user: User, action: str) -> int:
         except ImportError:
             print("Search by meaning is not installed. Install it with: pip install .[semantic]")
             return 1
-        print(f"Downloading the search-by-meaning model {MODEL_NAME} (about 67 MB) to {model_dir()}.\n"
+        print(f"Downloading the search-by-meaning model {MODEL_NAME} ({MODEL_DOWNLOAD_SIZE}) to {model_dir()}.\n"
               "This is the only time BARD downloads it; your coursework is not sent anywhere.")
         try:
             where = download_model()
@@ -477,6 +492,19 @@ def semantic(user: User, action: str) -> int:
             return 1
         print(f"Done: the model is in {where}. Run  bard semantic rebuild  (or the next  bard sync ) "
               "to index your archive.")
+        return 0
+    if action in ("on", "off"):  # #132: its own setting, like `bard ocr on|off`
+        choices = user.load_choices()
+        choices.meaning = action == "on"
+        try:
+            user.save_choices(choices)
+        except (OSError, ValueError) as error:
+            print(f"Could not change the search-by-meaning setting: {error}")
+            return 1
+        print(f"Search by meaning is {action}.")
+        return 0
+    if not user.load_choices().meaning and action == "status":
+        print(TURNED_OFF_HINT)
         return 0
     embedder, reason = load_embedder()
     vectors = VectorIndex(user.storage_path / "index.db")
@@ -529,7 +557,7 @@ def main(argv: list[str] | None = None) -> int:
                      help="by meaning only")
     q.set_defaults(mode="hybrid")
     m = sub.add_parser("semantic", help="search by meaning: download the model, rebuild, status")
-    m.add_argument("action", choices=["download", "rebuild", "status"])
+    m.add_argument("action", choices=["download", "rebuild", "status", "on", "off"])
     sub.add_parser("erase")
     o = sub.add_parser("ocr", help="OCR for scanned PDFs and images")
     o.add_argument("action", choices=["download", "on", "off", "status"],

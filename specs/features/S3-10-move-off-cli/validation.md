@@ -102,6 +102,21 @@ FakeCanvas; the scheduler lock lives in a throwaway home.
   `test_a_sync_from_the_sync_tab_still_goes_to_the_sync_tab`,
   `test_the_sync_script_opens_the_courses_only_where_asked`, `test_no_wizard_page_contains_the_token`;
   past-term courses: `test_a_chosen_course_from_a_past_term_is_synced` (test_s3_14_setup.py).
+- R6 settings (#132, `test_s3_10_web_settings.py`) -> page: `test_ocr_is_off_by_default_and_labelled_not_for_laptops`,
+  `test_each_download_shows_its_size_before_downloading`,
+  `test_without_the_python_extra_the_page_explains_and_offers_no_download`, `test_a_ready_model_says_so`;
+  download: `test_downloading_runs_in_the_background_and_never_turns_ocr_on`,
+  `test_a_failed_download_says_it_did_not_finish`, `test_a_crashing_download_ends_plainly`,
+  `test_one_download_of_each_at_a_time`, `test_the_page_uses_the_commands_own_download_functions`,
+  `test_the_meaning_download_without_the_extra_says_so`;
+  on/off: `test_turning_ocr_on_and_off_saves_the_setting_and_keeps_the_rest`,
+  `test_turning_search_by_meaning_off_is_used_by_web_search`, `test_search_by_meaning_off_is_used_by_cli_search`,
+  `test_search_by_meaning_off_embeds_nothing_on_sync`, `test_cli_semantic_on_and_off`,
+  `test_an_old_config_has_search_by_meaning_on`, `test_the_ocr_off_reason_points_to_the_setup_page_first`;
+  safe: `test_settings_actions_need_the_csrf_token_and_this_site`, `test_an_unknown_kind_is_refused`,
+  `test_the_public_demo_has_no_settings_actions`, `test_the_settings_script_writes_text_never_html`,
+  `test_status_checks_look_on_disk_only`; `bard setup` keeping the schedule:
+  `test_running_setup_again_keeps_the_saved_schedule_and_settings` (test_s3_14_setup.py).
 - Demo, by hand: `deploy/demo_first_setup.py` runs the page against the fake Canvas in a
   throwaway home that starts not connected.
 

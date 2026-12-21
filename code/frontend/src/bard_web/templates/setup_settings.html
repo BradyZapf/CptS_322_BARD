@@ -1,5 +1,7 @@
 {% extends "base.html" %}
-{# #132 step 4: what to download and automatic sync. #}
+{# #132 step 4: what to download, automatic sync, and OCR and search by meaning: each a
+   download (shown with its size; the page cannot install the Python extra) and a separate
+   on/off setting. settings.js only follows a running download. #}
 {% block content %}
 <h1>Settings</h1>
 {% include "_wizard.html" %}
@@ -36,5 +38,57 @@
     <button type="submit"{% if not connected %} disabled{% endif %}>Save schedule</button>
   </form>
 </section>
+
+{% for f in features %}
+<section class="setup-section feature" id="{{ f.kind }}" aria-labelledby="feature-{{ f.kind }}-h">
+  {% if f.kind == "ocr" %}
+  <h2 id="feature-ocr-h">Read scanned files (OCR)</h2>
+  <p class="muted">Some instructors post scans: PDFs that are pictures of pages. OCR reads the words
+  in them so search finds them. It runs on this computer.</p>
+  {% else %}
+  <h2 id="feature-meaning-h">Search by meaning</h2>
+  <p class="muted">Finds passages that mean what you typed, not only the exact words ("late work"
+  finds "extension policy"). It runs on this computer.</p>
+  {% endif %}
+
+  <h3>1. Download</h3>
+  {% if f.status == "no-extra" %}
+  <p class="status-reason">{{ f.no_extra }}</p>
+  {% elif f.status == "ready" %}
+  <p class="notice">Downloaded and ready.</p>
+  {% else %}
+  <form method="post" action="{{ base }}/setup/download" class="download-form">
+    <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+    <input type="hidden" name="kind" value="{{ f.kind }}">
+    <button type="submit"{% if f.download.state == "running" %} disabled{% endif %}>Download ({{ f.size }})</button>
+  </form>
+  <p class="muted">Downloads once ({{ f.size }}) and keeps it on this computer. Downloading does not turn it on.</p>
+  {% endif %}
+  <div class="download-progress" data-kind="{{ f.kind }}" data-state="{{ f.download.state }}"
+       data-status-url="{{ base }}/setup/download/status?kind={{ f.kind }}"{% if not f.download.lines and f.download.state == "idle" %} hidden{% endif %}>
+    <p class="download-state" role="status" aria-live="polite">
+      {%- if f.download.state == "running" %}Downloading&#8230;
+      {%- elif f.download.state == "done" %}Download finished.
+      {%- elif f.download.state == "failed" %}The download did not finish.{% endif -%}
+    </p>
+    <pre class="sync-log download-log">{{ f.download.lines | join("\n") }}</pre>
+  </div>
+
+  <h3>2. On or off</h3>
+  <p>Now: <strong id="{{ f.kind }}-now">{{ "on" if f.on else "off" }}</strong>{% if f.kind == "ocr" %}
+    <span class="tag status">{{ laptop_warning }}</span>{% endif %}</p>
+  {% if f.kind == "ocr" %}<p class="muted">Off by default. On a laptop a sync with OCR can take
+  much longer (about 20 to 45 seconds a page) and runs the fan. Turn it on only if you need your
+  scans searchable, ideally on a desktop or while plugged in.</p>{% endif %}
+  <form method="post" action="{{ base }}/setup/feature">
+    <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+    <input type="hidden" name="kind" value="{{ f.kind }}">
+    <input type="hidden" name="on" value="{{ '0' if f.on else '1' }}">
+    <button type="submit" class="secondary"{% if not connected %} disabled{% endif %}>Turn {{ "off" if f.on else "on" }}</button>
+  </form>
+  {% if f.on and f.status != "ready" %}<p class="status-reason">It is on, but it cannot run until it is downloaded.</p>{% endif %}
+</section>
+{% endfor %}
 <p class="wizard-next"><a href="{{ base }}/setup/terms">Back</a> &middot; <a class="button-link" href="{{ base }}/setup/first-sync">Next: first sync</a></p>
+<script src="{{ url_for('static', filename='js/settings.js') }}"></script>
 {% endblock %}

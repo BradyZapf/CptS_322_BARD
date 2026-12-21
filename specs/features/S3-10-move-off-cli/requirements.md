@@ -152,6 +152,23 @@ The issue suggests splitting the story. Each slice is one pull request on top of
 - A course chosen one by one from a past term is really synced: with chosen courses, sync looks
   them up among all of Canvas's courses (S3-14 change). "All my current courses" is unchanged.
 
+### R6: Settings step: OCR and search by meaning (#132, after #130)
+
+- Settings shows what to download (the parts), automatic sync (R3), and two more parts, each in
+  two separate halves:
+  - **Download:** a button that says the size first (OCR about 1.7 GB, search by meaning about
+    67 MB) and runs the commands' own download (`ocr.download_and_check`,
+    `semantic.download_model`) in the background, with live progress (`static/js/settings.js`,
+    text only). The page cannot install the Python extra: without it, it says so plainly and
+    offers no download (409 if forced).
+  - **On/off:** a saved setting. OCR is off by default and labelled "not recommended on laptops"
+    (`ocr.LAPTOP_WARNING`); search by meaning (`SyncChoices.meaning`, new, default on so S3-13
+    behaves as before) turns off both web and CLI search by meaning and the embedding on sync,
+    and says how to turn it back on. Downloading never turns either on.
+- OCR's off reason (`ocr.OCR_OFF_HINT`) names the Setup page's Settings step first, and the
+  commands second. `bard semantic on|off` matches `bard ocr on|off`.
+- `bard setup` keeps the saved schedule, OCR and search-by-meaning settings when it saves.
+
 ## Known limits of this slice
 
 - The page does not start on its own or open the browser yet (slice a).
