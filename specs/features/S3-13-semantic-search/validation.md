@@ -11,9 +11,15 @@ Done means all of these are true. The pull request template has the checklist to
   `pytest -m real_model` passes on Ubuntu
 - `python scripts/eval_search.py` results for the real model are recorded in
   `docs/Reports/03_TestPlan.md` (TC-12)
-- Tried by hand: `pip install .[semantic]`, `bard semantic download`, `bard sync`, then
-  `bard search` with a paraphrase, `--exact`, and the web page with and without the checkbox
-- Without the extra: `bard sync` and `bard search` work as before and say how to turn it on
+- Tried by hand: `pip install .[semantic]` (now plain `pip install .`, #132), `bard semantic
+  download`, `bard sync`, then `bard search` with a paraphrase, `--exact`, and the web page with
+  and without the checkbox
+- Without fastembed or the model: `bard sync` and `bard search` work as before and say how to
+  fix it
+- #132: the installed app loads fastembed and the model (`BARD semantic download`, then
+  `BARD semantic status` says "Search by meaning is on"), checked with the Linux bundle in a
+  temporary home folder; the setup page's automatic download and its failure line are tested in
+  `test_s3_10_web_settings.py` (S3-10 R6)
 
 ## Done-when checks mapped to tests
 

@@ -358,14 +358,13 @@ def test_the_terms_step_asks_once_about_past_terms_and_saves_the_answer(user):
         assert resp.headers["Location"].endswith("/setup/settings?done=saved")
         assert user.load_choices().past_terms is True and user.load_choices().courses is None
         assert 'name="past_terms" value="on" checked>' in _get(server, client, "setup/terms")
-        # the Settings step (parts, automatic sync, OCR and search by meaning) keeps the answer
+        # the Settings step (parts, automatic sync and OCR) keeps the answer
         _post(server, client, "setup/parts", {"part": ["files"]})
         assert user.load_choices().past_terms is True
         _post(server, client, "setup/schedule", {"every": "weekly"})
         assert user.load_choices().past_terms is True
         _post(server, client, "setup/feature", {"kind": "ocr", "on": "1"})
-        _post(server, client, "setup/feature", {"kind": "meaning", "on": ""})
-        assert user.load_choices().meaning is False and user.load_choices().past_terms is True
+        assert user.load_choices().ocr is True and user.load_choices().past_terms is True
         assert "plus all your past terms (downloaded once)" in _get(server, client, "setup/first-sync")
         # saving the Terms step without the box turns it off again
         _post(server, client, "setup/save", {"scope": "all"})

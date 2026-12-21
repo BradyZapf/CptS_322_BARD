@@ -6,8 +6,7 @@ queries and the exact-term queries, how many "should find nothing" queries got r
 the similarity scores that min_similarity must sit between.
 
 Run from the repo root:
-    python scripts/eval_search.py           the real model (pip install .[semantic],
-                                            then bard semantic download)
+    python scripts/eval_search.py           the real model (after bard semantic download)
     python scripts/eval_search.py --fake    the hand-written FakeEmbedder the tests use
 
 Nothing leaves the computer: the model runs locally, and the index is a temporary file.

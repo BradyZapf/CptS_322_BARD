@@ -1,9 +1,11 @@
 """#132: the Settings step: OCR and search by meaning (S3-12, S3-13, #130 on the page).
 
-Each is a download (its size shown first; the page can fetch the model but cannot install the
-Python extra) and a separate on/off setting. Downloading never turns OCR on; OCR is off by
-default and labelled not recommended on laptops. No real model is loaded or downloaded here:
-the downloads are fakes, and the status checks are replaced.
+Search by meaning is always on, with no setting: its model downloads by itself once the user
+has connected, and the page shows one quiet status line (ready, downloading, or failed with a
+retry). OCR is explained for a student (why, when, the cost, experimental, Read more), then a
+download (its size shown first) and a separate on/off setting, off by default; without its
+Python packages the page says exactly what to do instead. No real model is loaded or downloaded
+here: the downloads are fakes, and the status checks are replaced.
 """
 
 from __future__ import annotations
@@ -16,9 +18,13 @@ from bard_web import extras
 from bard_web.server import WebServer
 
 from bard import cli, ocr, schedule, semantic, setup
+from bard.search_index import SearchIndex
 from bard.sync import SyncCoursework
 from bard.user import User
 from fakes import TOKEN, URL, FakeCanvas, FakeEmbedder
+
+ROOT = Path(__file__).resolve().parents[3]
+
 
 WAIT = 30
 
@@ -69,12 +75,16 @@ def _settings(server, client, query: str = "") -> str:
 
 def _fake_downloads(server, said: list[str], worked: bool = True) -> None:
     def make(kind):
-        def download(say):
+        def download(say, progress):
             said.append(kind)
             say(f"fetching {kind}")
             return worked
         return download
     server.download_job = extras.DownloadJob({kind: make(kind) for kind in extras.KINDS})
+
+
+def _ocr_part(page: str) -> str:
+    return page.split('id="ocr"', 1)[1].split("</section>", 1)[0]
 
 
 # ------------------------------------------------------------------ what the page shows
@@ -85,15 +95,42 @@ def test_ocr_is_off_by_default_and_labelled_not_for_laptops(user, status):
     page = _settings(server, client)
     assert '<strong id="ocr-now">off</strong>' in page
     assert ocr.LAPTOP_WARNING in page
-    assert '<strong id="meaning-now">on</strong>' in page  # S3-13 kept: on unless turned off
-    assert "Turn on" in page.split('id="ocr"', 1)[1].split("</section>", 1)[0]
+    assert "Turn on" in _ocr_part(page)
+
+
+def test_the_ocr_section_explains_why_when_the_cost_and_that_it_is_experimental(user, status):
+    server, client = _server(user)
+    part = " ".join(_ocr_part(_settings(server, client)).split())
+    assert "experimental" in part
+    # why: scans and photos are invisible to search and to the AI tool without it
+    assert "scanned PDFs" in part and "photos of" in part
+    assert "never show up when you search" in part and "your AI tool" in part
+    # when: lots of scans, a desktop or always-on computer
+    assert "lots of scans" in part and "desktop or a computer that stays on" in part
+    # the cost: the download, slow and CPU-heavy, hours on a laptop
+    assert f"{extras.OCR_TOTAL_SIZE} in all" in part and extras.OCR_TOTAL_SIZE == "about 2.5 GB"
+    assert "20 to 45 seconds a page" in part and "laptop" in part and "can take hours" in part
+    assert "Still experimental:" in part
+
+
+def test_the_ocr_section_links_to_its_readme_section_on_github(user, status):
+    import re
+    server, client = _server(user)
+    part = _ocr_part(_settings(server, client))
+    href = re.search(r'<a href="(https://github\.com/[^"]+)"[^>]*>Read more', part).group(1)
+    assert href == "https://github.com/BradyZapf/CptS_322_BARD#reading-scanned-files-ocr"
+    # GitHub makes the anchor from the README heading: lower case, punctuation dropped,
+    # spaces to hyphens. A renamed heading breaks the link, so this test fails.
+    headings = [line[3:].strip() for line in (ROOT / "README.md").read_text().splitlines()
+                if line.startswith("## ")]
+    slugs = [re.sub(r"[^a-z0-9 -]", "", h.lower()).replace(" ", "-") for h in headings]
+    assert href.split("#", 1)[1] in slugs
 
 
 def test_each_download_shows_its_size_before_downloading(user, status):
     server, client = _server(user)
     page = _settings(server, client)
     assert f"Download ({ocr.MODEL_DOWNLOAD_SIZE})" in page and ocr.MODEL_DOWNLOAD_SIZE == "about 1.7 GB"
-    assert f"Download ({semantic.MODEL_DOWNLOAD_SIZE})" in page
     assert "Downloading does not turn it on." in page
 
 
@@ -102,18 +139,35 @@ def test_without_the_python_extra_the_page_explains_and_offers_no_download(user,
     server, client = _server(user)
     said: list[str] = []
     _fake_downloads(server, said)
-    page = _settings(server, client)
-    ocr_part = page.split('id="ocr"', 1)[1].split("</section>", 1)[0]
-    assert extras.NO_EXTRA_TEXT["ocr"].split(" (", 1)[0] in ocr_part
+    ocr_part = _ocr_part(_settings(server, client))
+    assert "This Python install of BARD is missing OCR" in ocr_part
+    assert "pip install -e &#34;.[ocr]&#34;" in ocr_part
     assert "Download (" not in ocr_part
     assert _post(server, client, "setup/download", {"kind": "ocr"}).status_code == 409
-    assert said == []
+    assert "ocr" not in said
 
 
-def test_a_ready_model_says_so(user, status):
-    status["meaning"] = extras.READY
+def test_the_installed_app_says_step_by_step_how_to_get_ocr(user, status, monkeypatch):
+    # In the installer's app OCR's packages are never there (PyInstaller sets sys.frozen):
+    # the page says honestly that the app cannot run it and how to use the Python version.
+    status["ocr"] = extras.NO_EXTRA
+    monkeypatch.setattr(extras.sys, "frozen", True, raising=False)
     server, client = _server(user)
-    part = _settings(server, client).split('id="meaning"', 1)[1].split("</section>", 1)[0]
+    part = " ".join(_ocr_part(_settings(server, client)).split())
+    assert "The installed BARD app cannot run OCR" in part
+    for step in ("Python 3.11, 3.12 or 3.13", "Download ZIP", "python -m venv .venv",
+                 "download.pytorch.org/whl/cpu", "pip install &#34;.[ocr]&#34;", "bard-launch",
+                 "save the schedule there again"):
+        assert step in part
+    steps = part.split('class="status-reason ocr-missing"', 1)[1].split("</div>", 1)[0]
+    assert steps.count("<li>") == len(extras.ocr_missing_help(True)["steps"])
+    assert "Download (" not in part
+
+
+def test_a_ready_ocr_model_says_so(user, status):
+    status["ocr"] = extras.READY
+    server, client = _server(user)
+    part = _ocr_part(_settings(server, client))
     assert "Downloaded and ready." in part and "Download (" not in part
 
 
@@ -138,13 +192,13 @@ def test_downloading_runs_in_the_background_and_never_turns_ocr_on(user, status)
 def test_a_failed_download_says_it_did_not_finish(user, status):
     server, client = _server(user)
     _fake_downloads(server, [], worked=False)
-    _post(server, client, "setup/download", {"kind": "meaning"})
-    assert server.download_job.wait("meaning", WAIT)
-    assert "The download did not finish." in _settings(server, client)
+    _post(server, client, "setup/download", {"kind": "ocr"})
+    assert server.download_job.wait("ocr", WAIT)
+    assert "The download did not finish." in _ocr_part(_settings(server, client))
 
 
 def test_a_crashing_download_ends_plainly(user, status):
-    def boom(say):
+    def boom(say, progress):
         raise RuntimeError("internal detail")
     job = extras.DownloadJob({"ocr": boom, "meaning": boom})
     job.start("ocr")
@@ -157,7 +211,7 @@ def test_one_download_of_each_at_a_time(user):
     import threading
     gate = threading.Event()
 
-    def slow(say):
+    def slow(say, progress):
         gate.wait(WAIT)
         return True
     job = extras.DownloadJob({"ocr": slow, "meaning": slow})
@@ -185,11 +239,178 @@ def test_the_meaning_download_without_the_extra_says_so(monkeypatch):
         raise ImportError("fastembed")
     monkeypatch.setattr(semantic, "download_model", missing)
     lines: list[str] = []
-    assert extras._download_meaning(lines.append) is False
-    assert extras.NO_EXTRA_TEXT["meaning"] in lines
+    assert extras._download_meaning(lines.append, lines.append) is False
+    assert extras.MEANING_MISSING_TEXT in lines
 
 
-# ------------------------------------------------------------------ on and off
+# ------------------------------------------------------------------ search by meaning: always on
+
+
+def _meaning_part(page: str) -> str:
+    return page.split('id="meaning"', 1)[1].split("</div>", 1)[0]
+
+
+def test_setup_downloads_the_meaning_model_by_itself_once_connected(user, status):
+    # Setup (any step once connected) starts the download in the background, without asking.
+    server, client = _server(user)
+    said: list[str] = []
+    _fake_downloads(server, said)
+    _settings(server, client)
+    assert server.download_job.wait("meaning", WAIT)
+    assert said == ["meaning"]
+    _settings(server, client)
+    client.get(f"/{server.secret}/setup/first-sync")
+    assert said == ["meaning"]  # once: never again while it ran or is on disk
+
+
+def test_connecting_starts_the_meaning_download(tmp_path, status):
+    fresh = User(tmp_path / "BARD", tmp_path / "cfg" / "config.json")
+    server, client = _server(fresh)
+    said: list[str] = []
+    _fake_downloads(server, said)
+    client.get(f"/{server.secret}/setup/welcome")  # not connected yet: nothing starts
+    assert said == [] and server.download_job.state["meaning"] == extras.IDLE
+    with FakeCanvas():
+        resp = _post(server, client, "connect", {"url": URL, "token": TOKEN})
+        assert resp.status_code == 303
+        assert server.download_job.wait("meaning", WAIT)
+        server.setup_job.wait(WAIT)
+    assert said == ["meaning"]
+
+
+def test_no_download_starts_when_the_model_is_there_or_cannot_run(user, status):
+    for now in (extras.READY, extras.NO_EXTRA):
+        status["meaning"] = now
+        server, client = _server(user)
+        said: list[str] = []
+        _fake_downloads(server, said)
+        _settings(server, client)
+        assert said == [] and server.download_job.state["meaning"] == extras.IDLE
+
+
+def test_there_is_no_search_by_meaning_setting(user, status):
+    server, client = _server(user)
+    page = _settings(server, client)
+    assert 'id="meaning-now"' not in page
+    assert 'name="kind" value="meaning"' not in page.split('id="meaning"', 1)[0]
+    assert "Turn off" not in page  # OCR is off, and nothing else has a switch
+    assert _post(server, client, "setup/feature", {"kind": "meaning", "on": "0"}).status_code == 400
+    assert not hasattr(setup.SyncChoices(), "meaning")
+    with pytest.raises(SystemExit):
+        cli.main(["semantic", "off"])
+
+
+def test_a_ready_model_shows_one_quiet_line(user, status):
+    status["meaning"] = extras.READY
+    server, client = _server(user)
+    part = _meaning_part(_settings(server, client))
+    assert "Search by meaning: ready." in part
+    assert "<button" not in part
+
+
+def test_the_line_shows_the_download_running_with_its_progress(user, status):
+    import threading
+    gate, reported = threading.Event(), threading.Event()
+
+    def slow(say, progress):
+        progress("23 of about 67 MB")
+        reported.set()
+        gate.wait(WAIT)
+        return True
+    server, client = _server(user)
+    server.download_job = extras.DownloadJob({"ocr": slow, "meaning": slow})
+    try:
+        server.download_job.start("meaning")
+        assert reported.wait(WAIT)
+        part = " ".join(_meaning_part(_settings(server, client)).split())
+        assert 'data-state="running"' in _settings(server, client)
+        assert "Search by meaning: downloading its model (about 67 MB)" in part
+        assert "23 of about 67 MB" in part
+        assert "uses keyword search; the next one adds meaning" in part
+        first_sync = client.get(f"/{server.secret}/setup/first-sync").data.decode()
+        assert "Search by meaning: downloading" in first_sync and "js/settings.js" in first_sync
+        snap = client.get(f"/{server.secret}/setup/download/status?kind=meaning").get_json()
+        assert snap["progress"] == "23 of about 67 MB"
+    finally:
+        gate.set()
+    assert server.download_job.wait("meaning", WAIT)
+
+
+def test_a_failed_meaning_download_says_syncs_still_work_and_offers_a_retry(user, status):
+    server, client = _server(user)
+    said: list[str] = []
+    _fake_downloads(server, said, worked=False)
+    _settings(server, client)
+    assert server.download_job.wait("meaning", WAIT)
+    part = " ".join(_meaning_part(_settings(server, client)).split())
+    assert "Search by meaning: the download failed. Syncs still work" in part
+    assert "search finds your exact words until it is downloaded" in part
+    assert "fetching meaning" in part  # what went wrong, in its own words
+    assert "Retry download (about 67 MB)" in part
+    assert said == ["meaning"]  # a failure is not retried by itself, only by the button
+    resp = _post(server, client, "setup/download", {"kind": "meaning"})
+    assert resp.status_code == 303
+    assert server.download_job.wait("meaning", WAIT)
+    assert said == ["meaning", "meaning"]
+
+
+def test_the_real_meaning_download_reports_progress_and_a_failure_plainly(monkeypatch, tmp_path):
+    monkeypatch.setenv("BARD_MODEL_DIR", str(tmp_path / "m"))
+    progress: list[str] = []
+    lines: list[str] = []
+
+    def slow_then_fail():
+        (tmp_path / "m").mkdir()
+        (tmp_path / "m" / "part").write_bytes(b"x" * 23_000_000)
+        import time
+        time.sleep(0.3)
+        raise ConnectionError("internal detail")
+    monkeypatch.setattr(semantic, "download_model", slow_then_fail)
+    assert extras._download_meaning(lines.append, progress.append, every=0.05) is False
+    assert "23 of about 67 MB" in progress
+    assert lines[-1] == ("The download failed (ConnectionError). Check the internet connection "
+                         "and try again.")
+
+
+def test_sync_uses_search_by_meaning_with_no_setting(tmp_path):
+    # The sync embeds whenever the model is there: nothing to turn on, and SyncChoices has no
+    # switch for it.
+    with FakeCanvas() as fc:
+        fc.course(1).page("Welcome", "<p>Office hours Tuesday.</p>")
+        archive = tmp_path / "a"
+        report = SyncCoursework(fc.connection(), archive, embedder=FakeEmbedder(),
+                                choices=setup.SyncChoices()).sync()
+    assert report.meaning_note.startswith("Search by meaning: embedded 1 new or changed items")
+    from bard.semantic import VectorIndex
+    assert VectorIndex(archive / "index.db").passage_count() > 0
+
+
+def test_an_old_meaning_off_setting_is_ignored(user, tmp_path):
+    # 132c saved "meaning": false for anyone who turned it off; it means nothing now.
+    config = json.loads(user.config_file.read_text())
+    config["choices"] = {"courses": None, "parts": ["pages"], "schedule": "off", "ocr": False,
+                         "meaning": False}
+    user.config_file.write_text(json.dumps(config))
+    choices = user.load_choices()
+    assert choices.parts == {"pages"}
+    user.save_choices(choices)
+    assert "meaning" not in json.loads(user.config_file.read_text())["choices"]
+    with FakeCanvas() as fc:
+        fc.course(1).page("Welcome", "<p>Office hours Tuesday.</p>")
+        archive = tmp_path / "old"
+        SyncCoursework(fc.connection(), archive, embedder=FakeEmbedder(), choices=choices).sync()
+    assert SearchIndex(archive / "index.db", embedder=FakeEmbedder()).search("office hours")
+
+
+def test_web_and_cli_search_use_meaning_with_no_setting(user, status, monkeypatch, capsys):
+    user.storage_path.mkdir(parents=True, exist_ok=True)
+    server, client = _server(user, embedder=FakeEmbedder())
+    page = client.get(f"/{server.secret}/search?q=late+policy").data.decode()
+    assert "turned off" not in page
+    monkeypatch.setattr(cli, "User", lambda: user)
+    monkeypatch.setattr(cli, "SearchIndex", lambda path: SearchIndex(path, embedder=FakeEmbedder()))
+    cli.main(["search", "anything"])
+    assert "turned off" not in capsys.readouterr().out
 
 
 def test_turning_ocr_on_and_off_saves_the_setting_and_keeps_the_rest(user, status):
@@ -205,52 +426,6 @@ def test_turning_ocr_on_and_off_saves_the_setting_and_keeps_the_rest(user, statu
     assert "It is on, but it cannot run until it is downloaded." in page
     _post(server, client, "setup/feature", {"kind": "ocr", "on": "0"})
     assert user.load_choices().ocr is False
-
-
-def test_turning_search_by_meaning_off_is_used_by_web_search(user, status):
-    user.storage_path.mkdir(parents=True, exist_ok=True)
-    server, client = _server(user, embedder=FakeEmbedder())
-    _post(server, client, "setup/feature", {"kind": "meaning", "on": "0"})
-    assert user.load_choices().meaning is False
-    page = client.get(f"/{server.secret}/search?q=late+policy").data.decode()
-    assert "Search by meaning is turned off" in page
-
-
-def test_search_by_meaning_off_is_used_by_cli_search(user, monkeypatch, capsys):
-    choices = user.load_choices()
-    choices.meaning = False
-    user.save_choices(choices)
-    monkeypatch.setattr(cli, "User", lambda: user)
-    monkeypatch.setattr(semantic, "load_embedder", lambda: pytest.fail("loaded the model while off"))
-    cli.main(["search", "anything"])
-    assert semantic.TURNED_OFF_HINT in capsys.readouterr().out
-
-
-def test_search_by_meaning_off_embeds_nothing_on_sync(tmp_path):
-    class Refuses(FakeEmbedder):
-        def embed_passages(self, texts):
-            raise AssertionError("embedded while search by meaning is off")
-    with FakeCanvas() as fc:
-        fc.course(1).page("Welcome", "<p>Office hours Tuesday.</p>")
-        report = SyncCoursework(fc.connection(), tmp_path / "a", embedder=Refuses(),
-                                choices=setup.SyncChoices(meaning=False)).sync()
-    assert report.meaning_note == semantic.TURNED_OFF_HINT
-
-
-def test_cli_semantic_on_and_off(user, monkeypatch, capsys):
-    monkeypatch.setattr(cli, "User", lambda: user)
-    assert cli.main(["semantic", "off"]) == 0
-    assert user.load_choices().meaning is False
-    assert cli.main(["semantic", "status"]) == 0
-    assert semantic.TURNED_OFF_HINT in capsys.readouterr().out
-    assert cli.main(["semantic", "on"]) == 0 and user.load_choices().meaning is True
-
-
-def test_an_old_config_has_search_by_meaning_on(user):
-    config = json.loads(user.config_file.read_text())
-    config["choices"] = {"courses": None, "parts": ["files"], "schedule": "off", "ocr": False}
-    user.config_file.write_text(json.dumps(config))
-    assert user.load_choices().meaning is True
 
 
 def test_the_ocr_off_reason_points_to_the_setup_page_first():

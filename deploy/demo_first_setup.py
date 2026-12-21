@@ -92,8 +92,9 @@ def _no_real_scheduler() -> None:
 
 
 def _fake_models(server) -> None:  # noqa: ANN001  (WebServer, imported late)
-    """The Settings step's downloads are pretend in the demo: a few progress lines, no network,
-    and afterwards the part shows as downloaded (a made-up engine stands in for the model)."""
+    """The downloads are pretend in the demo: a few progress lines, no network, and afterwards
+    the part shows as downloaded (a made-up engine stands in for the model). Search by meaning's
+    starts by itself after connecting, as in the real app (#132)."""
     import time
 
     from bard_web import extras
@@ -104,9 +105,10 @@ def _fake_models(server) -> None:  # noqa: ANN001  (WebServer, imported late)
     have = {"ocr": False, "meaning": False}
 
     def pretend(kind):  # noqa: ANN001, ANN202
-        def download(say):  # noqa: ANN001, ANN202
-            for step in ("Connecting", "Downloading", "Checking"):
+        def download(say, progress):  # noqa: ANN001, ANN202
+            for n, step in enumerate(("Connecting", "Downloading", "Checking"), 1):
                 say(f"{step}... (demo: nothing is really downloaded)")
+                progress(f"{n * 22} of about 67 MB (demo)")
                 time.sleep(1)
             have[kind] = True
             return True

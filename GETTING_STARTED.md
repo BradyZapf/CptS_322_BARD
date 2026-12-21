@@ -33,7 +33,13 @@ You should see a few tests passed and the rest skipped, each with the reason "no
 That is the starting point: your job is to turn skips into passes. (On Windows a few extra tests
 skip because they only apply to Linux and macOS; CI checks those.)
 
-Optional: OCR for scanned PDFs and images (S3-12), with the Xiaomi-OCR-0 model on your CPU.
+Search by meaning (S3-13) comes with BARD: `pip install -e ".[dev]"` installs fastembed, and the
+model (about 67 MB) is downloaded by the web page's first-time setup right after connecting, or
+with `bard semantic download`. There is no setting to turn it off. Tests never download it.
+
+Optional: OCR for scanned PDFs and images (S3-12), with the Xiaomi-OCR-0 model on your CPU. The
+README's [Reading scanned files (OCR)](README.md#reading-scanned-files-ocr) section explains it
+for students, including why the installed app cannot run it.
 1. On Linux only, first: `pip install torch torchvision --index-url https://download.pytorch.org/whl/cpu`
    (plain `pip install torch` on Linux pulls the NVIDIA build, about 2.5 GB more). Windows and
    macOS get the CPU build on their own.

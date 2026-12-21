@@ -160,20 +160,36 @@ The issue suggests splitting the story. Each slice is one pull request on top of
 
 ### R6: Settings step: OCR and search by meaning (#132, after #130)
 
-- Settings shows what to download (the parts), automatic sync (R3), and two more parts, each in
-  two separate halves:
-  - **Download:** a button that says the size first (OCR about 1.7 GB, search by meaning about
-    67 MB) and runs the commands' own download (`ocr.download_and_check`,
-    `semantic.download_model`) in the background, with live progress (`static/js/settings.js`,
-    text only). The page cannot install the Python extra: without it, it says so plainly and
-    offers no download (409 if forced).
-  - **On/off:** a saved setting. OCR is off by default and labelled "not recommended on laptops"
-    (`ocr.LAPTOP_WARNING`); search by meaning (`SyncChoices.meaning`, new, default on so S3-13
-    behaves as before) turns off both web and CLI search by meaning and the embedding on sync,
-    and says how to turn it back on. Downloading never turns either on.
+- Settings shows what to download (the parts), automatic sync (R3), OCR, and one quiet line for
+  search by meaning.
+- **Search by meaning is always included and always on (#132 revised).** There is no setting
+  for it (no switch on the page, no `SyncChoices.meaning`, no `bard semantic on|off`; an old
+  saved `"meaning"` key is ignored). Its model (about 67 MB) downloads by itself, once, in the
+  background, as soon as the user has connected: on Connect, and on any setup step while it is
+  missing and no download of it ran yet in this page's run (`DownloadJob.start_meaning_if_missing`),
+  with the same function as `bard semantic download`. While it runs the line shows progress
+  ("23 of about 67 MB", from the bytes on disk) and that a sync before it finishes uses keyword
+  search. Ready: "Search by meaning: ready." If it fails: the line says syncs still work and
+  search finds the exact words until it is downloaded, shows why, and offers **Retry download**
+  (a failure is not retried by itself). The First sync step shows the same line.
+- **OCR**, written for a student who is not technical: why it is valuable (scans and photos of
+  notes and slides become searchable; otherwise they are invisible to search and to their AI
+  tool), when to consider it (lots of scans; a desktop or always-on computer), the cost (about
+  2.5 GB in all, slow and CPU-heavy, a big first sync can take hours on a laptop), that it is
+  still experimental, and a **Read more** link to the README's "Reading scanned files (OCR)"
+  section on GitHub. Then two separate halves:
+  - **Download:** a button that says the size first (about 1.7 GB) and runs `bard ocr
+    download`'s own function (`ocr.download_and_check`) in the background, with live progress
+    (`static/js/settings.js`, text only).
+  - **On/off:** a saved setting, off by default and labelled "not recommended on laptops"
+    (`ocr.LAPTOP_WARNING`). Downloading never turns it on.
+  - Without OCR's Python packages there is no download button (409 if forced). Instead the
+    page says step by step what to do: in the installed app (`sys.frozen`), that the app
+    cannot run OCR and how to run the Python version of BARD with `.[ocr]` on the same archive;
+    in a Python install, the pip commands.
 - OCR's off reason (`ocr.OCR_OFF_HINT`) names the Setup page's Settings step first, and the
-  commands second. `bard semantic on|off` matches `bard ocr on|off`.
-- `bard setup` keeps the saved schedule, OCR and search-by-meaning settings when it saves.
+  commands second.
+- `bard setup` keeps the saved schedule and OCR setting when it saves.
 
 ### R7: The launcher and idle shutdown (slice a, #132)
 
@@ -197,8 +213,11 @@ The issue suggests splitting the story. Each slice is one pull request on top of
 ### R8: Installers (#132)
 
 - One program per OS, Python bundled, built with PyInstaller (`packaging/bard.spec`, one
-  folder; `pyinstaller` is the build-only `[build]` extra, never a runtime dependency). OCR and
-  search by meaning are not bundled (gigabytes); the Settings step explains that.
+  folder; `pyinstaller` is the build-only `[build]` extra, never a runtime dependency). Search by
+  meaning is bundled (fastembed, ONNX Runtime, NumPy, tokenizers, huggingface_hub, Pillow; about
+  120 MB more unpacked); its model is not (setup downloads it, R6). OCR is not bundled
+  (PyTorch is gigabytes); the Settings step explains what to do instead. The entry point calls
+  `multiprocessing.freeze_support()` so the page's helper process works in the frozen app.
 - Linux: `sh packaging/linux/build.sh` makes `dist/BARD-linux.tar.gz`; its `install.sh` (no
   sudo) puts the app in `~/.local/share/bard-app`, a menu entry in
   `~/.local/share/applications` and a shortcut on the Desktop; `install.sh --remove` takes

@@ -14,19 +14,20 @@ dependencies = [
     "python-docx>=1",   # Word text
     "flask>=3.0,<4",    # local web page (S2-06)
     "mcp>=1.0",         # stdio MCP connector for the user's own AI app (FR-09, ai_connector.py)
+    # S3-13 search by meaning, always included (#132): fastembed runs BAAI/bge-small-en-v1.5 with
+    # ONNX Runtime (no PyTorch) and brings NumPy. 0.8+ accepts huggingface-hub 1.x, which [ocr]
+    # needs. The model itself (~67 MB) is fetched once, during first-time setup or by
+    # `bard semantic download`, never during a sync or a search.
+    "fastembed>=0.8",
 ]
 
 [project.optional-dependencies]
 dev = ["pytest>=8", "pytest-cov>=5", "responses>=0.25", "behave>=1.2", "ruff>=0.5", "pip-audit>=2.7"]
 # S3-12 OCR (Xiaomi-OCR-0 on the CPU; its processor needs torchvision). On Linux, install torch and torchvision from PyTorch's CPU index first
 # (GETTING_STARTED.md); the default Linux wheel bundles NVIDIA libraries (about 2.5 GB).
-# transformers stays below 5.25: 5.25 needs huggingface-hub 2.x, and fastembed ([semantic]) needs
-# <2.0, so the two extras could not be installed together. 5.24 is tested with the real model.
+# transformers stays below 5.25: 5.25 needs huggingface-hub 2.x, and fastembed (a main dependency) needs
+# <2.0, so BARD and [ocr] could not be installed together. 5.24 is tested with the real model.
 ocr = ["torch>=2.6", "torchvision>=0.21", "transformers>=5.24,<5.25", "pillow>=10", "pypdfium2>=4"]
-# S3-13 search by meaning (team decision): fastembed runs BAAI/bge-small-en-v1.5 with ONNX
-# Runtime (no PyTorch) and brings NumPy. The model itself (~67 MB) is fetched only by
-# `bard semantic download`, never during a sync or a search.
-semantic = ["fastembed>=0.8"]  # 0.8+ accepts huggingface-hub 1.x, which [ocr] needs
 # #132: only for building the installers (packaging/); never needed to run BARD.
 build = ["pyinstaller>=6.10"]
 
@@ -60,7 +61,7 @@ pythonpath = ["code/backend/src", "code/backend/tests", "code/frontend/src"]
 addopts = "-rs --cov=bard --cov=bard_web --cov-report=term-missing --cov-fail-under=92 -m 'not real_model'"
 # S3-13: tests that need the real embedding model. Left out of a plain run (see addopts); CI's
 # semantic job runs them with  pytest -m real_model --no-cov  after  bard semantic download.
-markers = ["real_model: needs pip install .[semantic] and the model from bard semantic download"]
+markers = ["real_model: needs the search-by-meaning model from bard semantic download"]
 
 [tool.ruff]
 line-length = 110

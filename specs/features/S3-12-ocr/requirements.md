@@ -169,3 +169,8 @@ asked for it, even on a computer that has OCR installed.
 - A later sync with OCR on reads the scans (and images) skipped while it was off, even though the
   files are unchanged, with no full re-sync and no new download; they are then searchable
 - Saving choices again (`bard setup`, the web Setup page) keeps the OCR setting
+- #132: the Setup page's Settings step explains OCR for a student who is not technical (why it
+  is valuable, when to consider it, the cost, that it is experimental) with a Read more link
+  to the README's "Reading scanned files (OCR)" section, then the download (size first) and the
+  on/off switch (off by default). Where OCR's packages are missing it says step by step what
+  to do instead; the installed app cannot run OCR (S3-10 R6 and R8)

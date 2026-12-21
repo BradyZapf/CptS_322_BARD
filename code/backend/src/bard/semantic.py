@@ -6,10 +6,11 @@ deletes coursework.
 
 An embedding model turns a passage into a list of numbers so that passages with similar meaning
 get similar numbers. It writes no text (mission rule 4): search still returns real passages.
-The model runs on the user's computer and is downloaded only by `bard semantic download`, never
-during a sync or a search (rules 2 and 6). Everything here works without the optional
-`[semantic]` extra installed: without it, load_embedder() returns None and search stays keyword
-only.
+The model runs on the user's computer. It is downloaded once (#132: by first-time setup on the web
+page, in the background, or by `bard semantic download`), never during a sync or a search (rules
+2 and 6). fastembed is part of BARD (#132: always included, always on, no setting), but
+everything here still works without it or without the model: load_embedder() returns None and
+search stays keyword only, saying why.
 """
 
 from __future__ import annotations
@@ -164,13 +165,14 @@ MODEL_NAME = "BAAI/bge-small-en-v1.5"
 # passage is not shown, so a question the archive cannot answer still gets nothing. Checked
 # with scripts/eval_search.py (the highest score any "should find nothing" query reaches).
 MIN_SIMILARITY = {MODEL_NAME: 0.62}
-INSTALL_HINT = ("Search by meaning is off: install it with  pip install .[semantic]  "
-                "and then run  bard semantic download")
-DOWNLOAD_HINT = "Search by meaning is off: run  bard semantic download  once to get the model"
-# #132: search by meaning has its own on/off setting (on unless the user turns it off)
-TURNED_OFF_HINT = ("Search by meaning is turned off: turn it on in BARD's Setup page under "
-                   "Settings (or with  bard semantic on )")
+# #132: fastembed is a main dependency now, so this means a broken or partial install.
+INSTALL_HINT = ("Search by meaning is off: its part (fastembed) is missing from this copy of BARD. "
+                "Reinstall BARD (pip install . for a Python install), then run  bard semantic download")
+# #132: the page's Settings step downloads it during first-time setup; the command is the other way.
+DOWNLOAD_HINT = ("Search by meaning is off until its model is downloaded: open BARD's Setup page "
+                 "(Settings retries the download), or run  bard semantic download  once")
 MODEL_DOWNLOAD_SIZE = "about 67 MB"
+MODEL_DOWNLOAD_MB = 67  # for the download progress line ("23 of about 67 MB")
 
 
 class Embedder(Protocol):
@@ -208,6 +210,16 @@ class FastEmbedder:
 _loaded: dict[str, tuple[Embedder | None, str]] = {}
 
 
+def _quiet_fastembed() -> None:
+    """#132: fastembed logs an ERROR line when the model is not downloaded yet, which is normal
+    before setup finishes; BARD says that itself, in plain words (DOWNLOAD_HINT)."""
+    try:
+        from loguru import logger
+    except ImportError:
+        return
+    logger.disable("fastembed")
+
+
 def load_embedder() -> tuple[Embedder | None, str]:
     """(the embedder, "") or (None, why search by meaning is off). Never downloads anything:
     the model must already be in model_dir(). Loaded once per process and kept, because loading
@@ -222,6 +234,7 @@ def load_embedder() -> tuple[Embedder | None, str]:
     else:
         try:
             os.environ.setdefault("HF_HUB_DISABLE_TELEMETRY", "1")
+            _quiet_fastembed()
             model = TextEmbedding(MODEL_NAME, cache_dir=where, local_files_only=True)
             result = (FastEmbedder(model), "")
         except Exception:  # not downloaded yet (or a broken download)
@@ -235,9 +248,22 @@ def forget_loaded_embedder() -> None:
     _loaded.clear()
 
 
+def downloaded_mb() -> int:
+    """How much of the model is on disk so far, in whole MB (for the progress line)."""
+    total = 0
+    for path in model_dir().rglob("*"):
+        try:
+            if path.is_file():
+                total += path.stat().st_size
+        except OSError:
+            continue  # a file renamed or removed while counting
+    return total // 1_000_000
+
+
 def download_model() -> Path:
-    """`bard semantic download`: the only place BARD fetches the model (rules 2 and 6: once, on
-    request, never during a sync or search). Raises ImportError without the extra."""
+    """The only place BARD fetches the model (rules 2 and 6: once, never during a sync or a
+    search): first-time setup on the page (#132) and `bard semantic download` call it.
+    Raises ImportError if fastembed is missing."""
     from fastembed import TextEmbedding
 
     os.environ.setdefault("HF_HUB_DISABLE_TELEMETRY", "1")
@@ -259,7 +285,7 @@ def _normalized(vector: Sequence[float]) -> array:
 
 def _similarities(query: array, blobs: list[bytes]) -> list[float]:
     """Cosine similarity of the query with every stored vector. NumPy when it is installed (it
-    comes with the [semantic] extra), plain Python otherwise; both give the same numbers."""
+    comes with fastembed), plain Python otherwise; both give the same numbers."""
     try:
         import numpy as np
     except ImportError:

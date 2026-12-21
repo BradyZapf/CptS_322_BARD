@@ -16,6 +16,7 @@
   <dt>Downloads</dt><dd>{{ parts_text }} <a href="{{ base }}/setup/settings">change</a></dd>
   <dt>Automatic sync</dt><dd>{{ schedule_now }} <a href="{{ base }}/setup/settings">change</a></dd>
 </dl>
+{% include "_meaning_line.html" %}
 <form class="sync-form" method="post" action="{{ base }}/sync">
   <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
   <input type="hidden" name="then" value="first-sync">
@@ -47,4 +48,5 @@ leave this page open and come back; later syncs only fetch what is new.</p>
 <noscript><p class="muted">Reload this page to see new progress.</p></noscript>
 <p class="wizard-next"><a href="{{ base }}/setup/settings">Back</a></p>
 <script src="{{ url_for('static', filename='js/sync.js') }}"></script>
+<script src="{{ url_for('static', filename='js/settings.js') }}"></script>
 {% endblock %}

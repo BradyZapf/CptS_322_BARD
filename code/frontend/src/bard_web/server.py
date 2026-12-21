@@ -64,7 +64,6 @@ from bard.cli import (
 from bard.exporter import Exporter
 from bard.ocr import LAPTOP_WARNING
 from bard.search_index import SearchIndex
-from bard.semantic import TURNED_OFF_HINT as MEANING_TURNED_OFF
 from bard.semantic import Embedder
 from bard.user import User
 from bard_web import extras
@@ -270,8 +269,6 @@ _SETUP_NOTES = {
     "download": "Download started. You can keep using BARD; this page shows when it is done.",
     "ocr-on": f"OCR is on. The next sync reads scanned files. It is {LAPTOP_WARNING}.",
     "ocr-off": "OCR is off. Scanned files are listed as unreadable in the sync report.",
-    "meaning-on": "Search by meaning is on.",
-    "meaning-off": "Search by meaning is off. Search finds your exact words only.",
 }
 _SETUP_PROBLEMS = {
     "scan-first": "Scan your courses first, so BARD knows which courses there are. Nothing was saved.",
@@ -404,9 +401,6 @@ class WebServer:
 
     def _search_index(self) -> SearchIndex:
         path = self.storage_path / "index.db"
-        user = self.setup_job.user if self.setup_job is not None else None
-        if user is not None and not user.load_choices().meaning:  # #132: turned off in Settings
-            return SearchIndex(path, embedder=None, off_reason=MEANING_TURNED_OFF)
         return SearchIndex(path) if self.embedder is None else SearchIndex(path, embedder=self.embedder)
 
     def url(self) -> str:
@@ -721,6 +715,21 @@ class WebServer:
                 abort(404)  # the public demo: no user, no actions
             return self.setup_job
 
+        def _meaning_state() -> dict[str, object]:
+            """#132: search by meaning's quiet line. Once the user has connected, every setup
+            step makes sure its model is on disk, downloading it in the background the first
+            time (a failed download waits for Retry)."""
+            job, downloads = self.setup_job, self.download_job
+            if job is None or downloads is None:
+                return {}
+            if job.user.config_file.exists():
+                downloads.start_meaning_if_missing()
+            snapshot = downloads.snapshot("meaning")
+            state = extras.meaning_status() if snapshot["state"] != extras.RUNNING else "downloading"
+            return {"state": state, "download": snapshot, "size": extras.SIZES["meaning"],
+                    "missing": extras.MEANING_MISSING_TEXT,
+                    "connected": job.user.config_file.exists()}
+
         def _step_page(template: str, step: str, title: str, **context: object) -> str:
             """One wizard step (or the Setup hub when step is ""), with the steps listed on top.
             The public demo has no Setup: every step says so."""
@@ -734,6 +743,7 @@ class WebServer:
                              available=False, steps=steps, step=step)
             args = flask_request.args
             return _page(template, title, base, active="setup", crumbs=crumbs, available=True,
+                         meaning=_meaning_state(),
                          steps=steps, step=step, csrf_token=self.csrf_token,
                          account=self.setup_job.user.connected_as(),
                          note=_SETUP_NOTES.get(args.get("done", ""), ""),
@@ -798,14 +808,13 @@ class WebServer:
             if flask_request.args.get("done") != "schedule":
                 schedule_worked, schedule_line = True, ""
             assert self.download_job is not None
-            features = [{
-                "kind": kind, "status": extras.status(kind), "size": extras.SIZES[kind],
-                "no_extra": extras.NO_EXTRA_TEXT[kind],
-                "on": choices.ocr if kind == "ocr" else choices.meaning,
-                "download": self.download_job.snapshot(kind),
-            } for kind in extras.KINDS]
+            ocr_part = {"status": extras.ocr_status(), "size": extras.SIZES["ocr"],
+                        "total_size": extras.OCR_TOTAL_SIZE, "on": choices.ocr,
+                        "missing": extras.ocr_missing_help(extras.installed_app()),
+                        "read_more": extras.OCR_READ_MORE,
+                        "download": self.download_job.snapshot("ocr")}
             return _step_page(
-                "setup_settings.html", "settings", "Settings", features=features,
+                "setup_settings.html", "settings", "Settings", ocr=ocr_part,
                 laptop_warning=LAPTOP_WARNING,
                 connected=job.user.config_file.exists(), parts=_PART_LABELS,
                 chosen_parts=choices.parts, schedules=_SCHEDULES,
@@ -896,7 +905,7 @@ class WebServer:
                     job.user.save_choices(bard_setup.SyncChoices(
                         courses=saved.courses if courses is False else courses,
                         parts=saved.parts if parts is False else parts,
-                        schedule=saved.schedule, ocr=saved.ocr, meaning=saved.meaning,
+                        schedule=saved.schedule, ocr=saved.ocr,
                         past_terms=saved.past_terms if past_terms is None else past_terms))
                 except ValueError:
                     problem = "not-connected"
@@ -920,15 +929,16 @@ class WebServer:
             parts = set(flask_request.form.getlist("part")) & bard_setup.SYNC_PARTS
             return _save(job, False, parts, "settings")
 
-        def _kind(value: str) -> str:
-            if value not in extras.KINDS:
+        def _kind(value: str, allowed: tuple[str, ...] = extras.KINDS) -> str:
+            if value not in allowed:
                 abort(400)
             return value
 
         @app.route(f"{base}/setup/download", methods=["POST"])
         def setup_download() -> Response:
-            # Download a model (never install the Python extra: the page cannot). Downloading
-            # never turns OCR or search by meaning on or off.
+            # Download a model: OCR's on request, search by meaning's as a retry (#132: setup
+            # starts that one by itself). Never installs Python packages: the page cannot.
+            # Downloading never turns OCR on.
             from flask import request as flask_request
             _setup_job()
             assert self.download_job is not None
@@ -952,16 +962,14 @@ class WebServer:
 
         @app.route(f"{base}/setup/feature", methods=["POST"])
         def setup_feature() -> Response:
-            # Turn OCR or search by meaning on or off: a saved choice, kept with the others.
+            # Turn OCR on or off: a saved choice, kept with the others. Search by meaning has
+            # no setting (#132: always on), so it is refused here like any unknown kind.
             from flask import request as flask_request
             job = _setup_job()
-            kind = _kind(flask_request.form.get("kind", ""))
+            kind = _kind(flask_request.form.get("kind", ""), extras.SWITCHES)
             turn_on = flask_request.form.get("on", "") == "1"
             choices = job.user.load_choices()
-            if kind == "ocr":
-                choices.ocr = turn_on
-            else:
-                choices.meaning = turn_on
+            choices.ocr = turn_on
             try:
                 job.user.save_choices(choices)
             except ValueError:
@@ -1036,6 +1044,9 @@ class WebServer:
             assert self.setup_job is not None
             if self.setup_job.state != SCAN_DONE:
                 self.setup_job.start()
+            # #132: and the search-by-meaning model, so it is ready for the first sync
+            assert self.download_job is not None
+            self.download_job.start_meaning_if_missing()
             return redirect(f"{base}/setup/terms?done=connected", 303)
 
         @app.route(f"{base}/disconnect", methods=["POST"])

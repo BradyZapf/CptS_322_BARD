@@ -107,17 +107,26 @@ FakeCanvas; the scheduler lock lives in a throwaway home.
   `test_the_running_total_counts_past_terms_only_when_asked`,
   `test_past_terms_download_once_and_a_rescan_serves_them_from_the_archive`,
   `test_without_past_terms_the_wizard_never_downloads_a_past_course`.
-- R6 settings (#132, `test_s3_10_web_settings.py`) -> page: `test_ocr_is_off_by_default_and_labelled_not_for_laptops`,
+- R6 settings (#132, `test_s3_10_web_settings.py`) -> OCR page: `test_ocr_is_off_by_default_and_labelled_not_for_laptops`,
+  `test_the_ocr_section_explains_why_when_the_cost_and_that_it_is_experimental`,
+  `test_the_ocr_section_links_to_its_readme_section_on_github` (the anchor must match a README heading),
   `test_each_download_shows_its_size_before_downloading`,
-  `test_without_the_python_extra_the_page_explains_and_offers_no_download`, `test_a_ready_model_says_so`;
+  `test_without_the_python_extra_the_page_explains_and_offers_no_download`,
+  `test_the_installed_app_says_step_by_step_how_to_get_ocr`, `test_a_ready_ocr_model_says_so`;
   download: `test_downloading_runs_in_the_background_and_never_turns_ocr_on`,
   `test_a_failed_download_says_it_did_not_finish`, `test_a_crashing_download_ends_plainly`,
   `test_one_download_of_each_at_a_time`, `test_the_page_uses_the_commands_own_download_functions`,
   `test_the_meaning_download_without_the_extra_says_so`;
+  search by meaning always on: `test_setup_downloads_the_meaning_model_by_itself_once_connected`,
+  `test_connecting_starts_the_meaning_download`, `test_no_download_starts_when_the_model_is_there_or_cannot_run`,
+  `test_there_is_no_search_by_meaning_setting`, `test_a_ready_model_shows_one_quiet_line`,
+  `test_the_line_shows_the_download_running_with_its_progress`,
+  `test_a_failed_meaning_download_says_syncs_still_work_and_offers_a_retry`,
+  `test_the_real_meaning_download_reports_progress_and_a_failure_plainly`,
+  `test_sync_uses_search_by_meaning_with_no_setting`, `test_an_old_meaning_off_setting_is_ignored`,
+  `test_web_and_cli_search_use_meaning_with_no_setting`;
   on/off: `test_turning_ocr_on_and_off_saves_the_setting_and_keeps_the_rest`,
-  `test_turning_search_by_meaning_off_is_used_by_web_search`, `test_search_by_meaning_off_is_used_by_cli_search`,
-  `test_search_by_meaning_off_embeds_nothing_on_sync`, `test_cli_semantic_on_and_off`,
-  `test_an_old_config_has_search_by_meaning_on`, `test_the_ocr_off_reason_points_to_the_setup_page_first`;
+  `test_the_ocr_off_reason_points_to_the_setup_page_first`;
   safe: `test_settings_actions_need_the_csrf_token_and_this_site`, `test_an_unknown_kind_is_refused`,
   `test_the_public_demo_has_no_settings_actions`, `test_the_settings_script_writes_text_never_html`,
   `test_status_checks_look_on_disk_only`; `bard setup` keeping the schedule:
@@ -142,7 +151,8 @@ FakeCanvas; the scheduler lock lives in a throwaway home.
   `test_the_app_runs_a_command_it_is_given`, `test_the_app_with_no_command_opens_the_page`,
   `test_the_app_opens_the_same_archive_as_python_dash_m_bard`,
   `test_the_app_honors_bard_home_and_bard_config`, `test_the_launcher_and_the_cli_use_the_same_defaults`;
-  build files: `test_pyinstaller_is_a_build_only_extra`, `test_the_bundle_leaves_out_ocr_and_search_by_meaning`,
+  build files: `test_pyinstaller_is_a_build_only_extra`, `test_the_bundle_has_search_by_meaning_and_leaves_out_ocr`,
+  `test_search_by_meaning_is_a_main_dependency`,
   `test_the_windows_installer_is_per_user_with_a_desktop_shortcut`,
   `test_the_workflow_builds_all_three_on_a_tag_or_by_hand`; Linux install script (temp folders):
   `test_install_puts_the_app_a_menu_entry_and_a_desktop_shortcut`,

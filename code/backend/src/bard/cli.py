@@ -5,7 +5,7 @@
     python -m bard sync [--term T] [--ocr | --no-ocr]  FR-02  (S1-00 + S1-02a, S1-02b; #130)
     python -m bard due              FR-07  (S1-03)
     python -m bard search "late policy" [--exact | --meaning]   FR-06, FR-11  (S1-04, S3-13)
-    python -m bard semantic download|rebuild|status|on|off    FR-11  (S3-13; on/off #132)
+    python -m bard semantic download|rebuild|status           FR-11  (S3-13)
     python -m bard erase            FR-10  (S1-05)
     python -m bard ocr download     S3-12: get the OCR model once (about 1.7 GB)
     python -m bard ocr on|off|status   #130: OCR on sync is off unless turned on here
@@ -31,9 +31,9 @@ from .canvas_connection import CanvasUnreachable, NotAvailable
 from .coverage_report import build_coverage, render
 from .search_index import SearchIndex
 from .semantic import (
+    INSTALL_HINT,
     MODEL_DOWNLOAD_SIZE,
     MODEL_NAME,
-    TURNED_OFF_HINT,
     VectorIndex,
     download_model,
     load_embedder,
@@ -161,10 +161,10 @@ def setup_choices(user: User) -> int:
         answer = input("Also download all your past terms? It happens once [y/N]: ").strip().lower()
         past_terms = answer in {"y", "yes"}
     parts = _ask_parts()
-    # #132: keep the saved automatic-sync, OCR and search-by-meaning settings
+    # #132: keep the saved automatic-sync and OCR settings
     saved = user.load_choices()
     choices = setup.SyncChoices(courses=course_ids, parts=parts, schedule=saved.schedule,
-                                ocr=saved.ocr, meaning=saved.meaning, past_terms=past_terms)
+                                ocr=saved.ocr, past_terms=past_terms)
     _report_sync_times(conn, estimates, files_by_course, choices)
     user.save_choices(choices)
     print("Sync choices saved.")
@@ -460,11 +460,7 @@ def erase(user: User) -> int:
 
 def search(user: User, query: str, mode: str) -> int:
     """FR-06, FR-11. Hybrid by default; --exact is keyword only, --meaning meaning only."""
-    if user.load_choices().meaning:
-        index = SearchIndex(user.storage_path / "index.db")
-    else:  # #132: turned off in Settings
-        index = SearchIndex(user.storage_path / "index.db", embedder=None,
-                            off_reason=TURNED_OFF_HINT)
+    index = SearchIndex(user.storage_path / "index.db")
     hits = index.search(query, mode=mode)
     # The "how it matched" label only means something when both kinds of search ran.
     reason = index.meaning_off_reason() if mode != "exact" and query.strip() else None
@@ -480,40 +476,27 @@ def search(user: User, query: str, mode: str) -> int:
 
 
 def semantic(user: User, action: str) -> int:
-    """S3-13. `download` is the only command that fetches the model (rules 2 and 6: once, on
-    request, never during a sync or a search). `rebuild` embeds the whole archive again.
+    """S3-13. `download` fetches the model (rules 2 and 6: once, never during a sync or a
+    search; #132: first-time setup on the page does the same in the background). `rebuild` embeds the whole archive again.
     `status` says whether search by meaning is on."""
     if action == "download":
         try:
             import fastembed  # noqa: F401  (only to check the extra is there before saying anything)
         except ImportError:
-            print("Search by meaning is not installed. Install it with: pip install .[semantic]")
+            print(INSTALL_HINT)
             return 1
         print(f"Downloading the search-by-meaning model {MODEL_NAME} ({MODEL_DOWNLOAD_SIZE}) to {model_dir()}.\n"
               "This is the only time BARD downloads it; your coursework is not sent anywhere.")
         try:
             where = download_model()
         except ImportError:
-            print("Search by meaning is not installed. Install it with: pip install .[semantic]")
+            print(INSTALL_HINT)
             return 1
         except Exception as e:
             print(f"Could not download the model: {e}")
             return 1
         print(f"Done: the model is in {where}. Run  bard semantic rebuild  (or the next  bard sync ) "
               "to index your archive.")
-        return 0
-    if action in ("on", "off"):  # #132: its own setting, like `bard ocr on|off`
-        choices = user.load_choices()
-        choices.meaning = action == "on"
-        try:
-            user.save_choices(choices)
-        except (OSError, ValueError) as error:
-            print(f"Could not change the search-by-meaning setting: {error}")
-            return 1
-        print(f"Search by meaning is {action}.")
-        return 0
-    if not user.load_choices().meaning and action == "status":
-        print(TURNED_OFF_HINT)
         return 0
     embedder, reason = load_embedder()
     vectors = VectorIndex(user.storage_path / "index.db")
@@ -566,7 +549,7 @@ def main(argv: list[str] | None = None) -> int:
                      help="by meaning only")
     q.set_defaults(mode="hybrid")
     m = sub.add_parser("semantic", help="search by meaning: download the model, rebuild, status")
-    m.add_argument("action", choices=["download", "rebuild", "status", "on", "off"])
+    m.add_argument("action", choices=["download", "rebuild", "status"])
     sub.add_parser("erase")
     o = sub.add_parser("ocr", help="OCR for scanned PDFs and images")
     o.add_argument("action", choices=["download", "on", "off", "status"],

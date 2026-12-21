@@ -1,29 +1,35 @@
 # PyInstaller spec for the BARD app (#132). One folder (fast start, no unpacking each run),
 # Python bundled. Build from the repo root:  pyinstaller --noconfirm packaging/bard.spec
 #
-# OCR and search by meaning are NOT bundled: their libraries (PyTorch, transformers, ONNX) are
-# gigabytes. The app's Settings page explains that and offers the model download only where the
-# Python extra exists. The excludes below keep PyInstaller from pulling them in just because
-# they are installed in the build environment.
+# Search by meaning IS bundled (#132: always included, always on): fastembed, ONNX Runtime,
+# NumPy, tokenizers, huggingface_hub and Pillow (fastembed imports it), about 120 MB more unpacked. Its
+# model (about 67 MB) is not: first-time setup downloads it.
+# OCR is NOT bundled: PyTorch and transformers are gigabytes. The app's Settings page explains
+# that and what to do instead. The excludes below keep PyInstaller from pulling them in just
+# because they are installed in the build environment.
 import sys
 from pathlib import Path
 
-from PyInstaller.utils.hooks import collect_data_files, collect_submodules
+from PyInstaller.utils.hooks import collect_data_files, collect_submodules, copy_metadata
 
 ROOT = Path(SPECPATH).parent  # noqa: F821  (SPECPATH is set by PyInstaller)
 WINDOWED = sys.platform in ("win32", "darwin")  # Linux keeps a console so errors are visible
 
 EXCLUDES = [
-    "torch", "torchvision", "transformers", "huggingface_hub", "safetensors", "tokenizers",
-    "fastembed", "onnxruntime", "numpy", "PIL", "pypdfium2", "sympy", "scipy", "pandas",
+    "torch", "torchvision", "transformers", "safetensors", "pypdfium2", "sympy", "scipy", "pandas",
     "tkinter", "pytest", "behave", "ruff", "IPython",
 ]
+SEMANTIC = ["fastembed", "onnxruntime", "tokenizers", "huggingface_hub", "py_rust_stemmers"]
 
 a = Analysis(  # noqa: F821
     [str(ROOT / "packaging" / "bard_launch.py")],
     pathex=[str(ROOT / "code" / "backend" / "src"), str(ROOT / "code" / "frontend" / "src")],
-    datas=collect_data_files("bard_web"),  # the page's templates, stylesheet and scripts
-    hiddenimports=collect_submodules("bard") + collect_submodules("bard_web"),
+    # the page's templates, stylesheet and scripts; fastembed's own data and package metadata
+    datas=collect_data_files("bard_web") + collect_data_files("fastembed")
+    + [m for name in SEMANTIC for m in copy_metadata(name)],
+    # fastembed is imported only inside functions (semantic.py), so name it and its parts here
+    hiddenimports=collect_submodules("bard") + collect_submodules("bard_web")
+    + collect_submodules("fastembed") + ["onnxruntime", "tokenizers", "py_rust_stemmers"],
     excludes=EXCLUDES,
     noarchive=False,
 )

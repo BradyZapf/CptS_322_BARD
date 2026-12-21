@@ -5,8 +5,10 @@ folder on your own computer, so you can find anything later, see what is due, ke
 course closes, and point your own AI tool at it if you want to.
 
 - **It only reads Canvas.** BARD never submits, edits or deletes anything in Canvas.
-- **BARD talks only to your school's Canvas.** It sends no data anywhere else. What you do with
-  the saved folder afterwards (for example, letting an AI tool read it) is up to you.
+- **BARD talks only to your school's Canvas.** It sends no data anywhere else. The one other
+  download is the search-by-meaning model (about 67 MB, from Hugging Face), fetched once during
+  setup; nothing of yours is sent. What you do with the saved folder afterwards (for example,
+  letting an AI tool read it) is up to you.
 - **No terminal needed.** You install it, click the BARD shortcut, and set it up in your web
   browser.
 
@@ -66,18 +68,18 @@ through five short steps. You can come back to any step later from the **Setup**
    **Approved Integrations**, click **+ New Access Token**, give it a name like "BARD", and
    copy the token. Paste it back into BARD and click **Connect**. BARD checks it with Canvas and
    shows who you are connected as. The token is saved on your computer where only your account
-   can read it.
+   can read it. BARD now also downloads its search-by-meaning model in the background (see
+   [Search by meaning](#search-by-meaning)).
 3. **Terms.** BARD scans your courses once and lists every term (Fall, Spring, Summer, Winter)
    with how many courses and how much there is to download. Your current term is ticked. Tick
    past terms too if you want them; downloading old terms is a one-time job. Open a term to
    untick single courses. The scan is saved, so you only do this once (use **Rescan** if your
    courses change).
 4. **Settings.** Choose what to download, and whether BARD syncs by itself every day or week.
-   Two optional extras each have a **Download** button (showing its size first) and a
-   separate on/off switch:
-   - **Reading scanned files (OCR):** reads scanned PDFs and photos. Off by default and **not
-     recommended on laptops**: it is slow and keeps the computer busy.
-   - **Search by meaning:** finds passages that mean what you typed, not only exact words.
+   **Reading scanned files (OCR)** is optional and experimental: the page explains whether it
+   is worth it for you, then has a **Download** button (showing its size first) and a separate
+   on/off switch, off by default. See [Reading scanned files (OCR)](#reading-scanned-files-ocr).
+   A quiet line at the bottom says whether search by meaning is ready.
 5. **First sync.** BARD shows a summary and how long it should take. Click **Start sync** and
    watch the progress. When it finishes you land on your course list.
 
@@ -91,6 +93,77 @@ open it again.
 **Disconnect or erase.** The Setup page's **Connect** step can disconnect (forget the token)
 or erase everything BARD saved. After either, also delete the token in Canvas
 (Account → Settings → Approved Integrations) so it can never be used again.
+
+---
+
+## Search by meaning
+
+Search finds your exact words, and also passages that **mean** what you typed: "late work"
+finds "extension policy". It is always included and always on; there is nothing to set up.
+
+- It needs a small model (about 67 MB) that BARD downloads **once**, by itself, right after you
+  connect to Canvas, so it is ready for your first sync. The model runs on your computer; your
+  coursework is never sent anywhere. Setup's **Settings** step says
+  "Search by meaning: ready" when it is done.
+- If that download fails (no internet, for example), nothing else is affected: syncs work and
+  search finds your exact words. The Settings step says so and has a **Retry download**
+  button. A sync that runs before the model is ready is searchable by meaning after the next
+  sync.
+
+---
+
+## Reading scanned files (OCR)
+
+**Experimental.** OCR (optical character recognition) reads the words in pictures of text.
+
+**Why it is valuable.** Some of your coursework is really a picture: scanned PDFs of readings,
+photos of notes, whiteboards or slides, handouts that were printed and scanned. BARD saves
+those files either way, but without OCR it cannot read them. They never show up when you
+search, and an AI tool you point at your BARD folder cannot see what is in them either. With
+OCR, BARD reads them on your computer and they become searchable like everything else.
+
+**When to consider it.**
+- Your courses have lots of scans. Some instructors post nearly everything as scans. BARD's
+  **Coverage** page and each sync's report list the files it could not read.
+- You have a desktop, or a computer that stays on and plugged in. Automatic sync can then do
+  the slow part overnight.
+
+**What it costs.**
+- A big download: about 2.5 GB in all. The reading model is about 1.7 GB, and the PyTorch
+  libraries it runs on add the rest.
+- It is slow and works the processor hard: about 20 to 45 seconds a page and about 4.5 GB of
+  memory. On a laptop it runs the fan and drains the battery, and a first sync with many scans
+  can take hours. Later syncs only read new scans.
+- It is still experimental. It can misread handwriting, tables and math, and it may change.
+  What it reads is a best guess; the original file is always kept beside it.
+
+**How to turn it on (Python install of BARD).** On the Setup page's **Settings** step, click
+**Download (about 1.7 GB)**, wait for it to finish, then click **Turn on**. Downloading never
+turns it on. The next sync reads your scans, including ones skipped earlier, without
+downloading them from Canvas again. You can turn it off the same way at any time.
+
+**The installed app cannot run OCR.** The libraries OCR needs are too big to put in the
+installer, and nothing can be added to the installed app. To use OCR, run the Python version
+of BARD instead. It uses the same saved coursework and settings. It takes about 15 minutes and
+a terminal:
+
+1. Install Python 3.11, 3.12 or 3.13 from [python.org](https://www.python.org/downloads/). On
+   Windows, tick **Add python.exe to PATH**. OCR does not work with newer Python versions yet.
+2. Download BARD's code: on this page, click **Code → Download ZIP**, and unzip it.
+3. Open a terminal in the unzipped folder and make a Python environment:
+   ```
+   python -m venv .venv
+   .venv\Scripts\activate          # Windows
+   source .venv/bin/activate       # macOS / Linux
+   ```
+4. Linux only: `pip install torch torchvision --index-url https://download.pytorch.org/whl/cpu`
+   (this gets the smaller CPU build; the default one is about 2.5 GB bigger).
+5. `pip install ".[ocr]"`
+6. Close the installed BARD: close its browser tab and wait about 5 minutes until it stops by
+   itself. Then start the Python version with `bard-launch`.
+7. In its Setup page, open **Settings**: OCR now has its **Download** button and on/off
+   switch. If you use automatic sync, save the schedule there again, so automatic syncs use the
+   Python version too.
 
 ---
 

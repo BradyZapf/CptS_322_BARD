@@ -59,9 +59,9 @@ current without repeated setup or unnecessary downloads.
 - Choices are stored in the existing atomic, owner-only `config.json` without changing its URL
   or token. A config from before S3-14, with no `choices` object, loads the same defaults.
   The `choices` object also holds `ocr` (S3-12f, #130: off by default); saving courses and parts
-  keeps it. It also holds `meaning` (#132: search by meaning, on by default), and `bard setup`
-  keeps the saved `schedule`, `ocr` and `meaning` when it saves courses and parts. It also holds
-  `past_terms` (#115, below).
+  keeps it. `bard setup` keeps the saved `schedule` and `ocr` when it saves courses and parts
+  (#132). Search by meaning has no setting (always on); an old saved `meaning` key is ignored.
+  It also holds `past_terms` (#115, below).
 - A sync requests only selected content parts and skips unselected courses. A selected course
   from the active term syncs on every run. A selected course from a past term (not returned
   among the active Canvas courses) is resolved against all terms and downloaded once, on the

@@ -1,0 +1,40 @@
+{# #132: search by meaning is always on and has no setting: one quiet line saying whether its
+   model is ready. The model downloads by itself once the user has connected; a failed download
+   gets a retry, and syncs still work meanwhile (keyword search). settings.js follows a running
+   download and reloads when it ends. #}
+{% if meaning %}
+<div class="meaning-status download-progress" id="meaning" data-kind="meaning" data-state="{{ meaning.download.state }}"
+     data-status-url="{{ base }}/setup/download/status?kind=meaning">
+  <p class="muted download-state" role="status" aria-live="polite">
+  {%- if meaning.state == "ready" -%}
+    Search by meaning: ready.
+  {%- elif meaning.state == "downloading" -%}
+    Search by meaning: downloading its model ({{ meaning.size }})<span class="download-line">{% if meaning.download.progress %}, {{ meaning.download.progress }}{% endif %}</span>.
+    A sync before it finishes uses keyword search; the next one adds meaning.
+  {%- elif meaning.state == "no-extra" -%}
+    Search by meaning: not available. {{ meaning.missing }}
+  {%- elif meaning.download.state == "failed" -%}
+    Search by meaning: the download failed. Syncs still work, and search finds your exact words
+    until it is downloaded.
+  {%- elif meaning.connected -%}
+    Search by meaning: not downloaded yet.
+  {%- else -%}
+    Search by meaning: its model ({{ meaning.size }}) downloads by itself after you connect.
+  {%- endif -%}
+  </p>
+  {% if meaning.download.state == "failed" and meaning.state == "no-model" %}
+  {% if meaning.download.lines %}<p class="muted">{{ meaning.download.lines[-1] }}</p>{% endif %}
+  <form method="post" action="{{ base }}/setup/download">
+    <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+    <input type="hidden" name="kind" value="meaning">
+    <button type="submit" class="secondary">Retry download ({{ meaning.size }})</button>
+  </form>
+  {% elif meaning.state == "no-model" and meaning.connected and meaning.download.state != "running" %}
+  <form method="post" action="{{ base }}/setup/download">
+    <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+    <input type="hidden" name="kind" value="meaning">
+    <button type="submit" class="secondary">Download now ({{ meaning.size }})</button>
+  </form>
+  {% endif %}
+</div>
+{% endif %}

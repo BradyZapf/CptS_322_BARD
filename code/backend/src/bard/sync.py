@@ -37,7 +37,7 @@ from .models import (
 )
 from .ocr import MissingOcr
 from .search_index import SearchIndex
-from .semantic import INSTALL_HINT, TURNED_OFF_HINT, Embedder, UpdateResult, VectorIndex, load_embedder
+from .semantic import INSTALL_HINT, Embedder, UpdateResult, VectorIndex, load_embedder
 from .sync_progress import SyncProgress
 from .sync_report import SyncReport
 from .user import secure_dir
@@ -387,9 +387,6 @@ class SyncCoursework:
     def _update_meaning_index(self, report: SyncReport) -> None:
         """S3-13c. Optional: without the model, the sync is exactly as before and the report
         says how to turn search by meaning on. A failure here never undoes the sync."""
-        if not self.choices.meaning:  # #132: turned off in Settings: embed nothing
-            report.meaning_note = TURNED_OFF_HINT
-            return
         if self.embedder is _NOT_LOADED:
             embedder, reason = load_embedder()
         else:

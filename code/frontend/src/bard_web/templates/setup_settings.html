@@ -1,7 +1,8 @@
 {% extends "base.html" %}
-{# #132 step 4: what to download, automatic sync, and OCR and search by meaning: each a
-   download (shown with its size; the page cannot install the Python extra) and a separate
-   on/off setting. settings.js only follows a running download. #}
+{# #132 step 4: what to download, automatic sync, OCR (explained for a student: why, when,
+   the cost, experimental; then a download showing its size and a separate on/off setting, off
+   by default) and search by meaning's quiet status line (always on, no setting).
+   settings.js only follows a running download. #}
 {% block content %}
 <h1>Settings</h1>
 {% include "_wizard.html" %}
@@ -39,56 +40,71 @@
   </form>
 </section>
 
-{% for f in features %}
-<section class="setup-section feature" id="{{ f.kind }}" aria-labelledby="feature-{{ f.kind }}-h">
-  {% if f.kind == "ocr" %}
-  <h2 id="feature-ocr-h">Read scanned files (OCR)</h2>
-  <p class="muted">Some instructors post scans: PDFs that are pictures of pages. OCR reads the words
-  in them so search finds them. It runs on this computer.</p>
-  {% else %}
-  <h2 id="feature-meaning-h">Search by meaning</h2>
-  <p class="muted">Finds passages that mean what you typed, not only the exact words ("late work"
-  finds "extension policy"). It runs on this computer.</p>
-  {% endif %}
+<section class="setup-section feature" id="ocr" aria-labelledby="feature-ocr-h">
+  <h2 id="feature-ocr-h">Read scanned files (OCR) <span class="tag status">experimental</span></h2>
+  <p>Some of your coursework is really a picture of text: scanned PDFs of readings, photos of
+  notes, whiteboards or slides, handouts that were printed and scanned. BARD saves those files,
+  but without OCR it cannot read them, so they never show up when you search, and your AI tool
+  cannot see what is in them either. OCR (optical character recognition) reads the words in
+  those pictures, on this computer, so they become searchable like everything else.</p>
+
+  <h3>Is it worth it for you?</h3>
+  <ul>
+    <li><strong>Worth it</strong> if your courses have lots of scans (some instructors post nearly
+    everything as scans; the <a href="{{ base }}/coverage">Coverage</a> page lists files BARD
+    could not read), and you have a desktop or a computer that stays on and plugged in.</li>
+    <li><strong>What it costs:</strong> a big download, {{ ocr.total_size }} in all (the reading
+    model is {{ ocr.size }}, plus the libraries it runs on). It is slow and works the processor
+    hard: about 20 to 45 seconds a page. On a laptop it runs the fan and drains the battery, and a
+    first sync with many scans can take hours. Later syncs only read new scans.</li>
+    <li><strong>Still experimental:</strong> it can misread handwriting, tables and math, and it
+    may change. What it reads is a best guess; the original file is always kept.</li>
+  </ul>
+  <p><a href="{{ ocr.read_more }}" target="_blank" rel="noopener noreferrer">Read more about OCR on GitHub</a></p>
 
   <h3>1. Download</h3>
-  {% if f.status == "no-extra" %}
-  <p class="status-reason">{{ f.no_extra }}</p>
-  {% elif f.status == "ready" %}
+  {% if ocr.status == "no-extra" %}
+  <div class="status-reason ocr-missing">
+    <p>{{ ocr.missing.intro }}</p>
+    <ol>{% for step in ocr.missing.steps %}<li>{{ step }}</li>{% endfor %}</ol>
+  </div>
+  {% elif ocr.status == "ready" %}
   <p class="notice">Downloaded and ready.</p>
   {% else %}
   <form method="post" action="{{ base }}/setup/download" class="download-form">
     <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
-    <input type="hidden" name="kind" value="{{ f.kind }}">
-    <button type="submit"{% if f.download.state == "running" %} disabled{% endif %}>Download ({{ f.size }})</button>
+    <input type="hidden" name="kind" value="ocr">
+    <button type="submit"{% if ocr.download.state == "running" %} disabled{% endif %}>Download ({{ ocr.size }})</button>
   </form>
-  <p class="muted">Downloads once ({{ f.size }}) and keeps it on this computer. Downloading does not turn it on.</p>
+  <p class="muted">Downloads once ({{ ocr.size }}) and keeps it on this computer. Downloading does not turn it on.</p>
   {% endif %}
-  <div class="download-progress" data-kind="{{ f.kind }}" data-state="{{ f.download.state }}"
-       data-status-url="{{ base }}/setup/download/status?kind={{ f.kind }}"{% if not f.download.lines and f.download.state == "idle" %} hidden{% endif %}>
+  <div class="download-progress" data-kind="ocr" data-state="{{ ocr.download.state }}"
+       data-status-url="{{ base }}/setup/download/status?kind=ocr"{% if not ocr.download.lines and ocr.download.state == "idle" %} hidden{% endif %}>
     <p class="download-state" role="status" aria-live="polite">
-      {%- if f.download.state == "running" %}Downloading&#8230;
-      {%- elif f.download.state == "done" %}Download finished.
-      {%- elif f.download.state == "failed" %}The download did not finish.{% endif -%}
+      {%- if ocr.download.state == "running" %}Downloading&#8230;
+      {%- elif ocr.download.state == "done" %}Download finished.
+      {%- elif ocr.download.state == "failed" %}The download did not finish.{% endif -%}
     </p>
-    <pre class="sync-log download-log">{{ f.download.lines | join("\n") }}</pre>
+    <pre class="sync-log download-log">{{ ocr.download.lines | join("\n") }}</pre>
   </div>
 
   <h3>2. On or off</h3>
-  <p>Now: <strong id="{{ f.kind }}-now">{{ "on" if f.on else "off" }}</strong>{% if f.kind == "ocr" %}
-    <span class="tag status">{{ laptop_warning }}</span>{% endif %}</p>
-  {% if f.kind == "ocr" %}<p class="muted">Off by default. On a laptop a sync with OCR can take
-  much longer (about 20 to 45 seconds a page) and runs the fan. Turn it on only if you need your
-  scans searchable, ideally on a desktop or while plugged in.</p>{% endif %}
+  <p>Now: <strong id="ocr-now">{{ "on" if ocr.on else "off" }}</strong>
+    <span class="tag status">{{ laptop_warning }}</span></p>
+  <p class="muted">Off by default. Downloading does not turn it on. Turn it on only if you need
+  your scans searchable, ideally on a desktop or while plugged in.</p>
   <form method="post" action="{{ base }}/setup/feature">
     <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
-    <input type="hidden" name="kind" value="{{ f.kind }}">
-    <input type="hidden" name="on" value="{{ '0' if f.on else '1' }}">
-    <button type="submit" class="secondary"{% if not connected %} disabled{% endif %}>Turn {{ "off" if f.on else "on" }}</button>
+    <input type="hidden" name="kind" value="ocr">
+    <input type="hidden" name="on" value="{{ '0' if ocr.on else '1' }}">
+    <button type="submit" class="secondary"{% if not connected %} disabled{% endif %}>Turn {{ "off" if ocr.on else "on" }}</button>
   </form>
-  {% if f.on and f.status != "ready" %}<p class="status-reason">It is on, but it cannot run until it is downloaded.</p>{% endif %}
+  {% if ocr.on and ocr.status != "ready" %}<p class="status-reason">It is on, but it cannot run until it is downloaded.</p>{% endif %}
 </section>
-{% endfor %}
+
+<section class="setup-section" aria-label="Search by meaning">
+{% include "_meaning_line.html" %}
+</section>
 <p class="wizard-next"><a href="{{ base }}/setup/terms">Back</a> &middot; <a class="button-link" href="{{ base }}/setup/first-sync">Next: first sync</a></p>
 <script src="{{ url_for('static', filename='js/settings.js') }}"></script>
 {% endblock %}
