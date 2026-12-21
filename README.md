@@ -1,43 +1,143 @@
-# CptS_322_BARD
+# BARD
 
-BARD (Canvas Assistant) downloads a student's Canvas coursework to their own computer so they can search it and point their own AI tool at it. Everything stays on the user's machine. BARD only reads from Canvas; it never writes to it.
+BARD saves your Canvas coursework (assignments, pages, announcements, modules and files) to a
+folder on your own computer, so you can find anything later, see what is due, keep it after a
+course closes, and point your own AI tool at it if you want to.
 
-New here? See [GETTING_STARTED.md](GETTING_STARTED.md).
+- **It only reads Canvas.** BARD never submits, edits or deletes anything in Canvas.
+- **BARD talks only to your school's Canvas.** It sends no data anywhere else. What you do with
+  the saved folder afterwards (for example, letting an AI tool read it) is up to you.
+- **No terminal needed.** You install it, click the BARD shortcut, and set it up in your web
+  browser.
 
-## What
-A Canvas Assistant for students/professors to make canvas operations easier, to promote learning and engagement 
+---
 
-## Why
-Canvas exposes a lot of information (assignments, due dates, grades, announcements)
-but doesn't make it easy to act on quickly. Students juggling multiple courses can
-miss deadlines or lose track of what's due, and professors spend time on repetitive
-administrative tasks. BARD sits on top of Canvas to surface what matters and
-streamline common workflows for both audiences.
+## Install
 
-## How
-BARD uses the Canvas API (read-only) to download assignments, pages, announcements and files, then lets you search them and see what is due next, in your own timezone.
-See [docs/Reports/02_Design.md](docs/Reports/02_Design.md)
-for the detailed architecture.
+Download the installer for your computer. The installers are built by the project's
+**Installers** workflow on GitHub: open the repo's **Actions** tab, pick **Installers**, open the
+latest run, and download the file under **Artifacts** (`BARD-Windows`, `BARD-macOS` or
+`BARD-Linux`). Unzip it first if your browser leaves it zipped.
 
-## Demo
-Link to a demo video or live deployment (add when available).
+The installers are **not signed** (signing costs money every year). Your computer will warn you
+the first time. That warning is expected; the steps below get you past it.
 
-## Team
-- Name — role
-- Name — role
+### Windows
 
-## Setup
-Instructions for getting the project running locally.
+1. Double-click **BARD-setup.exe**.
+2. A blue box says **"Windows protected your PC"**. Click **More info**, then **Run anyway**.
+3. Follow the installer. It installs just for you (no administrator password) and puts a
+   **BARD** shortcut on your desktop and in the Start menu.
+4. Leave **Open BARD now** ticked and click **Finish**.
 
-```bash
-# clone
-git clone <repo-url>
+### macOS
+
+1. Double-click **BARD.dmg**. Drag **BARD** onto the **Applications** folder in the window
+   that opens.
+2. Open **Applications** and double-click **BARD**. macOS says it **cannot verify** the app.
+   Click **Done** (or **OK**). Do not move it to the Trash.
+3. Open **System Settings → Privacy & Security**, scroll down to the message about BARD, and
+   click **Open Anyway**. Enter your Mac password if asked, then click **Open Anyway** again.
+4. From now on BARD opens normally. To keep it in the Dock, right-click its Dock icon →
+   **Options → Keep in Dock**.
+
+### Linux
+
+1. Unpack **BARD-linux.tar.gz** (right-click → Extract, or `tar -xzf BARD-linux.tar.gz`).
+2. Open the **BARD-linux** folder and run **install.sh** (right-click → Run as a Program, or
+   `sh install.sh`). No password needed; it installs only for you.
+3. BARD is now in your app menu and on your Desktop. On GNOME, if the Desktop icon shows a
+   warning, right-click it → **Allow Launching**.
+
+To uninstall on Linux: `sh install.sh --remove`. On Windows: Settings → Apps → BARD →
+Uninstall. On macOS: drag BARD from Applications to the Trash. Uninstalling keeps your saved
+coursework; to delete that too, use **Erase** on BARD's Setup page first.
+
+---
+
+## First time: set it up in your browser
+
+Click the **BARD** shortcut. Your browser opens BARD's page, and the first time it walks you
+through five short steps. You can come back to any step later from the **Setup** tab.
+
+1. **Welcome.** What BARD saves and where (a folder called `BARD` in your home folder).
+2. **Connect.** Type your school's Canvas address (like `canvas.yourschool.edu`). Click
+   **Get my token**: it opens your Canvas settings in a new tab. There, under
+   **Approved Integrations**, click **+ New Access Token**, give it a name like "BARD", and
+   copy the token. Paste it back into BARD and click **Connect**. BARD checks it with Canvas and
+   shows who you are connected as. The token is saved on your computer where only your account
+   can read it.
+3. **Terms.** BARD scans your courses once and lists every term (Fall, Spring, Summer, Winter)
+   with how many courses and how much there is to download. Your current term is ticked. Tick
+   past terms too if you want them; downloading old terms is a one-time job. Open a term to
+   untick single courses. The scan is saved, so you only do this once (use **Rescan** if your
+   courses change).
+4. **Settings.** Choose what to download, and whether BARD syncs by itself every day or week.
+   Two optional extras each have a **Download** button (showing its size first) and a
+   separate on/off switch:
+   - **Reading scanned files (OCR):** reads scanned PDFs and photos. Off by default and **not
+     recommended on laptops**: it is slow and keeps the computer busy.
+   - **Search by meaning:** finds passages that mean what you typed, not only exact words.
+5. **First sync.** BARD shows a summary and how long it should take. Click **Start sync** and
+   watch the progress. When it finishes you land on your course list.
+
+After that, the shortcut opens straight to your courses: browse them, search, see what is due
+next, and check **Coverage** to see what could not be saved and why.
+
+**BARD closes by itself.** When you close BARD's tab (or leave it untouched for 5 minutes),
+BARD stops a few minutes later. It never stops in the middle of a sync. Click the shortcut to
+open it again.
+
+**Disconnect or erase.** The Setup page's **Connect** step can disconnect (forget the token)
+or erase everything BARD saved. After either, also delete the token in Canvas
+(Account → Settings → Approved Integrations) so it can never be used again.
+
+---
+
+## How it works
+
+- BARD uses your personal Canvas access token and the official Canvas API, and only ever
+  **reads** (GET requests). It follows every page of results, retries when Canvas is busy,
+  and fetches files linked from the Files tab, modules, and inside assignment and page text.
+- Everything is saved as plain files in `~/BARD/<course>/` (Markdown text plus the original
+  files). A later sync downloads only what changed.
+- Search reads those saved files and shows the real passage with where it came from. BARD has
+  no AI inside it; it never writes text for you.
+- The web page runs only on your computer (`127.0.0.1`), behind a secret address, so other
+  people and other websites cannot use it.
+- **Using it with your AI tool (optional):** BARD includes a read-only connector (an MCP
+  server, `bard-mcp`) that lets an AI tool such as Claude look up your saved coursework. It
+  needs the developer install below for now. Whatever that AI tool does with what it reads is
+  up to you and the tool.
+
+**How it got here.** BARD is a CptS 322 (Washington State University) team project. It began
+as
+a command-line tool (`bard connect`, `bard sync`, `bard search`), grew a local web page for
+browsing and setup, and now ships as an installer so a student never needs a terminal. The
+plan, requirements and tests for every feature are in `specs/` and `docs/`.
+
+---
+
+## For developers
+
+The command line still does everything the page does (`python -m bard --help`). To work on
+BARD, or to run it from source:
+
+```
+git clone https://github.com/BradyZapf/CptS_322_BARD
 cd CptS_322_BARD
-
-# see code/README.md and code/backend|frontend/README.md for
-# component-specific setup instructions
+python -m venv .venv
+.venv\Scripts\activate          # Windows
+source .venv/bin/activate       # macOS / Linux
+pip install -e ".[dev]"
+bard-launch                     # what the desktop shortcut runs
 ```
 
-## Repository Structure
-See [CONTRIBUTING.md](CONTRIBUTING.md) for how we work, and the `docs/` folder for
-requirements, design, meeting notes, and project management artifacts.
+- [GETTING_STARTED.md](GETTING_STARTED.md): team setup, stories, tests and how we work.
+- [AGENTS.md](AGENTS.md): rules for every person and coding agent working on the repo.
+- [CONTRIBUTING.md](CONTRIBUTING.md), `docs/` (requirements, design, reports), `specs/`.
+- Building the installers: `pip install -e ".[build]"`, then `sh packaging/linux/build.sh`
+  (Linux, writes `dist/BARD-linux.tar.gz`). Windows and macOS are built by
+  `.github/workflows/installers.yml` (on a `v*` tag, or **Run workflow**).
+- A first-time-setup demo with made-up courses (no real Canvas, throwaway folder):
+  `python deploy/demo_first_setup.py`.
