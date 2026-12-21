@@ -48,7 +48,8 @@ every later action reuses. No new dependency, no Canvas write, no change to what
 ## #132: the rest of the walkthrough (R10)
 
 - `code/backend/src/bard/last_sync.py` (new): the record of how the last sync ended. `cli.py`:
-  `run_sync` writes it, an accepted key clears a rejection. `user.py`: erase removes it.
+  `run_sync` writes it, an accepted key clears a rejection, `SyncOutcome.no_course_list` (`sync_job.py`
+  ends as failed on it). `user.py`: erase removes it.
 - `server.py`: `setting_up`, `sync_trouble`, `key_stopped` reads the record, the schedule times,
   the erase summary. Templates `base.html`, `setup_welcome.html`, `setup_settings.html`,
   `erase.html`. README.md. `deploy/demo_first_setup.py`: `only_the_demo_canvas`.

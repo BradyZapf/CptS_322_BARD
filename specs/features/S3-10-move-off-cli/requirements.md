@@ -307,7 +307,8 @@ No step moves on by itself, and nothing happens out of nowhere without visible f
   the scheduler) to `last-sync.json` beside the config: running, done, failed or key rejected,
   the process id, when it started and ended. Owner-only; never a token, a course or an error
   text. A failure to write it never stops a sync. "Running" with no such process means the sync
-  was cut off. A sync that raised, or could not get the course list, is failed.
+  was cut off. A sync that raised, or could not get the course list, is failed; the page then says
+  Canvas did not send the course list, never "Setup complete".
 - Every page of the user's own page shows a banner, with a link to Sync, when the last sync was
   cut off or failed, unless it was this page's own (its step already says so) or one is running.
   A rejected key found by any sync shows the access-key banner (R9) until a new key is accepted.

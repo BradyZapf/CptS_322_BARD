@@ -207,6 +207,7 @@ FakeCanvas; the scheduler lock lives in a throwaway home.
   `test_a_key_rejected_in_a_scheduled_sync_shows_the_banner_until_reconnecting`,
   `test_every_sync_records_how_it_ended_and_nothing_private`,
   `test_a_sync_without_the_course_list_counts_as_failed`,
+  `test_a_first_sync_without_the_course_list_is_not_setup_complete`,
   `test_a_record_that_cannot_be_written_never_stops_a_sync`,
   `test_erase_removes_the_last_sync_record`; demo:
   `test_the_demo_answers_a_wrong_address_like_the_real_app`.
@@ -221,6 +222,15 @@ FakeCanvas; the scheduler lock lives in a throwaway home.
 
 Checked by opening each hole on purpose and running the tests, then restoring the code:
 
+- R9 and R10, against the last-sync, setup-fixes and web-settings tests: Connect jumps to Terms -> 1 fails;
+  Settings' Save moves on -> 1; no "Setup complete" -> 2; OCR turned on where it cannot run -> 1;
+  this page's key banner gone -> 1; a new address every launch -> 2; the bar does not move -> 2;
+  Open folder opens another folder -> 1; every tab during setup -> 1; tabs hidden on the public
+  demo -> 1; no banner for a bad sync -> 4; the banner repeats this page's own failure -> 1; a
+  later failure hidden -> 1; a scheduled sync's rejected key ignored -> 1; a reconnect keeps the
+  old rejection -> 1; a missing course list counts as done -> 1, and shows "Setup complete" -> 1; a
+  cut-off sync looks running -> 1; a failed record write stops the sync -> 1; erase keeps the
+  record -> 1; erase hides the file list -> 1
 - no CSRF check -> 2 tests fail
 - no Origin check -> 1 test fails
 - POST allowed on every route -> 3 tests fail

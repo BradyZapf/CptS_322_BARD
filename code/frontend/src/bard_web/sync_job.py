@@ -45,6 +45,8 @@ COURSES_SHARE = 90  # percent of the bar for the courses; the rest is making the
 LISTING_PARTS = 6
 LISTING = 0.3
 
+NO_COURSE_LIST = ("Canvas did not send your course list, so nothing was downloaded. Everything "
+                  "already saved is kept. Try again in a few minutes.")
 CRASHED = ("The sync stopped because of an unexpected error. Everything saved before that is "
            "kept. Try again.")
 
@@ -187,6 +189,8 @@ class SyncJob:
             elif outcome.token_rejected:
                 kept = f" The {outcome.saved} items saved before that are kept." if outcome.saved else ""
                 self._finish(FAILED, outcome, TOKEN_REJECTED + kept)
+            elif outcome.no_course_list:  # #132: never "Setup complete" with nothing synced
+                self._finish(FAILED, outcome, NO_COURSE_LIST)
             else:
                 self._finish(DONE, outcome, "")
         finally:
