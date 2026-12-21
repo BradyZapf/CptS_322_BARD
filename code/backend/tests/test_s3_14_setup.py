@@ -9,10 +9,12 @@ from pathlib import Path
 import pytest
 
 from bard import cli, schedule, setup
+from bard.canvas_connection import NotAvailable
 from bard.models import CourseEstimate, Discussion
+from bard.search_index import SearchIndex, read_done_courses
 from bard.sync import SyncCoursework
 from bard.user import User
-from fakes import TOKEN, URL, FakeCanvas, SetupConnection
+from fakes import TOKEN, UNREACHABLE, URL, FakeCanvas, SetupConnection
 
 
 def test_available_courses_reads_all_terms_and_estimate_uses_sync_discovery():
@@ -124,8 +126,8 @@ def test_cli_setup_probe_downloads_one_file_when_accepted(tmp_path, monkeypatch,
     conn = SetupConnection()
     user = User(tmp_path / "archive", tmp_path / "config.json")
     saved = []
-    # all courses, all parts, then "y" to allow the one-file speed probe.
-    answers = iter(["all", "all", "y"])
+    # all courses, "n" to past terms, all parts, then "y" to allow the one-file speed probe.
+    answers = iter(["all", "n", "all", "y"])
     monkeypatch.setattr(user, "load_connection", lambda: conn)
     monkeypatch.setattr(user, "save_choices", saved.append)
     monkeypatch.setattr("builtins.input", lambda _: next(answers))
@@ -194,7 +196,7 @@ def test_choices_round_trip_without_changing_the_saved_token(tmp_path):
     assert saved["token"] == TOKEN
     assert saved["choices"] == {
         "courses": [1], "parts": ["files", "pages"], "schedule": "weekly", "ocr": False,
-        "meaning": True,  # #132
+        "meaning": True, "past_terms": False,  # #132, #115
     }
     assert user.load_choices() == choices
 
@@ -223,6 +225,7 @@ def test_selected_sync_skips_unchosen_courses_and_reports_a_missing_choice(archi
 
     assert conn.item_calls == [(1, set())]
     assert [course.course_id for course in report.courses] == [1]
+    # course 99 is in no term at all, so it stays missed; course 1 is active and still syncs.
     assert report.missed == [("course 99", "chosen course is no longer available in Canvas")]
 
 
@@ -240,6 +243,352 @@ def test_a_chosen_course_from_a_past_term_is_synced(archive):
     assert [c.code for c in chosen.courses] == ["FAKE-101"] and chosen.missed == []
     assert (archive / "chosen" / "FAKE-101" / "pages").is_dir()
     assert [c.code for c in current.courses] == ["FAKE-202"]
+
+
+def test_inactive_chosen_course_downloads_once_then_is_skipped(archive):
+    # S3-14: a picked past-term course is not in the active term, so it is resolved against all
+    # terms, downloaded once on the first sync, then skipped on later syncs (it will not change
+    # again) without being re-fetched or reported missed.
+    with FakeCanvas() as fc:
+        active = fc.course(1, term="2026 Fall", active=True)
+        active.file("current.pdf", listed=True)
+        past = fc.course(2, term="2026 Spring", active=False)
+        past_file = past.file("old.pdf", listed=True)
+        choices = setup.SyncChoices(courses=[active.course_id, past.course_id])
+
+        first = SyncCoursework(fc.connection(), archive, choices=choices).sync()
+
+        # both courses synced on the first run; the past course's file was downloaded
+        assert {c.course_id for c in first.courses} == {active.course_id, past.course_id}
+        first_downloads = [p for _, p in fc.requests if p == f"/files/{past_file.file_id}/download"]
+        assert first_downloads == [f"/files/{past_file.file_id}/download"]
+        assert first.missed == []
+
+        fc.requests.clear()
+        second = SyncCoursework(fc.connection(), archive, choices=choices).sync()
+
+        # the active course still syncs; the past course is skipped, not re-fetched, not missed
+        assert [c.course_id for c in second.courses] == [active.course_id]
+        assert all(p != f"/files/{past_file.file_id}/download" for _, p in fc.requests)
+        assert f"/api/v1/courses/{past.course_id}/files" not in [p for _, p in fc.requests]
+        assert second.missed == []
+
+
+def test_active_chosen_course_syncs_every_run(archive):
+    # S3-14: an active chosen course keeps syncing on every run, unchanged by the one-time rule.
+    with FakeCanvas() as fc:
+        active = fc.course(1, term="2026 Fall", active=True)
+        a_file = active.file("week1.pdf", listed=True)
+        choices = setup.SyncChoices(courses=[active.course_id])
+
+        SyncCoursework(fc.connection(), archive, choices=choices).sync()
+        fc.requests.clear()
+        second = SyncCoursework(fc.connection(), archive, choices=choices).sync()
+
+    assert [c.course_id for c in second.courses] == [active.course_id]
+    # the active course is read again on the second run (its items list is fetched)
+    assert f"/api/v1/courses/{active.course_id}/files" in [p for _, p in fc.requests]
+    # a_file is unchanged, so it is not downloaded again, but the course itself is still synced
+    assert all(path != f"/files/{a_file.file_id}/download" for _, path in fc.requests)
+    assert not SearchIndex(archive / "index.db").is_course_done(active.course_id)  # never "done"
+
+
+def test_nonexistent_chosen_course_is_still_reported_missed(archive):
+    # S3-14: a chosen id in no term at all (never active, never past) is still reported missed.
+    with FakeCanvas() as fc:
+        active = fc.course(1, term="2026 Fall", active=True)
+        active.file("week1.pdf", listed=True)
+        choices = setup.SyncChoices(courses=[active.course_id, 9999])
+
+        report = SyncCoursework(fc.connection(), archive, choices=choices).sync()
+
+    assert [c.course_id for c in report.courses] == [active.course_id]
+    assert report.missed == [
+        ("course 9999", "chosen course is no longer available in Canvas")]
+
+
+def _downloads(fc: FakeCanvas, *files) -> list[str]:
+    wanted = {f"/files/{f.file_id}/download" for f in files}
+    return [path for _, path in fc.requests if path in wanted]
+
+
+def test_past_terms_choice_downloads_every_past_course_once(archive):
+    # #115: setup's "download all your past terms too? (one time)" is SyncChoices(past_terms=True).
+    # With courses=None every active course still syncs each run, and every past-term course
+    # (here "2026 Winter" and "2026 Spring") is downloaded on the first sync, then skipped.
+    with FakeCanvas() as fc:
+        active = fc.course(1, term="2026 Fall", active=True)
+        active.file("now.pdf", listed=True)
+        winter = fc.course(2, term="2026 Winter", active=False)
+        winter_file = winter.file("winter.txt", data=b"w" * 300, listed=True)
+        spring = fc.course(3, term="2026 Spring", active=False)
+        spring_file = spring.file("spring.pdf", listed=True)
+        choices = setup.SyncChoices(past_terms=True)
+
+        first = SyncCoursework(fc.connection(), archive, choices=choices).sync()
+
+        assert [c.course_id for c in first.courses] == [
+            active.course_id, winter.course_id, spring.course_id]
+        assert _downloads(fc, winter_file, spring_file) == [
+            f"/files/{winter_file.file_id}/download", f"/files/{spring_file.file_id}/download"]
+        assert first.missed == []
+
+        fc.requests.clear()
+        second = SyncCoursework(fc.connection(), archive, choices=choices).sync()
+
+        assert [c.course_id for c in second.courses] == [active.course_id]
+        touched = {path for _, path in fc.requests}
+        assert not any(f"/courses/{course.course_id}/" in path
+                       for path in touched for course in (winter, spring))
+        assert second.missed == []
+    # what the one-time download saved is recorded for setup (#114)
+    stored = setup.stored_courses(archive)
+    assert set(stored) == {winter.course_id, spring.course_id}
+    assert (stored[winter.course_id].file_count, stored[winter.course_id].total_bytes) == (1, 300)
+    assert stored[winter.course_id].parts == frozenset(setup.SYNC_PARTS)
+
+
+def test_without_past_terms_a_past_course_is_never_synced(archive):
+    # The default (past_terms False, courses None) is the sync from before: active courses only.
+    with FakeCanvas() as fc:
+        active = fc.course(1, term="2026 Fall", active=True)
+        winter = fc.course(2, term="2026 Winter", active=False)
+        winter_file = winter.file("winter.pdf", listed=True)
+
+        report = SyncCoursework(fc.connection(), archive, choices=setup.SyncChoices()).sync()
+
+    assert [c.course_id for c in report.courses] == [active.course_id]
+    assert _downloads(fc, winter_file) == []
+    assert setup.stored_courses(archive) == {}
+
+
+def test_a_past_course_with_a_failed_download_is_tried_again(archive):
+    # Failure path: Canvas could not be reached for one file of the past course, so the course is
+    # not "fully stored". The next sync fetches it again; only then is it marked done and skipped.
+    with FakeCanvas() as fc:
+        fc.course(1, term="2026 Fall", active=True)
+        winter = fc.course(2, term="2026 Winter", active=False)
+        winter_file = winter.file("winter.pdf", listed=True)
+        fc.fail(UNREACHABLE, path=f"/files/{winter_file.file_id}/download")
+        choices = setup.SyncChoices(past_terms=True)
+
+        first = SyncCoursework(fc.connection(), archive, choices=choices).sync()
+        assert [name for name, _ in first.missed] == ["winter.pdf"]
+        assert setup.stored_courses(archive) == {}
+
+        fc._faults.clear()  # Canvas is reachable again
+        fc.requests.clear()
+        second = SyncCoursework(fc.connection(), archive, choices=choices).sync()
+        assert winter.course_id in [c.course_id for c in second.courses]
+        assert _downloads(fc, winter_file) == [f"/files/{winter_file.file_id}/download"]
+        assert set(setup.stored_courses(archive)) == {winter.course_id}
+
+        third = SyncCoursework(fc.connection(), archive, choices=choices).sync()
+        assert winter.course_id not in [c.course_id for c in third.courses]
+
+
+def _tried_again_after(fc: FakeCanvas, archive, winter) -> None:
+    """The first sync left `winter` not fully stored; once Canvas answers, it is fetched again."""
+    choices = setup.SyncChoices(past_terms=True)
+    assert setup.stored_courses(archive) == {}
+    fc._faults.clear()
+    again = SyncCoursework(fc.connection(), archive, choices=choices).sync()
+    assert winter.course_id in [c.course_id for c in again.courses]
+    assert set(setup.stored_courses(archive)) == {winter.course_id}
+
+
+def test_a_past_course_whose_submission_could_not_be_read_is_tried_again(archive):
+    # Failure path: Canvas could not be reached for a submission of the "2026 Winter" course.
+    with FakeCanvas() as fc:
+        fc.course(1, term="2026 Fall", active=True)
+        winter = fc.course(2, term="2026 Winter", active=False)
+        homework = winter.assignment("Homework 1")
+        fc.fail(UNREACHABLE,
+                path=f"/api/v1/courses/{winter.course_id}/assignments/{homework.assignment_id}/submissions/self")
+
+        first = SyncCoursework(fc.connection(), archive, choices=setup.SyncChoices(past_terms=True)).sync()
+        assert [name for name, _ in first.missed] == ["Homework 1 (submission)"]
+        _tried_again_after(fc, archive, winter)
+
+
+def test_a_past_course_with_a_part_that_kept_failing_is_tried_again(archive):
+    # Failure path: the "2026 Winter" course's pages could not be listed after every retry.
+    with FakeCanvas() as fc:
+        fc.course(1, term="2026 Fall", active=True)
+        winter = fc.course(2, term="2026 Winter", active=False)
+        winter.page("Welcome")
+        fc.fail(UNREACHABLE, path=f"/api/v1/courses/{winter.course_id}/pages")
+
+        first = SyncCoursework(fc.connection(), archive, choices=setup.SyncChoices(past_terms=True)).sync()
+        assert first.part_outcomes[(winter.code, "pages")][0] == "error"
+        _tried_again_after(fc, archive, winter)
+
+
+def test_a_blocked_file_does_not_stop_a_past_course_counting_as_stored(archive):
+    # A 403 file will never download, so it must not make the course be fetched every run.
+    with FakeCanvas() as fc:
+        fc.course(1, term="2026 Fall", active=True)
+        winter = fc.course(2, term="2026 Winter", active=False)
+        blocked = winter.file("secret.pdf", listed=True)
+        fc.fail(403, path=f"/files/{blocked.file_id}/download")
+
+        SyncCoursework(fc.connection(), archive, choices=setup.SyncChoices(past_terms=True)).sync()
+
+    assert setup.stored_courses(archive)[winter.course_id].file_count == 0
+
+
+def test_turning_a_part_on_later_downloads_a_stored_past_course_once_more(archive):
+    # A past course stored with files only has no pages yet; adding pages fetches it once more.
+    with FakeCanvas() as fc:
+        fc.course(1, term="2026 Fall", active=True)
+        winter = fc.course(2, term="2026 Winter", active=False)
+        winter.page("Welcome")
+        only_files = setup.SyncChoices(parts={"files"}, past_terms=True)
+        with_pages = setup.SyncChoices(parts={"files", "pages"}, past_terms=True)
+
+        SyncCoursework(fc.connection(), archive, choices=only_files).sync()
+        again = SyncCoursework(fc.connection(), archive, choices=only_files).sync()
+        widened = SyncCoursework(fc.connection(), archive, choices=with_pages).sync()
+        after = SyncCoursework(fc.connection(), archive, choices=with_pages).sync()
+
+    assert winter.course_id not in [c.course_id for c in again.courses]
+    assert winter.course_id in [c.course_id for c in widened.courses]
+    assert winter.course_id not in [c.course_id for c in after.courses]
+    assert setup.stored_courses(archive)[winter.course_id].parts == frozenset({"files", "pages"})
+
+
+def test_a_failed_all_terms_listing_is_reported_and_active_courses_still_sync(archive):
+    # Failure path: the all-terms list cannot be read, so past courses cannot be found this run.
+    # It is reported plainly; the active course still syncs, and nothing is marked done.
+    with FakeCanvas() as fc:
+        active = fc.course(1, term="2026 Fall", active=True)
+        fc.course(2, term="2026 Winter", active=False)
+        conn = fc.connection()
+        real_get_courses = conn.get_courses
+
+        def no_all_terms(term=None, all_terms=False):
+            if all_terms:
+                raise NotAvailable("forbidden by the instructor (403)")
+            return real_get_courses(term)
+
+        conn.get_courses = no_all_terms
+        report = SyncCoursework(conn, archive, choices=setup.SyncChoices(past_terms=True)).sync()
+
+    assert [c.course_id for c in report.courses] == [active.course_id]
+    assert report.missed == [("past-term course list", "forbidden by the instructor (403)")]
+    assert setup.stored_courses(archive) == {}
+
+
+def test_past_terms_choice_round_trips_and_a_bad_value_is_off(tmp_path):
+    user = User(tmp_path / "archive", tmp_path / "config.json")
+    user.config_file.write_text(json.dumps({"url": "https://canvas.example", "token": TOKEN}))
+
+    user.save_choices(setup.SyncChoices(past_terms=True))
+    assert json.loads(user.config_file.read_text())["choices"]["past_terms"] is True
+    assert user.load_choices().past_terms is True
+
+    config = json.loads(user.config_file.read_text())
+    config["choices"]["past_terms"] = "yes"  # hand-edited or damaged: not a real True
+    user.config_file.write_text(json.dumps(config))
+    assert user.load_choices().past_terms is False
+    assert setup.SyncChoices(past_terms="yes").past_terms is False  # type: ignore[arg-type]
+
+
+def test_setup_scan_serves_a_stored_past_course_from_the_archive(tmp_path):
+    # #114: a past course already fully stored is not scanned in Canvas again. Its estimate is
+    # the stored count and bytes, marked stored, with no time, and the probe never sees it.
+    archive = tmp_path / "BARD"
+    SearchIndex(archive / "index.db").mark_course_done(2, file_count=3, total_bytes=4500,
+                                                       parts=setup.SYNC_PARTS)
+    conn = SetupConnection()  # course 2's content is forbidden: a Canvas scan would be "unknown"
+
+    estimates, files_by_course = setup.scan_courses(
+        conn, conn.courses, stored=setup.stored_courses(archive))
+
+    assert conn.item_calls == [(1, None)]  # course 2 was not asked for
+    ended = estimates[1]
+    assert (ended.file_count, ended.total_bytes, ended.stored) == (3, 4500, True)
+    assert ended.estimated_seconds is None and ended.reason == ""
+    assert estimates[0].stored is False
+    assert 2 not in files_by_course
+    retimed = setup.retime(estimates, rate=500.0)
+    assert retimed[1].stored is True and retimed[1].estimated_seconds is None
+    total = setup.total_for(estimates, selected=[2])
+    assert (total.file_count, total.total_bytes, total.estimated_seconds, total.complete) == (
+        3, 4500, None, True)
+
+
+def test_stored_courses_is_empty_before_any_sync_and_creates_nothing(tmp_path):
+    # Failure path: first-run setup has no archive yet. Nothing is stored, nothing is created.
+    archive = tmp_path / "BARD"
+
+    assert setup.stored_courses(archive) == {}
+    assert not archive.exists()
+    archive.mkdir()
+    (archive / "index.db").write_bytes(b"not a database")
+    assert setup.stored_courses(archive) == {}
+
+
+def test_stored_courses_leaves_out_an_active_course_and_an_unfinished_one(tmp_path):
+    archive = tmp_path / "BARD"
+    index = SearchIndex(archive / "index.db")
+    index.mark_course_done(2, file_count=1, total_bytes=10, parts={"files"})
+    index.mark_course_done(5, file_count=1, total_bytes=10, parts={"files"})
+
+    assert set(setup.stored_courses(archive, active_ids={5})) == {2}
+    assert setup.estimate_all(SetupConnection(), SetupConnection().courses[1:],
+                              stored={})[0].reason  # not stored: scanned (and forbidden)
+
+
+def test_an_index_from_the_first_done_courses_version_is_upgraded(tmp_path):
+    # An index.db made by the first done_courses (no counts or parts): setup reads it as nothing
+    # stored, and the sync's index adds the new columns, so that course is fetched once more.
+    import sqlite3
+
+    index_path = tmp_path / "index.db"
+    db = sqlite3.connect(index_path)
+    db.execute("create table done_courses (course_id integer primary key, done_at text not null)")
+    db.execute("insert into done_courses values (7, '2026-12-01T00:00:00+00:00')")
+    db.commit()
+    db.close()
+
+    assert read_done_courses(index_path) == {}
+    assert SearchIndex(index_path).done_courses()[7].parts == frozenset()
+    assert read_done_courses(index_path)[7].file_count == 0
+
+
+def test_cli_setup_shows_a_stored_course_as_already_saved_without_scanning_it(
+        tmp_path, monkeypatch, capsys):
+    # #114 wiring: `bard setup` passes the archive's stored courses to the scan.
+    conn = SetupConnection()
+    user = User(tmp_path / "archive", tmp_path / "config.json")
+    SearchIndex(user.storage_path / "index.db").mark_course_done(
+        2, file_count=3, total_bytes=4500, parts=setup.SYNC_PARTS)
+    saved = []
+    answers = iter(["all", "n", "all", "n"])
+    monkeypatch.setattr(user, "load_connection", lambda: conn)
+    monkeypatch.setattr(user, "save_choices", saved.append)
+    monkeypatch.setattr("builtins.input", lambda _: next(answers))
+
+    assert cli.setup_choices(user) == 0
+
+    assert "2. ENDED: 3 files, 4500 bytes (already saved)" in capsys.readouterr().out.splitlines()
+    assert conn.item_calls == [(1, None)]
+    assert saved[0].past_terms is False
+
+
+def test_cli_setup_saves_yes_to_past_terms(tmp_path, monkeypatch):
+    conn = SetupConnection()
+    user = User(tmp_path / "archive", tmp_path / "config.json")
+    saved = []
+    answers = iter(["all", "y", "all", "n"])
+    monkeypatch.setattr(user, "load_connection", lambda: conn)
+    monkeypatch.setattr(user, "save_choices", saved.append)
+    monkeypatch.setattr("builtins.input", lambda _: next(answers))
+
+    assert cli.setup_choices(user) == 0
+
+    assert saved == [setup.SyncChoices(courses=None, parts=set(setup.SYNC_PARTS), past_terms=True)]
 
 
 def test_a_part_that_is_not_chosen_is_never_requested_from_canvas():
@@ -834,8 +1183,8 @@ def test_setup_scans_each_course_exactly_once_across_setup_and_report(tmp_path, 
     conn = SetupConnection()
     user = User(tmp_path / "archive", tmp_path / "config.json")
     saved = []
-    # all courses, all parts, then "y" to accept the one-file speed probe.
-    answers = iter(["all", "all", "y"])
+    # all courses, "n" to past terms, all parts, then "y" to accept the one-file speed probe.
+    answers = iter(["all", "n", "all", "y"])
     monkeypatch.setattr(user, "load_connection", lambda: conn)
     monkeypatch.setattr(user, "save_choices", saved.append)
     monkeypatch.setattr("builtins.input", lambda _: next(answers))
@@ -947,7 +1296,7 @@ def test_setup_asks_again_after_a_bad_answer_instead_of_quitting(tmp_path, monke
 
 
 def test_an_unknown_part_asks_again(tmp_path, monkeypatch, capsys):
-    conn, user, saved = _setup_run(tmp_path, monkeypatch, ["all", "files, homework", "files", "n"])
+    conn, user, saved = _setup_run(tmp_path, monkeypatch, ["all", "n", "files, homework", "files", "n"])
     assert cli.setup_choices(user) == 0
     assert "Unknown parts: homework. Try again." in capsys.readouterr().out
     assert saved[0].parts == {"files"}

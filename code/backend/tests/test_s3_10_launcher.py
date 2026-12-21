@@ -249,4 +249,8 @@ def test_main_uses_the_users_archive(monkeypatch, user):
     seen: list[User] = []
     monkeypatch.setattr(launcher, "User", lambda: user)
     monkeypatch.setattr(launcher, "launch", lambda u: seen.append(u) or "stopped")
-    assert launcher.main() == 0 and seen == [user]
+    handlers: list[object] = []
+    monkeypatch.setattr(launcher.signal, "signal", lambda sig, handler: handlers.append((sig, handler)))
+    assert launcher.main([]) == 0 and seen == [user]
+    # a kill or logging out stops it like Ctrl-C, so launch() removes the state file
+    assert handlers == [(launcher.signal.SIGTERM, launcher.signal.default_int_handler)]

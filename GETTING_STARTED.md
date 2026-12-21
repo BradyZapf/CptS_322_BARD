@@ -1,7 +1,15 @@
 # Getting started on BARD
 
+**Just want to use BARD?** You don't need anything on this page. Follow the
+[README](README.md): download the installer, click past the "unknown app" warning (the README
+shows how on Windows, macOS and Linux), open the BARD shortcut, and the setup page in your
+browser walks you through connecting Canvas, picking terms and your first sync. No terminal.
+
+**This page is for working on BARD itself** (the team, and anyone who wants to build it).
+
 BARD downloads your Canvas coursework to your own computer so you can search it and point
-your own AI tool at it. It only reads from Canvas, and nothing leaves your machine.
+your own AI tool at it. It only reads from Canvas, and the only place BARD itself sends
+anything is your school's Canvas.
 
 The code is a skeleton built from our UML diagrams. Every class in the class diagram has a
 file, and every story has a spec and a test file waiting for it. A method that is not built yet
@@ -30,9 +38,10 @@ Optional: OCR for scanned PDFs and images (S3-12), with the Xiaomi-OCR-0 model o
    (plain `pip install torch` on Linux pulls the NVIDIA build, about 2.5 GB more). Windows and
    macOS get the CPU build on their own.
 2. `pip install -e ".[dev,ocr]"` (Python 3.11 to 3.13).
-3. `bard ocr download` once: it downloads the model (about 1.7 GB, into
+3. Download the model once: on the web page's Setup → Settings step (**Download**), or
+   `bard ocr download`: it downloads the model (about 1.7 GB, into
    `~/.cache/huggingface`) and reads a test image to prove it works. A sync never downloads.
-4. `bard ocr on`: OCR on sync is off until you turn it on; installing it never turns it on.
+4. Turn it on (Setup → Settings, or `bard ocr on`): OCR on sync is off until you turn it on; installing it never turns it on.
    Not recommended on laptops: it is slow and keeps the CPU busy. To change it
    for one sync only: `bard sync --ocr` or `bard sync --no-ocr`. `bard ocr status` says which.
    The web page's Sync button follows the saved setting. A sync after turning it on reads the

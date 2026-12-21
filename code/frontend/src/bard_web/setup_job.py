@@ -90,6 +90,7 @@ class CourseRow:
     time: str
     reason: str  # why the estimate is unknown; "" when it is known
     seconds: float | None = None  # the rough duration behind `time`, kept for the saved scan
+    stored: bool = False  # #114: a past-term course already fully in the archive, not rescanned
 
     def as_dict(self) -> dict[str, object]:
         return dict(self.__dict__)
@@ -100,7 +101,7 @@ class CourseRow:
                         term="" if self.term == "No term" else self.term)
         return CourseEstimate(course=course, file_count=self.file_count,
                               total_bytes=self.total_bytes, estimated_seconds=self.seconds,
-                              reason=self.reason)
+                              reason=self.reason, stored=self.stored)
 
 
 _SEASONS = {"winter": 0, "spring": 1, "summer": 2, "fall": 3, "autumn": 3}
@@ -126,7 +127,8 @@ def _row(estimate: CourseEstimate, current: set[int]) -> CourseRow:
                      term=course.term or "No term", current=course.course_id in current,
                      file_count=estimate.file_count, total_bytes=estimate.total_bytes,
                      size=size_text(estimate.total_bytes), time=time_text(estimate.estimated_seconds),
-                     reason=estimate.reason, seconds=estimate.estimated_seconds)
+                     reason=estimate.reason, seconds=estimate.estimated_seconds,
+                     stored=estimate.stored)
 
 
 class SetupJob:
@@ -241,10 +243,14 @@ class SetupJob:
         with self._guard:
             return {row.course_id for row in self.rows}
 
-    def total(self, selected: list[int] | None) -> setup.StorageTotal:
-        """S3-14's running total for these course ids; None means all current courses."""
+    def total(self, selected: list[int] | None, past_terms: bool = False) -> setup.StorageTotal:
+        """S3-14's running total for these course ids; None means all current courses.
+        `past_terms` (#115) adds every scanned course that is not current, as the sync will."""
         with self._guard:
-            chosen = sorted(self._current) if selected is None else selected
+            chosen = sorted(self._current) if selected is None else list(selected)
+            if past_terms:
+                chosen += [row.course_id for row in self.rows
+                           if row.course_id not in self._current and row.course_id not in chosen]
             return setup.total_for(self.estimates, selected=chosen)
 
     def _progress(self, estimate: CourseEstimate, number: int, count: int) -> None:
@@ -262,7 +268,13 @@ class SetupJob:
             current = {course.course_id for course in conn.get_courses()}
             with self._guard:
                 self.course_count, self._current = len(courses), current
-            (self._scan or setup.scan_courses)(conn, courses, progress=self._progress)
+            if self._scan is not None:
+                self._scan(conn, courses, progress=self._progress)
+            else:
+                # #114: a past-term course already fully in the archive is shown from it, not
+                # scanned in Canvas again (a finished course does not change)
+                stored = setup.stored_courses(self.user.storage_path, active_ids=current)
+                setup.scan_courses(conn, courses, progress=self._progress, stored=stored)
         except TokenRejected:
             self._finish(FAILED, TOKEN_REJECTED)
         except (CanvasUnreachable, NotAvailable) as error:

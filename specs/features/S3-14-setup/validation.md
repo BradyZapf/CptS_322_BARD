@@ -16,6 +16,13 @@ the tests fake that download, so the checks download nothing real.)
   and an old config still gives current sync defaults.
 - It proves a selected sync requests only the selected course, reports a selected-but-missing
   course, and does not request an unselected content endpoint.
+- It proves a chosen past-term course, and with `past_terms` every past-term course (including
+  a "2026 Winter" term), is downloaded once and then skipped while active courses sync every
+  run; a transient failure leaves it to be tried again, a blocked file does not, a part turned
+  on later fetches it once more, and a failed all-terms list is reported plainly.
+- It proves setup serves a fully stored past-term course from the archive with no Canvas scan,
+  that no archive (or a damaged one) means nothing stored and creates nothing, and that
+  `bard setup` is wired to it.
 - It proves Linux systemd, macOS launchd, and Windows schtasks entries use the absolute
   interpreter and contain no token; Linux log files are owner-only; missing interpreter status
   and `off` work; and scheduler subprocesses are faked.
@@ -46,6 +53,26 @@ the tests fake that download, so the checks download nothing real.)
   `test_choices_round_trip_without_changing_the_saved_token`,
   `test_an_old_config_without_choices_keeps_todays_sync_defaults`,
   `test_selected_sync_skips_unchosen_courses_and_reports_a_missing_choice`
+- One-time past-term download and the past-terms choice (#115) ->
+  `test_inactive_chosen_course_downloads_once_then_is_skipped`,
+  `test_active_chosen_course_syncs_every_run`,
+  `test_nonexistent_chosen_course_is_still_reported_missed`,
+  `test_past_terms_choice_downloads_every_past_course_once`,
+  `test_without_past_terms_a_past_course_is_never_synced`,
+  `test_a_past_course_with_a_failed_download_is_tried_again`,
+  `test_a_past_course_whose_submission_could_not_be_read_is_tried_again`,
+  `test_a_past_course_with_a_part_that_kept_failing_is_tried_again`,
+  `test_a_blocked_file_does_not_stop_a_past_course_counting_as_stored`,
+  `test_turning_a_part_on_later_downloads_a_stored_past_course_once_more`,
+  `test_a_failed_all_terms_listing_is_reported_and_active_courses_still_sync`,
+  `test_past_terms_choice_round_trips_and_a_bad_value_is_off`,
+  `test_cli_setup_saves_yes_to_past_terms`
+- Stored past-term courses in setup (#114) ->
+  `test_setup_scan_serves_a_stored_past_course_from_the_archive`,
+  `test_stored_courses_is_empty_before_any_sync_and_creates_nothing`,
+  `test_stored_courses_leaves_out_an_active_course_and_an_unfinished_one`,
+  `test_an_index_from_the_first_done_courses_version_is_upgraded`,
+  `test_cli_setup_shows_a_stored_course_as_already_saved_without_scanning_it`
 - Part selection and submissions-only sync ->
   `test_a_part_that_is_not_chosen_is_never_requested_from_canvas`,
   `test_submissions_can_be_selected_without_saving_assignment_text`

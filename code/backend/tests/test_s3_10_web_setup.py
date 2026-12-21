@@ -268,7 +268,8 @@ def test_saving_chosen_courses_and_parts_writes_them_and_keeps_the_token(user):
     after = _config(user)
     assert (after["url"], after["token"]) == (before["url"], before["token"])
     assert after["choices"] == {"courses": [1001, 1003], "parts": ["files", "pages"],
-                                "schedule": "off", "ocr": False, "meaning": True}
+                                "schedule": "off", "ocr": False, "meaning": True,
+                                "past_terms": False}  # #115: not ticked
     page = _page(server, client, "?done=saved")
     assert "Choices saved." in page
     assert 'id="scope-chosen" type="radio" name="scope" value="chosen" checked' in page
@@ -429,15 +430,15 @@ def test_turning_automatic_sync_on_and_off_from_the_page(user, scheduler):
     assert scheduler == ["daily", "off"] and _config(user)["choices"]["schedule"] == "off"
 
 
-def test_the_page_and_the_cli_say_the_same_about_the_schedule(user, scheduler, capsys):
-    # One function for both (cli.change_schedule): the page shows the line the CLI prints.
+def test_not_connected_the_page_points_to_connect_and_the_cli_to_the_command(user, scheduler, capsys):
+    # #132: the same check, each in its own words: the page never sends a student to a terminal.
     server, client = _server(user)
     _post(server, client, "schedule", {"every": "weekly"})  # not connected
     page = _settings(server, client, "?done=schedule")
+    assert f'<p class="status-reason" role="status">{NOT_CONNECTED}</p>' in page
+    assert "python -m bard" not in page
     assert cli.set_schedule(user, "weekly") == 1
-    printed = capsys.readouterr().out.strip()
-    assert printed == "Not connected yet. Run: python -m bard connect"
-    assert f'<p class="status-reason" role="status">{printed}</p>' in page
+    assert capsys.readouterr().out.strip() == "Not connected yet. Run: python -m bard connect"
     assert scheduler == []
 
 

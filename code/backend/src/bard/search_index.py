@@ -15,6 +15,7 @@ import os
 import sqlite3
 from collections.abc import Iterator
 from contextlib import contextmanager
+from dataclasses import dataclass
 from datetime import datetime, timezone
 from pathlib import Path
 
@@ -35,6 +36,63 @@ OCR_TRIED_SCHEMA = ("create table if not exists ocr_tried "
 # they are unchanged re-opens only these, not every saved PDF (NFR-03, #110).
 PAGES_NOT_READ_SCHEMA = ("create table if not exists pages_not_read "
                          "(path text primary key, mtime real not null, reason text not null)")
+# S3-14: one row per past-term course that has been fully stored once. A finished course will
+# not change again, so after its one-time download sync records it here and skips it on later
+# runs, and setup shows its stored size instead of scanning Canvas again (#114). Only a course
+# whose download had no transient failure is recorded ("fully stored"). `parts` is the content
+# parts that download covered, so turning a part on later downloads the course once more. Kept
+# in the archive's index.db, the store BARD already uses for its own per-item state.
+DONE_COURSES_SCHEMA = ("create table if not exists done_courses (course_id integer primary key, "
+                       "done_at text not null, file_count integer not null default 0, "
+                       "total_bytes integer not null default 0, parts text not null default '')")
+# Columns added after the first version of done_courses, for an index.db made by that version.
+_DONE_COURSES_ADDED = {"file_count": "integer not null default 0",
+                       "total_bytes": "integer not null default 0",
+                       "parts": "text not null default ''"}
+
+
+@dataclass(frozen=True)
+class DoneCourse:
+    """S3-14. A past-term course that is fully stored: what its one-time download saved."""
+
+    course_id: int
+    file_count: int = 0
+    total_bytes: int = 0
+    parts: frozenset[str] = frozenset()
+
+
+def _ensure_done_courses(db: sqlite3.Connection) -> None:
+    db.execute(DONE_COURSES_SCHEMA)
+    have = {row[1] for row in db.execute("pragma table_info(done_courses)")}
+    for column, kind in _DONE_COURSES_ADDED.items():
+        if column not in have:
+            db.execute(f"alter table done_courses add column {column} {kind}")
+
+
+def _done_rows(db: sqlite3.Connection) -> dict[int, DoneCourse]:
+    rows = db.execute("select course_id, file_count, total_bytes, parts from done_courses")
+    return {course_id: DoneCourse(course_id, file_count, total_bytes,
+                                  frozenset(part for part in parts.split(",") if part))
+            for course_id, file_count, total_bytes, parts in rows}
+
+
+def read_done_courses(index_path: str | os.PathLike) -> dict[int, DoneCourse]:
+    """S3-14 (#114). The fully stored past-term courses in the index.db at `index_path`, read
+    without creating or changing anything: setup calls this before the first sync, when there
+    may be no archive yet. A missing or unreadable index.db, or one from before S3-14, has none."""
+    path = Path(index_path)
+    if not path.is_file():
+        return {}
+    try:
+        db = sqlite3.connect(f"{path.resolve().as_uri()}?mode=ro", uri=True)
+    except sqlite3.Error:
+        return {}
+    try:
+        return _done_rows(db)
+    except sqlite3.Error:  # no done_courses table yet, or columns from the first version only
+        return {}
+    finally:
+        db.close()
 
 
 def item_key(item: CourseItem) -> str:
@@ -90,6 +148,7 @@ class SearchIndex:
         db.execute(FIRST_SEEN_SCHEMA)
         db.execute(OCR_TRIED_SCHEMA)
         db.execute(PAGES_NOT_READ_SCHEMA)
+        _ensure_done_courses(db)
         return db
 
     def ocr_tried_reason(self, path: str, mtime: float) -> str:
@@ -186,6 +245,38 @@ class SearchIndex:
             if owned:
                 db.close()
         item.first_seen = datetime.fromisoformat(seen_at)
+
+    def done_courses(self) -> dict[int, DoneCourse]:
+        """S3-14. Every fully stored past-term course, by course id."""
+        db, owned = self._open()
+        try:
+            return _done_rows(db)
+        finally:
+            if owned:
+                db.close()
+
+    def is_course_done(self, course_id: int) -> bool:
+        """S3-14. True if a chosen past-term course has already had its one-time download, so a
+        later sync skips it instead of fetching a course that will not change again."""
+        return course_id in self.done_courses()
+
+    def mark_course_done(self, course_id: int, file_count: int = 0, total_bytes: int = 0,
+                         parts: set[str] | frozenset[str] = frozenset(),
+                         now: datetime | None = None) -> None:
+        """S3-14. Record that `course_id` is fully stored: how many files and bytes its one-time
+        download saved, and which content parts it covered. A later call (the course downloaded
+        again because a part was turned on) replaces the record."""
+        now = (now or datetime.now(timezone.utc)).astimezone(timezone.utc)
+        db, owned = self._open()
+        try:
+            db.execute("insert or replace into done_courses "
+                       "(course_id, done_at, file_count, total_bytes, parts) values (?, ?, ?, ?, ?)",
+                       (course_id, now.isoformat(), file_count, total_bytes, ",".join(sorted(parts))))
+            if owned:
+                db.commit()
+        finally:
+            if owned:
+                db.close()
 
     def search(self, query: str, limit: int = 10, mode: str = "hybrid") -> list[Passage]:
         """FR-06, FR-11. Best matches first. Each Passage names its source and says how it

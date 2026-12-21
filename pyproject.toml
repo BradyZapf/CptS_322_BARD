@@ -27,6 +27,8 @@ ocr = ["torch>=2.6", "torchvision>=0.21", "transformers>=5.24,<5.25", "pillow>=1
 # Runtime (no PyTorch) and brings NumPy. The model itself (~67 MB) is fetched only by
 # `bard semantic download`, never during a sync or a search.
 semantic = ["fastembed>=0.8"]  # 0.8+ accepts huggingface-hub 1.x, which [ocr] needs
+# #132: only for building the installers (packaging/); never needed to run BARD.
+build = ["pyinstaller>=6.10"]
 
 [project.scripts]
 bard = "bard.cli:main"

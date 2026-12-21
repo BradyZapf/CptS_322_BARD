@@ -151,6 +151,12 @@ The issue suggests splitting the story. Each slice is one pull request on top of
   when it finishes the page opens the course list (without a script, a link appears).
 - A course chosen one by one from a past term is really synced: with chosen courses, sync looks
   them up among all of Canvas's courses (S3-14 change). "All my current courses" is unchanged.
+- Terms asks one question, "Download all your past terms too? (one time)" (a box, off until
+  ticked), saved with the courses as `SyncChoices.past_terms` (#115, S3-14 R2): every past-term
+  course downloads on the next sync, then is not fetched again. The running total and the First
+  sync summary include past terms when it is ticked; saving Settings keeps the answer.
+- A rescan shows a past-term course already fully downloaded from the archive, marked "Already
+  saved", without asking Canvas for it again (#114, S3-14 R1).
 
 ### R6: Settings step: OCR and search by meaning (#132, after #130)
 
@@ -187,6 +193,26 @@ The issue suggests splitting the story. Each slice is one pull request on top of
   second.
 - A windowed app has no console: the launcher then writes Flask's log to `web.log` beside the
   config.
+
+### R8: Installers (#132)
+
+- One program per OS, Python bundled, built with PyInstaller (`packaging/bard.spec`, one
+  folder; `pyinstaller` is the build-only `[build]` extra, never a runtime dependency). OCR and
+  search by meaning are not bundled (gigabytes); the Settings step explains that.
+- Linux: `sh packaging/linux/build.sh` makes `dist/BARD-linux.tar.gz`; its `install.sh` (no
+  sudo) puts the app in `~/.local/share/bard-app`, a menu entry in
+  `~/.local/share/applications` and a shortcut on the Desktop; `install.sh --remove` takes
+  them away and keeps the archive and settings. Built and smoke-tested locally.
+- Windows: `BARD-setup.exe` (Inno Setup, `packaging/windows/bard.iss`), per user, no
+  administrator prompt, Start menu entry and desktop shortcut. macOS: `BARD.dmg` holding
+  `BARD.app` (`packaging/macos/build_dmg.sh`). Both are built only by
+  `.github/workflows/installers.yml` (on a `v*` tag or by hand), which also builds and
+  smoke-tests Linux and uploads all three. Unsigned: README.md explains the SmartScreen and
+  Gatekeeper warnings.
+- The program is the launcher (R7): double-clicked it opens the page for the same archive as
+  `python -m bard` (`~/BARD`, or `BARD_HOME`/`BARD_CONFIG` if set); given a command it runs
+  it, so automatic sync is scheduled as `BARD sync --quiet` (`schedule.sync_arguments`).
+- A kill or logging out (SIGTERM) stops the page like Ctrl-C, so its state file is removed.
 
 ## Known limits of this slice
 

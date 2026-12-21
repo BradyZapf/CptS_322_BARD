@@ -19,7 +19,7 @@
             var item = document.createElement('li');
             item.textContent = row.code + ': ' + (row.reason
               ? 'unknown (' + row.reason + ')'
-              : row.file_count + ' files, ' + row.size);
+              : row.file_count + ' files, ' + row.size + (row.stored ? ' (already saved)' : ''));
             list.appendChild(item);
           });
           next = snapshot.next;
@@ -75,6 +75,8 @@
       box.disabled = all;
       if (box.checked) { query.push('course=' + encodeURIComponent(box.value)); }
     });
+    var pastTerms = form.querySelector('input[name="past_terms"]');
+    if (pastTerms && pastTerms.checked) { query.push('past_terms=on'); }
     showTerms(all);
     fetch(totalUrl + '?' + query.join('&'), { cache: 'no-store' })
       .then(function (r) { return r.json(); })

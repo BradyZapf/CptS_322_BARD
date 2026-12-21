@@ -84,6 +84,7 @@ from bard_web.browse import (
 )
 from bard_web.export import build_document, course_items
 from bard_web.setup_job import DONE as SCAN_DONE
+from bard_web.setup_job import NOT_CONNECTED as SETUP_NOT_CONNECTED
 from bard_web.setup_job import RUNNING as SCAN_RUNNING
 from bard_web.setup_job import SetupJob, size_text, term_order, time_text
 from bard_web.sync_job import ALREADY_RUNNING, RUNNING, SCHEDULED_RUNNING, STARTED, SyncJob
@@ -750,9 +751,13 @@ class WebServer:
 
         def _chosen_summary(job: SetupJob, choices: bard_setup.SyncChoices) -> str:
             if choices.courses is None:
-                return "All your current courses (new terms are picked up by themselves)"
-            n = len(choices.courses)
-            return f"{n} chosen course{'' if n == 1 else 's'}"
+                text = "All your current courses (new terms are picked up by themselves)"
+            else:
+                n = len(choices.courses)
+                text = f"{n} chosen course{'' if n == 1 else 's'}"
+            if choices.past_terms:  # #115
+                text += ", plus all your past terms (downloaded once)"
+            return text
 
         @app.route(f"{base}/setup", methods=["GET"])
         def setup_page() -> str:
@@ -789,8 +794,8 @@ class WebServer:
                 scanning=snapshot["state"] == SCAN_RUNNING, done=done, scanned_at=job.scanned_at,
                 terms=_by_term(snapshot["courses"]),
                 scope="all" if choices.courses is None else "chosen",
-                ticked=set(choices.courses or []),
-                total=_total_line(job.total(choices.courses)) if done else "")
+                ticked=set(choices.courses or []), past_terms=choices.past_terms,
+                total=_total_line(job.total(choices.courses, choices.past_terms)) if done else "")
 
         @app.route(f"{base}/setup/settings", methods=["GET"])
         def setup_settings() -> str:
@@ -828,7 +833,7 @@ class WebServer:
             connected = job.user.config_file.exists()
             total = ""
             if job.state == SCAN_DONE:
-                total = _total_line(job.total(choices.courses))
+                total = _total_line(job.total(choices.courses, choices.past_terms))
             return _step_page(
                 "setup_sync.html", "first-sync", "First sync", connected=connected,
                 chosen=_chosen_summary(job, choices), total=total,
@@ -869,6 +874,10 @@ class WebServer:
                     ids.append(int(value))
             return ids or "no-courses"
 
+        def _past_terms(form: MultiDict[str, str]) -> bool:
+            """#115: the Terms step's one question, "download all your past terms too?"."""
+            return form.get("past_terms") == "on"
+
         @app.route(f"{base}/setup/total")
         def setup_total() -> Response:
             # The running total as the user ticks courses: S3-14's total_for, never a copy of it.
@@ -878,15 +887,16 @@ class WebServer:
             if isinstance(chosen, str):
                 text = _SETUP_PROBLEMS[chosen].split(".")[0] + "."
             else:
-                text = _total_line(job.total(chosen))
+                text = _total_line(job.total(chosen, _past_terms(flask_request.args)))
             response = jsonify({"total": text})
             response.headers["Cache-Control"] = "no-store"
             return response
 
         def _save(job: SetupJob, courses: list[int] | None | str | bool,
-                  parts: set[str] | bool, back: str) -> Response:
+                  parts: set[str] | bool, back: str, past_terms: bool | None = None) -> Response:
             """Save the courses (Terms step) or the parts (Settings step), keeping everything
-            else saved: the other half, the automatic-sync setting and OCR. False: keep it."""
+            else saved: the other half, the automatic-sync setting and OCR. False: keep it.
+            `past_terms` is the Terms step's past-terms answer (#115); None keeps it."""
             problem = courses if isinstance(courses, str) else ""
             if parts is not False and not parts:
                 problem = "no-parts"
@@ -896,7 +906,8 @@ class WebServer:
                     job.user.save_choices(bard_setup.SyncChoices(
                         courses=saved.courses if courses is False else courses,
                         parts=saved.parts if parts is False else parts,
-                        schedule=saved.schedule, ocr=saved.ocr, meaning=saved.meaning))
+                        schedule=saved.schedule, ocr=saved.ocr, meaning=saved.meaning,
+                        past_terms=saved.past_terms if past_terms is None else past_terms))
                 except ValueError:
                     problem = "not-connected"
             if problem:
@@ -909,7 +920,8 @@ class WebServer:
             # The Terms step: which courses. The parts are the Settings step's (/setup/parts).
             from flask import request as flask_request
             job = _setup_job()
-            return _save(job, _chosen_courses(job, flask_request.form), False, "terms")
+            return _save(job, _chosen_courses(job, flask_request.form), False, "terms",
+                         past_terms=_past_terms(flask_request.form))
 
         @app.route(f"{base}/setup/parts", methods=["POST"])
         def setup_parts() -> Response:
@@ -973,7 +985,11 @@ class WebServer:
             every = flask_request.form.get("every", "")
             if every not in {value for value, _ in _SCHEDULES}:
                 abort(400)
-            self.schedule_result = change_schedule(job.user, every)
+            if every != "off" and job.user.load_connection() is None:
+                # the page's own words: connect on the Setup page, not a terminal command
+                self.schedule_result = (False, SETUP_NOT_CONNECTED)
+            else:
+                self.schedule_result = change_schedule(job.user, every)
             return redirect(f"{base}/setup/settings?done=schedule", 303)
 
         # ---- Connect, disconnect, erase (#132, S3-10 slices b and e) ----

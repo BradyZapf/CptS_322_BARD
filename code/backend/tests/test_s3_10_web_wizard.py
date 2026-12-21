@@ -328,3 +328,89 @@ def test_no_wizard_page_contains_the_token(user):
         server, client = _connected_and_scanned(fc, user)
     for path in ("setup",) + tuple(f"setup/{s}" for s in STEPS):
         assert TOKEN not in _get(server, client, path), path
+
+
+# ------------------------------------------------------------------ past terms, once (#115, #114)
+
+
+def _past_term_canvas(fc: FakeCanvas, user: User):
+    """A current "2026 Fall" course and a finished "2026 Winter" one, connected and scanned."""
+    fc.course(1, term="2026 Fall").file("now.pdf", text_pdf("Fall week one"))
+    winter = fc.course(2, term="2026 Winter", active=False)
+    winter.file("winter.pdf", text_pdf("Winter notes"))
+    server, client = _server(user)
+    assert _post(server, client, "connect", {"url": URL, "token": TOKEN}).status_code == 303
+    assert server.setup_job.wait(WAIT)
+    return server, client
+
+
+def _course_requests(fc: FakeCanvas, course_id: int) -> list[str]:
+    return [path for _, path in fc.requests if f"/courses/{course_id}/" in path]
+
+
+def test_the_terms_step_asks_once_about_past_terms_and_saves_the_answer(user):
+    with FakeCanvas() as fc:
+        server, client = _past_term_canvas(fc, user)
+        page = _get(server, client, "setup/terms")
+        assert "Download all your past terms too? (one time)" in page
+        assert 'name="past_terms" value="on">' in page  # not ticked until the user says so
+        resp = _post(server, client, "setup/save", {"scope": "all", "past_terms": "on"})
+        assert resp.headers["Location"].endswith("/setup/settings?done=saved")
+        assert user.load_choices().past_terms is True and user.load_choices().courses is None
+        assert 'name="past_terms" value="on" checked>' in _get(server, client, "setup/terms")
+        # the Settings step (parts, automatic sync, OCR and search by meaning) keeps the answer
+        _post(server, client, "setup/parts", {"part": ["files"]})
+        assert user.load_choices().past_terms is True
+        _post(server, client, "setup/schedule", {"every": "weekly"})
+        assert user.load_choices().past_terms is True
+        _post(server, client, "setup/feature", {"kind": "ocr", "on": "1"})
+        _post(server, client, "setup/feature", {"kind": "meaning", "on": ""})
+        assert user.load_choices().meaning is False and user.load_choices().past_terms is True
+        assert "plus all your past terms (downloaded once)" in _get(server, client, "setup/first-sync")
+        # saving the Terms step without the box turns it off again
+        _post(server, client, "setup/save", {"scope": "all"})
+        assert user.load_choices().past_terms is False
+
+
+def test_the_running_total_counts_past_terms_only_when_asked(user):
+    with FakeCanvas() as fc:
+        server, client = _past_term_canvas(fc, user)
+    without = client.get(f"/{server.secret}/setup/total?scope=all").get_json()["total"]
+    with_past = client.get(f"/{server.secret}/setup/total?scope=all&past_terms=on").get_json()["total"]
+    assert without.startswith("1 course:") and with_past.startswith("2 courses:")
+    js = (Path(__file__).resolve().parents[2] / "frontend" / "src" / "bard_web" / "static" / "js"
+          / "setup.js").read_text(encoding="utf-8")
+    assert "past_terms=on" in js
+
+
+def test_past_terms_download_once_and_a_rescan_serves_them_from_the_archive(user):
+    # #115 end to end: the wizard's yes downloads the "2026 Winter" course on the first sync,
+    # the next sync does not touch it, and (#114) a rescan shows it from the archive.
+    with FakeCanvas() as fc:
+        server, client = _past_term_canvas(fc, user)
+        _post(server, client, "setup/save", {"scope": "all", "past_terms": "on"})
+        _post(server, client, "sync", {"then": "first-sync"})
+        assert server.sync_job.wait(WAIT)
+        assert (user.storage_path / "FAKE-202" / "files").is_dir()
+        fc.requests.clear()
+        _post(server, client, "sync")
+        assert server.sync_job.wait(WAIT)
+        assert _course_requests(fc, 1002) == [] and _course_requests(fc, 1001) != []
+        fc.requests.clear()
+        _post(server, client, "setup/scan")
+        assert server.setup_job.wait(WAIT)
+        assert _course_requests(fc, 1002) == [] and _course_requests(fc, 1001) != []
+    page = _get(server, client, "setup/terms")
+    winter = page.split("> 2026 Winter</label>", 1)[1]
+    assert "Already saved" in winter.split("</table>", 1)[0]
+    saved = json.loads((user.storage_path / SCAN_FILE).read_text(encoding="utf-8"))
+    assert {row["course_id"]: row["stored"] for row in saved["rows"]} == {1001: False, 1002: True}
+
+
+def test_without_past_terms_the_wizard_never_downloads_a_past_course(user):
+    with FakeCanvas() as fc:
+        server, client = _past_term_canvas(fc, user)
+        _post(server, client, "setup/save", {"scope": "all"})
+        _post(server, client, "sync", {"then": "first-sync"})
+        assert server.sync_job.wait(WAIT)
+    assert (user.storage_path / "FAKE-101").is_dir() and not (user.storage_path / "FAKE-202").exists()

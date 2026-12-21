@@ -30,6 +30,15 @@ def interpreter_path() -> Path:
     return Path(sys.executable)
 
 
+def sync_arguments() -> list[str]:
+    """What follows the interpreter in the scheduled command. #132: the installed app is one
+    program (PyInstaller), not a Python with a `bard` module, so it is run as `BARD sync
+    --quiet` (bard_web.launcher hands `sync` to the CLI)."""
+    if getattr(sys, "frozen", False):
+        return ["sync", "--quiet"]
+    return ["-m", "bard", "sync", "--quiet"]
+
+
 def system_name() -> str:
     return platform.system()
 
@@ -109,7 +118,7 @@ def _linux_paths() -> tuple[Path, Path]:
 def _command(quote: Callable[[str], str]) -> str:
     """The scheduled command line, with the interpreter path quoted by `quote` so a path
     containing a space stays one argument. systemd wants double quotes; cron wants shlex.quote."""
-    return f"{quote(str(interpreter_path()))} -m bard sync --quiet"
+    return " ".join([quote(str(interpreter_path())), *sync_arguments()])
 
 
 def _systemd_quote(value: str) -> str:
@@ -190,7 +199,7 @@ def _enable_macos(every: str) -> None:
 <!DOCTYPE plist PUBLIC \"-//Apple//DTD PLIST 1.0//EN\" \"http://www.apple.com/DTDs/PropertyList-1.0.dtd\">
 <plist version=\"1.0\"><dict>
 <key>Label</key><string>com.bard.sync</string>
-<key>ProgramArguments</key><array><string>{interpreter_path()}</string><string>-m</string><string>bard</string><string>sync</string><string>--quiet</string></array>
+<key>ProgramArguments</key><array><string>{interpreter_path()}</string>{"".join(f"<string>{a}</string>" for a in sync_arguments())}</array>
 <key>StartCalendarInterval</key><dict><key>Hour</key><integer>8</integer>{day}</dict>
 <key>StandardOutPath</key><string>{_log_path()}</string>
 <key>StandardErrorPath</key><string>{_log_path()}</string>
@@ -209,7 +218,7 @@ def _windows_task_xml(every: str) -> str:
                         "<DaysOfWeek><Monday/></DaysOfWeek></ScheduleByWeek>")
     interpreter = interpreter_path()
     log = _log_path()
-    arguments = f'/d /c ""{interpreter}" -m bard sync --quiet >> "{log}" 2>&1"'
+    arguments = f'/d /c ""{interpreter}" {" ".join(sync_arguments())} >> "{log}" 2>&1"'
     return (
         '<?xml version="1.0" encoding="UTF-16"?>\n'
         '<Task version="1.2" xmlns="http://schemas.microsoft.com/windows/2004/02/mit/task">\n'

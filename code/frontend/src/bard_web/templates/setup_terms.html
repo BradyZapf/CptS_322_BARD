@@ -25,7 +25,7 @@
     {% if snapshot.message %}<p class="status-reason">{{ snapshot.message }}</p>{% endif %}
     {% if scanning %}
     <ul id="setup-progress" class="setup-progress">
-      {% for row in snapshot.courses %}<li>{{ row.code }}: {% if row.reason %}unknown ({{ row.reason }}){% else %}{{ row.file_count }} files, {{ row.size }}{% endif %}</li>{% endfor %}
+      {% for row in snapshot.courses %}<li>{{ row.code }}: {% if row.reason %}unknown ({{ row.reason }}){% else %}{{ row.file_count }} files, {{ row.size }}{% if row.stored %} (already saved){% endif %}{% endif %}</li>{% endfor %}
     </ul>
     <noscript><p class="muted">Reload this page to see more courses.</p></noscript>
     {% endif %}
@@ -49,6 +49,12 @@
       <label for="scope-chosen"><input id="scope-chosen" type="radio" name="scope" value="chosen"{% if scope == "chosen" %} checked{% endif %}>
         Only the terms and courses I tick below</label>
     </fieldset>
+    <fieldset>
+      <legend>Past terms</legend>
+      <label for="past-terms"><input id="past-terms" type="checkbox" name="past_terms" value="on"{% if past_terms %} checked{% endif %}>
+        Download all your past terms too? (one time)</label>
+      <p class="muted">Each past course is downloaded on the first sync, then kept: a finished course does not change, so BARD does not fetch it again.</p>
+    </fieldset>
     {% for term in terms %}{% set t = loop.index %}
     <div class="term" data-term="{{ t }}">
       <h3><label class="term-label"><input type="checkbox" class="term-box" data-term="{{ t }}" aria-describedby="term-{{ t }}-sum"> {{ term.name }}</label>
@@ -66,6 +72,8 @@
             {{ row.code }} <span class="muted">{{ row.name }}</span>{% if row.current %} <span class="tag">Current</span>{% endif %}</label></td>
           {% if row.reason %}
           <td colspan="3" class="status-reason">Unknown: {{ row.reason }}</td>
+          {% elif row.stored %}
+          <td>{{ row.file_count }}</td><td>{{ row.size }}</td><td>Already saved</td>
           {% else %}
           <td>{{ row.file_count }}</td><td>{{ row.size }}</td><td>{{ row.time or "-" }}</td>
           {% endif %}
