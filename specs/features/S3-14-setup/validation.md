@@ -35,7 +35,7 @@ the tests fake that download, so the checks download nothing real.)
   `test_available_courses_reads_all_terms_and_estimate_uses_sync_discovery`,
   `test_blocked_file_list_is_unknown_not_zero`, `test_estimate_all_scans_every_course_and_reports_progress`
 - Speed probe (one in-scope file, scope limits, measured flag) ->
-  `test_measure_rate_downloads_the_smallest_in_scope_file_only`,
+  `test_measure_rate_downloads_one_in_scope_file_the_largest_under_the_cap`,
   `test_measure_rate_skips_a_course_the_user_did_not_choose`,
   `test_measure_rate_is_none_when_files_is_not_a_chosen_part`,
   `test_estimate_all_marks_times_measured_only_with_a_rate`,
@@ -59,3 +59,17 @@ the tests fake that download, so the checks download nothing real.)
   `test_quiet_sync_lock_rejects_an_overlapping_run`,
   `test_cli_quiet_sync_reports_an_overlap_without_calling_canvas`,
   `test_cli_quiet_sync_omits_live_progress_but_writes_coverage`
+
+## #125 estimate and input fixes
+
+- Probe file: `test_the_probe_file_is_the_largest_up_to_the_cap_or_else_the_smallest`,
+  `test_the_probe_from_a_cached_scan_uses_the_same_rule`,
+  `test_measure_rate_downloads_one_in_scope_file_the_largest_under_the_cap`.
+- Round trip per file: `test_the_estimate_counts_a_round_trip_per_file_as_well_as_the_bytes`,
+  `test_the_parallel_downloads_match_what_sync_really_uses`,
+  `test_the_real_run_from_125_is_estimated_in_minutes_not_thousands_of_hours`,
+  `test_retime_recomputes_durations_from_a_cached_estimate_without_rescanning`.
+- Chosen courses only: `test_setup_lists_only_the_chosen_courses_in_the_estimate`.
+- Input: `test_course_numbers_can_be_separated_by_commas_or_spaces` (5 inputs),
+  `test_setup_asks_again_after_a_bad_answer_instead_of_quitting` (3 cases, scan runs once),
+  `test_an_unknown_part_asks_again`.

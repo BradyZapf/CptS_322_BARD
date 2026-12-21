@@ -142,34 +142,48 @@ def setup_choices(user: User) -> int:
     except (CanvasUnreachable, NotAvailable) as error:
         print(f"Could not scan courses: {getattr(error, 'reason', error)}")
         return 1
-    selected = input("Course numbers to sync (all for all active courses): ").strip().lower()
-    if selected in {"", "all"}:
-        course_ids = None
-    else:
-        try:
-            numbers = {int(value.strip()) for value in selected.split(",")}
-            course_ids = [courses[number - 1].course_id for number in sorted(numbers)
-                          if 1 <= number <= len(courses)]
-        except ValueError:
-            print("Use course numbers separated by commas, or all.")
-            return 1
-        if not course_ids:
-            print("No listed courses were selected.")
-            return 1
-    part_text = input("Parts to sync (assignments,pages,files,announcements,discussions,submissions; all): ").strip()
-    if part_text.lower() in {"", "all"}:
-        parts = set(setup.SYNC_PARTS)
-    else:
-        parts = {part.strip().lower() for part in part_text.split(",") if part.strip()}
-        unknown = parts - setup.SYNC_PARTS
-        if unknown:
-            print("Unknown parts: " + ", ".join(sorted(unknown)))
-            return 1
+    course_ids = _ask_courses(courses)
+    parts = _ask_parts()
     choices = setup.SyncChoices(courses=course_ids, parts=parts, ocr=user.load_choices().ocr)
     _report_sync_times(conn, estimates, files_by_course, choices)
     user.save_choices(choices)
     print("Sync choices saved.")
     return 0
+
+
+def _ask_courses(courses: list) -> list[int] | None:
+    """#125. Ask which courses to sync until the answer makes sense: numbers separated by commas
+    and/or spaces, or all (None: every current course). A bad answer says why and asks again,
+    so the slow scan never has to run twice."""
+    while True:
+        answer = input("Course numbers to sync (all for all active courses): ").strip().lower()
+        if answer in {"", "all"}:
+            return None
+        values = [value for value in re.split(r"[,\s]+", answer) if value]
+        if not all(value.isdigit() for value in values):
+            print("Use course numbers separated by commas or spaces, or all.")
+            continue
+        numbers = sorted({int(value) for value in values})
+        outside = [n for n in numbers if not 1 <= n <= len(courses)]
+        if outside:
+            print(f"There is no course {', '.join(map(str, outside))}: pick numbers from 1 to "
+                  f"{len(courses)}.")
+            continue
+        return [courses[number - 1].course_id for number in numbers]
+
+
+def _ask_parts() -> set[str]:
+    """#125. Ask which parts to sync until every name is known (commas and/or spaces)."""
+    while True:
+        answer = input("Parts to sync (assignments,pages,files,announcements,discussions,submissions; all): ")
+        answer = answer.strip().lower()
+        if answer in {"", "all"}:
+            return set(setup.SYNC_PARTS)
+        parts = {part for part in re.split(r"[,\s]+", answer) if part}
+        unknown = parts - setup.SYNC_PARTS
+        if not unknown:
+            return parts
+        print("Unknown parts: " + ", ".join(sorted(unknown)) + ". Try again.")
 
 
 def _report_sync_times(conn, estimates: list[setup.CourseEstimate],
@@ -188,10 +202,12 @@ def _report_sync_times(conn, estimates: list[setup.CourseEstimate],
             print("Could not measure a download; showing a rough estimate instead.")
     estimates = setup.retime(estimates, rate=rate)
     label = "measured" if rate is not None else "rough"
+    chosen = set(choices.courses) if choices.courses is not None else None
     for number, estimate in enumerate(estimates, start=1):
         course = estimate.course
         assert course is not None
-        if estimate.estimated_seconds is None:
+        # #125: only the courses that were chosen, keeping the numbers the list showed
+        if estimate.estimated_seconds is None or (chosen is not None and course.course_id not in chosen):
             continue
         print(f"{number}. {course.code}: about {estimate.estimated_seconds:.1f}s ({label})")
     total = setup.total_for(estimates, selected=choices.courses)
