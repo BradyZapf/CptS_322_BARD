@@ -15,6 +15,7 @@ import stat
 from pathlib import Path
 
 import pytest
+from bard_web import extras
 from bard_web.server import WebServer
 from bard_web.setup_job import SCAN_FILE, term_order
 
@@ -366,7 +367,8 @@ def _course_requests(fc: FakeCanvas, course_id: int) -> list[str]:
     return [path for _, path in fc.requests if f"/courses/{course_id}/" in path]
 
 
-def test_the_terms_step_asks_once_about_past_terms_and_saves_the_answer(user):
+def test_the_terms_step_asks_once_about_past_terms_and_saves_the_answer(user, monkeypatch):
+    monkeypatch.setattr(extras, "ocr_status", lambda: extras.NO_MODEL)  # OCR can run here
     with FakeCanvas() as fc:
         server, client = _past_term_canvas(fc, user)
         page = _get(server, client, "setup/terms")
