@@ -72,6 +72,17 @@ def test_with_no_heartbeat_the_server_stops_by_itself(user):
     assert not thread.is_alive() and server.stopped_for_idle
 
 
+def test_starting_the_page_never_waits_for_a_dns_lookup(user, monkeypatch):
+    """Python's HTTP server looks up its own name when it starts, which hung on macOS."""
+    lookups = []
+    monkeypatch.setattr("socket.getfqdn", lambda *a: lookups.append(a) or "localhost")
+    server = _idle_server(user)
+    thread = _serve(server)
+    assert _get(server, "heartbeat") == 204
+    thread.join(WAIT)
+    assert lookups == []
+
+
 def test_heartbeats_keep_it_running_and_it_stops_once_they_stop(user):
     server = _idle_server(user)
     thread = _serve(server)

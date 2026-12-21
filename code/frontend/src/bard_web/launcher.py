@@ -159,7 +159,7 @@ def launch(user: User, open_browser: Callable[[str], object] = webbrowser.open,
     try:
         try:
             server.run(ready=ready, warm_up=warm_up)
-        except OSError:
+        except (OSError, SystemExit):  # the server library exits when a port is taken
             if server.port == 0 or server._httpd is not None:
                 raise
             server.port = 0  # the remembered port was taken just now: any free one will do
