@@ -65,6 +65,7 @@ class SyncOutcome:
 
     connected: bool = True
     token_rejected: bool = False
+    folder_problem: str = ""  # #132: the chosen archive folder is gone, so nothing was synced
     no_course_list: bool = False  # #132: Canvas did not give the course list, so nothing was synced
     saved: int = 0  # items saved by this sync
     summary: str = ""  # SyncReport.summarize()
@@ -90,6 +91,9 @@ def run_sync(user: User, progress: Callable[[str], None] | None = None,
     conn = user.load_connection()
     if conn is None:
         return SyncOutcome(connected=False)
+    problem = user.folder_problem()
+    if problem:  # before anything could make the folder again, empty
+        return SyncOutcome(folder_problem=problem)
     choices = user.load_choices()
     # #132: how it ended is written down, so the page can say so for a scheduled sync too
     with last_sync.recording(user.config_file) as record:
@@ -125,6 +129,9 @@ class SyncCourseworkUI:
         if not outcome.connected:
             print("Not connected yet. Run: python -m bard connect")
             return 0
+        if outcome.folder_problem:
+            print(outcome.folder_problem)
+            return 1
         if outcome.token_rejected:
             # S2-17: one plain message with the one command that fixes it, not the usual report
             print(SAVED_TOKEN_REJECTED)
@@ -586,6 +593,11 @@ def main(argv: list[str] | None = None) -> int:
         return ocr.download_and_check()
 
     user = User()
+    if a.cmd in ("setup", "due", "search", "semantic"):  # sync and erase check for themselves
+        problem = user.folder_problem()
+        if problem:
+            print(problem)
+            return 1
     try:
         if a.cmd == "connect":
             return connect(user, a.replace)

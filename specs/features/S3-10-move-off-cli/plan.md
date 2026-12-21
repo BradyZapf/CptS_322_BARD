@@ -55,6 +55,20 @@ every later action reuses. No new dependency, no Canvas write, no change to what
   `erase.html`. README.md. `deploy/demo_first_setup.py`: `only_the_demo_canvas`.
 - `code/backend/tests/test_s3_10_last_sync.py` (new).
 
+## #132: choosing the folder (R11)
+
+- `code/backend/src/bard/archive_folder.py` (new): the saved choice, and the one check of what may
+  be chosen. `user.py`: which folder is used, `folder_problem`, `choose_folder`, erase's extra
+  checks, `secure_dir(strict=False)` for the archive. `cli.py`: `SyncOutcome.folder_problem`, and
+  commands stop on it. `ai_connector.py`: the chosen folder. `sync.py`: one word (`strict=False`).
+- `code/frontend/src/bard_web/folder_dialog.py` (new): the computer's folder window.
+  `server.py`: the Folder step; every route reads the folder in use now. `setup_job.py`,
+  `sync_job.py`, `launcher.py`: follow a change. Template `setup_folder.html` (new); `base.html`,
+  `setup.html`, `setup_welcome.html`, `setup_settings.html`, `setup_sync.html`.
+- `deploy/demo_first_setup.py`: `only_inside`. README.md.
+- `code/backend/tests/test_s3_10_archive_folder.py` (new); the wizard and installer tests that
+  named the steps or the default folder.
+
 ## Implementation choices
 
 - **Why POST and a CSRF token, not a GET link.** GET must be safe: a browser prefetch or link

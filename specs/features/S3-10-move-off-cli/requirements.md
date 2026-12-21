@@ -126,8 +126,9 @@ The issue suggests splitting the story. Each slice is one pull request on top of
 
 ### R5: First-time setup as a wizard (#132)
 
-- The Setup tab lists five steps, each with what is set now, and every step can be opened again
+- The Setup tab lists six steps, each with what is set now, and every step can be opened again
   at any time: **Welcome** (what BARD saves and where, and that BARD itself talks only to Canvas),
+  **Folder** (R11),
   **Connect** (R4), **Terms**, **Settings**, **First sync**. Every step page shows the steps
   with the current one marked, and Back / Next links.
 - The first visit to the course list on the user's own page, when not connected and nothing is
@@ -318,7 +319,35 @@ No step moves on by itself, and nothing happens out of nowhere without visible f
 - **Demo** (`deploy/demo_first_setup.py` only): any address but the demo's own answers "Could not
   reach Canvas", as in the real app, instead of a server error.
 
+### R11: The user chooses where the coursework is saved (#132)
+
+- **Folder step**, between Welcome and Connect: the suggested folder (`~/BARD`) is filled in. The
+  user keeps it, types another address, or presses **Choose folder**, which opens the computer's own
+  folder window and only fills in the box. **Use this folder** saves and stays, saying where the
+  coursework goes, how many saved courses are already there, and to keep the folder where it is.
+- **What may be chosen** (`archive_folder.check`): a new folder, an empty one, or an archive BARD
+  made (its `index.db` has BARD's tables). Refused, with a `BARD` folder inside it offered when that
+  would work: a folder with other files, a whole drive, the home folder and those around it, the
+  shared folders (Documents, Desktop, Downloads, ...) even when empty, BARD's settings folder, and a
+  folder inside another archive. Erase deletes this folder, so none of these may ever be it.
+- The choice is saved in `archive-folder.json` beside the config (owner-only), so it survives
+  disconnecting. The page, every command, the scheduled sync and the AI connector use it.
+  `BARD_HOME` still wins, and then the step says so and is locked.
+- **Changing it later** (Settings, First sync and the Setup tab link here) moves no files. It waits
+  while a sync or scan runs, here or in the scheduler. The course scan is kept, and the shortcut
+  and a bookmark still open the same page.
+- **A chosen folder that is missing** (moved, renamed, drive unplugged) is never made again empty:
+  syncs and commands stop and say so, the archive pages lead to the Folder step, and the AI
+  connector does not start. A damaged choice is treated the same, never as "nothing chosen".
+- **Erase** checks a chosen folder again: it refuses one that is missing or holds files that are not
+  BARD's. After an erase the default folder is back in use.
+- On a drive that cannot limit who reads a folder, the step says so.
+- The demo only accepts folders inside its throwaway home. The public demo has no Folder step.
+
 ## Known limits of this slice
+
+- #132: a running AI connector keeps the folder it started with; the step says to restart the AI tool.
+- #132: files the user adds to a BARD folder themselves are deleted by Erase (it lists them first).
 
 - Setup's one-file speed probe (S3-14 `measure_rate_from`) is not on the page: it downloads a
   real file and needs the user's consent, so the page's times use S3-14's rough 1 MB/s rate and

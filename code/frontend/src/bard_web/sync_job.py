@@ -102,6 +102,13 @@ class SyncJob:
             self._thread.start()
         return STARTED
 
+    def forget(self) -> None:
+        """#132. Drop the last sync's result (the archive folder changed). Not while one runs."""
+        with self._guard:
+            if self.state != RUNNING:
+                self.state, self.lines, self.outcome, self.message = IDLE, [], None, ""
+                self._reset_progress()
+
     def wait(self, timeout: float | None = None) -> bool:
         """Block until the running job ends (for tests and shutdown). True if it ended."""
         thread = self._thread
@@ -186,6 +193,8 @@ class SyncJob:
         else:
             if not outcome.connected:
                 self._finish(FAILED, outcome, NOT_CONNECTED)
+            elif outcome.folder_problem:
+                self._finish(FAILED, outcome, outcome.folder_problem)
             elif outcome.token_rejected:
                 kept = f" The {outcome.saved} items saved before that are kept." if outcome.saved else ""
                 self._finish(FAILED, outcome, TOKEN_REJECTED + kept)

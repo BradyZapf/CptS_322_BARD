@@ -11,11 +11,12 @@ import os
 import shutil
 import stat
 import tempfile
+from contextlib import suppress
 from datetime import datetime
 from pathlib import Path
 from typing import TYPE_CHECKING
 
-from . import last_sync
+from . import archive_folder, last_sync
 from .canvas_connection import CanvasConnection, TokenRejected
 from .models import Assignment, Course
 
@@ -26,14 +27,17 @@ DEFAULT_HOME = Path(os.environ.get("BARD_HOME", Path.home() / "BARD"))
 CONFIG_FILE = Path(os.environ.get("BARD_CONFIG", Path.home() / ".bard" / "config.json"))
 
 
-def secure_dir(path: Path) -> bool:
+def secure_dir(path: Path, strict: bool = True) -> bool:
     """#59, NFR-01/NFR-06. Make `path` a directory only its owner can read (0700), creating it
     and its parents if needed. If it already exists with looser bits (an older BARD made it with
     the default umask, so group/other could read the coursework or the token folder), tighten it
     and return True so the caller can say so once. Returns False when nothing had to change.
 
     Windows has no POSIX mode bits: the user profile folder is already private to the user, so
-    there we only create the folder and never claim to have tightened anything."""
+    there we only create the folder and never claim to have tightened anything.
+
+    strict=False (#132, the archive only): a USB drive's file system may not be able to limit who
+    reads a folder. That is not an error then; the page says so where the folder is chosen."""
     existed = path.exists()
     path.mkdir(parents=True, exist_ok=True)
     if os.name != "posix":
@@ -41,21 +45,78 @@ def secure_dir(path: Path) -> bool:
     current = stat.S_IMODE(path.stat().st_mode)
     if current == 0o700:
         return False
-    os.chmod(path, 0o700)
+    try:
+        os.chmod(path, 0o700)
+    except OSError:
+        if strict:
+            raise
+        return False
     # Only report a change for a folder that was already there and readable by others; a
     # brand-new folder we just made private is not news to the user.
     return existed and bool(current & 0o077)
 
 
 class User:
-    def __init__(self, storage_path: str | os.PathLike = DEFAULT_HOME,
+    def __init__(self, storage_path: str | os.PathLike | None = None,
                  config_file: str | os.PathLike = CONFIG_FILE):
+        """The archive folder is `storage_path` if given, else BARD_HOME (developers, the
+        public demo), else the folder the user chose in setup (#132), else ~/BARD."""
         self.user_id: str = ""  # Canvas user id, filled in by connect_canvas (optional)
         self.timezone: str | None = None  # None = the computer's own timezone (FR-05)
-        self.storage_path = Path(storage_path)  # the archive folder
         self.config_file = Path(config_file)
+        self.folder_locked = storage_path is None and "BARD_HOME" in os.environ
+        self.folder_picked = False  # True: storage_path is the user's own choice
+        self._folder_damaged = False  # a choice was saved but cannot be read
+        may_choose = storage_path is None and not self.folder_locked
+        if storage_path is None:
+            storage_path = os.environ.get("BARD_HOME", DEFAULT_HOME)
+        self.default_folder = Path(storage_path)
+        self.storage_path = self.default_folder  # the archive folder
+        if may_choose:
+            self._load_folder()
         self.connection: CanvasConnection | None = None
         self.courses: list[Course] = []
+
+    def _load_folder(self) -> None:
+        try:
+            chosen = archive_folder.read_choice(self.config_file)
+        except archive_folder.DamagedChoice:
+            self._folder_damaged = True
+            return
+        if chosen is not None:
+            self.storage_path, self.folder_picked = chosen, True
+
+    def folder_problem(self) -> str:
+        """#132. Why the archive folder cannot be used now, or "". A chosen folder that is gone
+        (moved, renamed, its drive unplugged) must never be made again as an empty one: the
+        coursework would look lost and everything would download again."""
+        if self._folder_damaged:
+            return ("BARD cannot read which folder you chose for your coursework. Choose it again "
+                    "on the Setup page.")
+        if self.folder_picked and not self.storage_path.is_dir():
+            return (f"BARD cannot find your coursework folder, {self.storage_path}. It may have "
+                    "been moved or renamed, or its drive is not connected. Put it back, or choose "
+                    "where it is now on the Setup page.")
+        return ""
+
+    def choose_folder(self, folder: Path) -> None:
+        """#132. Use `folder` (one `archive_folder.check` accepted) from now on: make it if it is
+        new, prove it can be written, and save the choice. Moves no files. An OSError leaves the
+        old folder in use."""
+        existed = folder.exists()
+        try:
+            secure_dir(folder, strict=False)
+            with tempfile.TemporaryFile(dir=folder):
+                pass
+            secure_dir(self.config_file.parent)
+            archive_folder.write_choice(self.config_file, folder)
+        except OSError:
+            if not existed:
+                with suppress(OSError):
+                    folder.rmdir()
+            raise
+        self.storage_path, self.folder_picked, self._folder_damaged = folder, True, False
+        self.courses = []
 
     def connect_canvas(self, url: str, token: str) -> bool:
         """FR-01, NFR-06. Check the token with Canvas; only if Canvas accepts it, save the
@@ -285,6 +346,8 @@ class User:
         failed: list[str] = []
         if self.storage_path.exists():  # already gone counts as erased
             try:
+                if self.folder_picked:
+                    self._erase_all_but_index()
                 shutil.rmtree(self.storage_path)
             except OSError as e:
                 failed.append(f"{e.filename or self.storage_path}: {e.strerror or e}")
@@ -294,11 +357,29 @@ class User:
             except OSError as e:
                 failed.append(f"{saved}: {e.strerror or e}")
 
+        if not failed:  # #132: a half-erased folder stays known, so erase can be run again
+            try:
+                archive_folder.choice_file(self.config_file).unlink(missing_ok=True)
+                self.storage_path, self.folder_picked = self.default_folder, False
+            except OSError as e:
+                failed.append(f"{e.filename}: {e.strerror or e}")
+
         for f in failed:
             print(f"Could not remove {f}")
         self.connection = None
         self.courses = []
         return not failed
+
+    def _erase_all_but_index(self) -> None:
+        """#132. index.db is how a chosen folder is known to be BARD's, so it goes last: if
+        something else cannot be removed, the next erase still recognises the folder."""
+        for entry in self.storage_path.iterdir():
+            if entry.name == "index.db":
+                continue
+            if entry.is_dir() and not entry.is_symlink():
+                shutil.rmtree(entry)
+            else:
+                entry.unlink()
 
     def erase_refusal(self) -> str | None:
         """S2-14. The message saying why erase will not touch storage_path, or None if it may.
@@ -307,8 +388,10 @@ class User:
         reason = self._unsafe_reason()
         if reason is None:
             return None
+        check = "the folder on the Setup page" if self.folder_picked or self._folder_damaged \
+            else "the BARD_HOME setting"
         return (f"Refusing to erase {self.storage_path}: {reason}. Nothing was removed, "
-                "not even the saved token. Check the BARD_HOME setting.")
+                f"not even the saved token. Check {check}.")
 
     def _unsafe_reason(self) -> str | None:
         """Why storage_path must not be erased, or None if it is safe. A wrong BARD_HOME must
@@ -325,4 +408,11 @@ class User:
             return "it is your home folder"
         if home.is_relative_to(folder):
             return "your home folder is inside it"
+        if self._folder_damaged:
+            return "BARD cannot read which folder you chose"
+        if self.folder_picked:  # #132: the folder may have changed since it was chosen
+            if not folder.is_dir():
+                return "BARD cannot find it (moved, renamed, or its drive is not connected)"
+            if not (archive_folder.is_archive(folder) or archive_folder.is_unused(folder)):
+                return "it has files in it that are not BARD's"
         return None

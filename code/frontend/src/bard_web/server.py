@@ -56,7 +56,7 @@ from markupsafe import Markup
 from werkzeug.datastructures import MultiDict
 from werkzeug.serving import ThreadedWSGIServer
 
-from bard import last_sync
+from bard import archive_folder, last_sync, schedule
 from bard import setup as bard_setup
 from bard.cli import (
     REVOKE_HINT,
@@ -71,7 +71,7 @@ from bard.ocr import LAPTOP_WARNING
 from bard.search_index import SearchIndex
 from bard.semantic import Embedder
 from bard.user import User
-from bard_web import extras
+from bard_web import extras, folder_dialog
 from bard_web.archive import course_folders
 from bard_web.browse import (
     KIND_LABELS,
@@ -249,7 +249,12 @@ _NAV = [("courses", "Courses", "/"), ("due", "Due next", "/due"),
 # The only routes that accept POST (S3-10), as paths after the base.
 _ACTION_PATHS = ("/sync", "/setup/scan", "/setup/save", "/setup/parts", "/setup/schedule",
                  "/setup/download", "/setup/feature", "/setup/settings",
-                 "/connect", "/disconnect", "/erase", "/open-folder")
+                 "/connect", "/disconnect", "/erase", "/open-folder",
+                 "/setup/folder", "/setup/folder/choose")
+# #132: what still answers while the chosen folder is missing (paths after the base). Every
+# other page would show an empty archive, so it goes to the folder step instead.
+_WITHOUT_FOLDER = ("/setup", "/sync", "/connect", "/disconnect", "/erase", "/static/",
+                   "/heartbeat", "/health")
 LOCAL_HOST = "127.0.0.1"
 HEARTBEAT_SECONDS = 30.0  # how often an open, used page says it is there (#132)
 # What the sync page says after the button, keyed by ?started=... (Post/Redirect/Get).
@@ -265,7 +270,7 @@ _PART_LABELS = [("assignments", "Assignments"), ("pages", "Pages"), ("files", "F
 # The times are the scheduler's own (bard.schedule: 8:00, and Monday for weekly).
 _SCHEDULES = [("off", "Off"), ("daily", "Every day at 8 AM"), ("weekly", "Every Monday at 8 AM")]
 # The wizard's steps (#132), in order: (path after /setup/, label).
-_STEPS = [("welcome", "Welcome"), ("connect", "Connect"), ("terms", "Terms"),
+_STEPS = [("welcome", "Welcome"), ("folder", "Folder"), ("connect", "Connect"), ("terms", "Terms"),
           ("settings", "Settings"), ("first-sync", "First sync")]
 # What the Setup page says after an action, keyed by ?done=... or ?problem=... (Post/Redirect/Get).
 _SETUP_NOTES = {
@@ -294,6 +299,12 @@ _FOLDER_NOTES = {
     "opened": "Your BARD folder is open in a new window.",
     "not-opened": "BARD could not open the folder by itself. Its address is shown on this page.",
 }
+# #132: what the folder step says after the computer's folder window, keyed by ?window=...
+_WINDOW_NOTES = {
+    folder_dialog.CANCELLED: "No folder was chosen. Nothing changed.",
+    folder_dialog.UNAVAILABLE: "BARD could not open a folder window on this computer. Type the "
+                               "folder's address instead.",
+}
 # Canvas's own page for making an access token, after the school's address.
 TOKEN_PAGE = "/profile/settings"
 _MODULES_OPEN_LIMIT = 5  # a course with more modules than this starts with them collapsed
@@ -303,13 +314,15 @@ def open_in_file_manager(folder: Path) -> bool:
     """#132: show the archive folder in the computer's own file manager (Explorer, Finder, the
     Linux desktop's). Only the page on this computer calls it, only for its own archive folder,
     never for a path from the request. True if the file manager was started."""
+    # the installed app's own libraries must not reach the desktop's programs
+    extra = {"env": folder_dialog.child_env()} if getattr(sys, "frozen", False) else {}
     try:
         if sys.platform == "win32":
             os.startfile(str(folder))  # type: ignore[attr-defined]  # noqa: S606
         elif sys.platform == "darwin":
-            subprocess.Popen(["open", str(folder)])  # noqa: S603, S607
+            subprocess.Popen(["open", str(folder)], **extra)  # noqa: S603, S607
         else:
-            subprocess.Popen(["xdg-open", str(folder)])  # noqa: S603, S607
+            subprocess.Popen(["xdg-open", str(folder)], **extra)  # noqa: S603, S607
     except OSError:
         return False
     return True
@@ -442,6 +455,13 @@ class WebServer:
         # banner goes away after a reconnect; and the file-manager opener (tests replace it)
         self.connected_at: datetime | None = None
         self.open_folder: Callable[[Path], bool] = open_in_file_manager
+        # #132, the folder step: may this folder be used (the demo narrows it), the computer's
+        # folder window (tests replace it), and the launcher's files, which follow the folder
+        self.check_folder: Callable[[str], archive_folder.Checked] = self._check_folder
+        self.ask_folder: Callable[[], tuple[str, str]] = folder_dialog.ask
+        self.on_folder_change: Callable[[], None] | None = None
+        self._window = threading.Lock()  # held while the folder window is open
+        self._window_folder = ""  # what was chosen in it, until the page shows it
         self._httpd: LocalServer | None = None
         self.app = self._build_app()
 
@@ -454,8 +474,9 @@ class WebServer:
         return f"http://{self.host}:{self.port}/{self.secret}/"
 
     def busy(self) -> bool:
-        """True while a sync, a course scan or a model download runs: never stop then."""
-        return ((self.sync_job is not None and self.sync_job.state == RUNNING)
+        """True while a sync, a course scan or a model download runs, or the folder window is
+        open: never stop then."""
+        return (self._window.locked() or(self.sync_job is not None and self.sync_job.state == RUNNING)
                 or (self.setup_job is not None and self.setup_job.state == SCAN_RUNNING)
                 or (self.download_job is not None and self.download_job.busy()))
 
@@ -489,10 +510,38 @@ class WebServer:
             return None
         return last.state, last.when
 
+    def _check_folder(self, text: str) -> archive_folder.Checked:
+        assert self.user is not None
+        return archive_folder.check(text, self.user.config_file)
+
+    def folder_problem(self) -> str:
+        """#132: why the user's chosen folder cannot be used now, or ""."""
+        return self.user.folder_problem() if self.user is not None else ""
+
+    def use_folder(self, folder: Path) -> None:
+        """#132: switch this running page to `folder` (already checked). An OSError means it
+        could not be used and nothing changed."""
+        assert self.user is not None
+        old = self.storage_path
+        self.user.choose_folder(folder)
+        if folder != old:
+            self._folder_changed(old)
+
+    def _folder_changed(self, old: Path, keep_scan: bool = True) -> None:
+        """Everything here that belongs to one archive follows user.storage_path."""
+        assert self.user is not None and self.setup_job is not None and self.sync_job is not None
+        self.storage_path = self.user.storage_path
+        self.setup_job.folder_changed(old, keep_scan)
+        self.sync_job.forget()
+        start_warm_up(self.storage_path)
+        if self.on_folder_change is not None:
+            self.on_folder_change()
+
     def setting_up(self) -> bool:
         """#132: True on the user's own page until something has been downloaded. The other tabs
         and the search box have nothing to show before that, so only Setup is offered."""
-        return self.setup_job is not None and not course_folders(self.storage_path)
+        return (self.setup_job is not None and not self.folder_problem()
+                and not course_folders(self.storage_path))
 
     def idle_for(self) -> float:
         """Seconds since the last heartbeat. Running work counts as being used."""
@@ -549,7 +598,6 @@ class WebServer:
         app = Flask(__name__, static_url_path=f"/{secret}/static")
         app.jinja_env.filters["path_url"] = _path_url
         app.jinja_env.filters["local_time"] = _local_time
-        storage = self.storage_path
 
         @app.context_processor
         def _heartbeat() -> dict[str, object]:
@@ -570,7 +618,8 @@ class WebServer:
         def _setup_and_sync_state() -> dict[str, object]:
             # #132: only the Setup tab during first-time setup, and a banner when the last sync
             # was cut off or failed
-            return {"setting_up": self.setting_up(), "sync_trouble": self.sync_trouble()}
+            return {"setting_up": self.setting_up(), "sync_trouble": self.sync_trouble(),
+                    "folder_problem": self.folder_problem()}
 
         # ---- security guards ----
 
@@ -593,13 +642,19 @@ class WebServer:
                 origin = request.headers.get("Origin")
                 if origin is not None and origin != request.host_url.rstrip("/"):
                     return Response("Forbidden", status=403)
-                return None
+                return _need_folder(path)
             # Require the path to start with /<secret>/ or be exactly /<secret>.
             if path == f"/{secret}":
                 return redirect(f"/{secret}/", 301)
             if not path.startswith(f"/{secret}/"):
                 return Response("Forbidden", status=403)
-            return None
+            return _need_folder(path)
+
+        def _need_folder(path: str) -> Response | None:
+            # #132: a chosen folder that is missing is said, never shown as an empty archive
+            if path[len(secret) + 1:].startswith(_WITHOUT_FOLDER) or not self.folder_problem():
+                return None
+            return redirect(f"/{secret}/setup/folder", 303)
 
         @app.after_request
         def _security_headers(response: Response) -> Response:
@@ -617,9 +672,9 @@ class WebServer:
             # yet) goes to the setup wizard. Someone who disconnected keeps their course list.
             user = self.user
             if (user is not None and self.setup_job is not None and not user.config_file.exists()
-                    and not course_folders(storage)):
+                    and not course_folders(self.storage_path)):
                 return redirect(f"{base}/setup/welcome", 302)
-            courses = all_course_views(storage)
+            courses = all_course_views(self.storage_path)
             names, synced = _names_and_sync_times()
             for view in courses:
                 when = synced.get(view.code)
@@ -627,7 +682,7 @@ class WebServer:
                     view.last_synced = when
             from flask import request as flask_request
             return _page("courses.html", "Your courses", base, active="courses", courses=courses,
-                         names=names, storage=str(storage),
+                         names=names, storage=str(self.storage_path),
                          can_open=self.setup_job is not None, csrf_token=self.csrf_token,
                          folder_note=_FOLDER_NOTES.get(flask_request.args.get("folder", ""), ""))
 
@@ -655,17 +710,17 @@ class WebServer:
             from flask import request as flask_request
             if self.setup_job is None:
                 abort(404)
-            storage.mkdir(parents=True, exist_ok=True)
-            opened = self.open_folder(storage)
+            self.storage_path.mkdir(parents=True, exist_ok=True)
+            opened = self.open_folder(self.storage_path)
             back = "setup/first-sync" if flask_request.form.get("then") == "first-sync" else ""
             anchor = "#setup-complete" if back else ""
             return redirect(f"{base}/{back}?folder={'opened' if opened else 'not-opened'}{anchor}", 303)
 
         @app.route(f"{base}/course/<course_code>")
         def course_view(course_code: str) -> str:
-            if course_code.startswith(".") or not (storage / course_code).is_dir():
+            if course_code.startswith(".") or not (self.storage_path / course_code).is_dir():
                 abort(404)
-            view = read_course_view(storage, course_code)
+            view = read_course_view(self.storage_path, course_code)
             placed = {entry["item"].local_path for mod in view.modules for entry in mod.entries
                       if entry.get("item") is not None}
             unorganised = [item for item in view.items if item.local_path not in placed]
@@ -675,8 +730,8 @@ class WebServer:
 
         @app.route(f"{base}/item/<path:local_path>")
         def item_view(local_path: str) -> Response | str:
-            _guard_path(storage, local_path)
-            full = storage / local_path
+            _guard_path(self.storage_path, local_path)
+            full = self.storage_path / local_path
             if not full.is_file():
                 abort(404)
             try:
@@ -697,8 +752,8 @@ class WebServer:
             meta: dict[str, object] = {"label": KIND_LABELS.get(kind_of_path(local_path), "Page"),
                                        "due": "", "posted": "", "first_seen": "",
                                        "original": "", "original_name": ""}
-            if code and (storage / code).is_dir() and not code.startswith("."):
-                view = read_course_view(storage, code, check_files=False)
+            if code and (self.storage_path / code).is_dir() and not code.startswith("."):
+                view = read_course_view(self.storage_path, code, check_files=False)
                 crumbs.append((code, f"{base}/course/{_path_url(code)}"))
                 item = next((i for i in view.items
                              if local_path in (i.local_path, i.text_path)), None)
@@ -722,7 +777,7 @@ class WebServer:
         def search() -> str:
             from flask import request as flask_request
             q = flask_request.args.get("q", "").strip()
-            courses = [c for c in course_folders(storage) if not c.startswith(".")]
+            courses = [c for c in course_folders(self.storage_path) if not c.startswith(".")]
             course = flask_request.args.get("course", "")
             course = course if course in courses else ""
             kinds = [(kind, KIND_LABELS[kind]) for _, kind, _ in KINDS]
@@ -760,7 +815,7 @@ class WebServer:
                         "label": KIND_LABELS.get(p_kind, "Page"),
                         "source": p.source(),
                         "snippet": _highlight(p.snippet, q),
-                        "href": _result_href(base, storage, path, p_kind),
+                        "href": _result_href(base, self.storage_path, path, p_kind),
                         # S3-13: a label only when both kinds of search ran
                         "match": "" if exact or note else p.match,
                     })
@@ -778,14 +833,14 @@ class WebServer:
         @app.route(f"{base}/due")
         def due() -> str:
             now = datetime.now(timezone.utc)
-            rows = [(view.code, item) for view, item in upcoming(storage, now)]
+            rows = [(view.code, item) for view, item in upcoming(self.storage_path, now)]
             crumbs = [("Courses", f"{base}/"), ("Due next", "")]
             return _page("due.html", "Due next", base, active="due", crumbs=crumbs, rows=rows,
                          tz=now.astimezone().tzname() or "local time")
 
         @app.route(f"{base}/coverage")
         def coverage() -> str:
-            views = all_course_views(storage, check_files=True)
+            views = all_course_views(self.storage_path, check_files=True)
             kinds = [(kind, KIND_LABELS[kind]) for _, kind, _ in KINDS]
             rows = []
             problems = []
@@ -905,12 +960,99 @@ class WebServer:
                 chosen=_chosen_summary(job, choices) if connected else "",
                 parts_text=", ".join(label for value, label in _PART_LABELS if value in choices.parts),
                 schedule_now=change_schedule(job.user, "status")[1],
-                synced=bool(course_folders(storage)))
+                synced=bool(course_folders(self.storage_path)), storage=str(self.storage_path))
 
         @app.route(f"{base}/setup/welcome", methods=["GET"])
         def setup_welcome() -> str:
             return _step_page("setup_welcome.html", "welcome", "Welcome", parts=_PART_LABELS,
-                              storage=str(storage))
+                              storage=str(self.storage_path))
+
+        def _folder_page(text: str = "", problem: str = "", tip: str = "",
+                         status: int = 200) -> tuple[str, int]:
+            """The folder step. `text` fills the box; `problem` is why it cannot be used and
+            `tip` what the box offers instead."""
+            from flask import request as flask_request
+            job = self.setup_job
+            if job is None:
+                return _step_page("setup.html", "folder", "Folder"), 200
+            user, folder = job.user, self.storage_path
+            missing = user.folder_problem()
+            free = archive_folder.free_space(folder)
+            courses = len([c for c in course_folders(folder) if not c.startswith(".")])
+            window = flask_request.args.get("window", "")
+            return _step_page(
+                "setup_folder.html", "folder", "Folder", storage=str(folder),
+                text=text or ("" if missing else str(folder)),
+                folder_error=problem, tip=tip, missing=bool(missing), locked=user.folder_locked,
+                picked=user.folder_picked and not missing, course_count=courses,
+                saved=flask_request.args.get("done") == "folder" and user.folder_picked,
+                free=size_text(free) if free is not None else "",
+                private=not folder.is_dir() or archive_folder.is_private(folder),
+                connected=user.config_file.exists(),
+                window_note=_WINDOW_NOTES.get(window, "")), status
+
+        def _checked_page(checked: archive_folder.Checked, text: str, status: int) -> tuple[str, int]:
+            """The folder step for a folder that was refused: why, and one that would work."""
+            if checked.suggestion is None:
+                return _folder_page(text, checked.problem, status=status)
+            return _folder_page(str(checked.suggestion), checked.problem,
+                                "The box below now has a folder inside it that works.", status)
+
+        @app.route(f"{base}/setup/folder", methods=["GET"])
+        def setup_folder() -> tuple[str, int]:
+            from flask import request as flask_request
+            chosen, self._window_folder = self._window_folder, ""
+            if self.setup_job is None or not chosen \
+                    or flask_request.args.get("window") != folder_dialog.PICKED:
+                return _folder_page()
+            checked = self.check_folder(chosen)
+            if checked.problem:
+                return _checked_page(checked, chosen, 200)
+            return _folder_page(str(checked.path), tip="Press Use this folder to save it.")
+
+        @app.route(f"{base}/setup/folder/choose", methods=["POST"])
+        def setup_folder_choose() -> Response:
+            # The computer's own folder window. It saves nothing: it only fills in the box.
+            if _setup_job().user.folder_locked:
+                return redirect(f"{base}/setup/folder", 303)
+            if not self._window.acquire(blocking=False):  # already open, maybe behind the browser
+                return redirect(f"{base}/setup/folder", 303)
+            try:
+                result, self._window_folder = self.ask_folder()
+            finally:
+                self._window.release()
+            return redirect(f"{base}/setup/folder?window={result}", 303)
+
+        @app.route(f"{base}/setup/folder", methods=["POST"])
+        def setup_folder_save() -> Response | tuple[str, int]:
+            from flask import request as flask_request
+            user = _setup_job().user
+            if user.folder_locked:
+                return _folder_page(status=409)
+            text = flask_request.form.get("folder", "")
+            busy = _busy()
+            if busy:
+                return _folder_page(text, busy, status=409)
+            checked = self.check_folder(text)
+            if checked.problem or checked.path is None:
+                return _checked_page(checked, text, 400)
+            if checked.kind == archive_folder.NEW and checked.path == self.storage_path \
+                    and self.folder_problem():
+                # never make the missing folder again, empty: the coursework would look lost
+                return _folder_page(text, "That folder is still not there. Choose where it is "
+                                    "now, or a new folder to start over.", status=400)
+            # the scheduler's sync, in another process, must not be writing while we switch
+            lock = schedule.acquire_lock()
+            if lock is None:
+                return _folder_page(text, _START_MESSAGES[SCHEDULED_RUNNING], status=409)
+            try:
+                self.use_folder(checked.path)
+            except OSError:
+                return _folder_page(text, "BARD could not save files in that folder. Choose "
+                                    "another one.", status=400)
+            finally:
+                schedule.release_lock(lock)
+            return redirect(f"{base}/setup/folder?done=folder", 303)
 
         @app.route(f"{base}/setup/terms", methods=["GET"])
         def setup_terms() -> str:
@@ -953,7 +1095,7 @@ class WebServer:
                 chosen_parts=choices.parts, schedules=_SCHEDULES,
                 schedule_now=change_schedule(job.user, "status")[1],
                 schedule_saved=choices.schedule, schedule_line=schedule_line,
-                schedule_worked=schedule_worked)
+                schedule_worked=schedule_worked, storage=str(self.storage_path))
 
         @app.route(f"{base}/setup/first-sync", methods=["GET"])
         def setup_first_sync() -> str:
@@ -987,7 +1129,7 @@ class WebServer:
                 chosen=_chosen_summary(job, choices), total=total,
                 parts_text=", ".join(label for value, label in _PART_LABELS if value in choices.parts),
                 schedule_now=change_schedule(job.user, "status")[1], ocr_now=ocr_now,
-                storage=str(storage), complete=complete,
+                storage=str(self.storage_path), complete=complete,
                 folder_note=_FOLDER_NOTES.get(folder, ""),
                 snapshot=sync.snapshot(), running=sync.state == RUNNING,
                 started=_START_MESSAGES.get(flask_request.args.get("started", ""), ""))
@@ -1264,8 +1406,9 @@ class WebServer:
             crumbs = [("Courses", f"{base}/"), ("Setup", f"{base}/setup"), ("Erase", "")]
             return _page("erase.html", "Erase everything", base, active="setup", crumbs=crumbs,
                          csrf_token=self.csrf_token, refusal=user.erase_refusal() or "",
-                         preview=erase_preview(user) or "", storage=str(storage),
-                         has_archive=storage.is_dir(), course_count=len(course_folders(storage)),
+                         preview=erase_preview(user) or "", storage=str(self.storage_path),
+                         has_archive=self.storage_path.is_dir(),
+                         course_count=len(course_folders(self.storage_path)),
                          has_key=user.config_file.exists(), result_lines=lines,
                          result_worked=worked, busy=_busy(), revoke_hint=REVOKE_HINT,
                          problem=flask_request.args.get("problem", "") == "not-confirmed")
@@ -1280,9 +1423,13 @@ class WebServer:
                 return redirect(f"{base}/setup/erase?problem=not-confirmed", 303)
             if _busy():
                 return redirect(f"{base}/setup/erase", 303)
-            self.account_result = erase_confirmed(user)
             assert self.setup_job is not None
-            self.setup_job.forget()
+            old = self.storage_path
+            self.account_result = erase_confirmed(user)
+            if user.storage_path != old:  # #132: a chosen folder was erased: back to the default
+                self._folder_changed(old, keep_scan=False)
+            else:
+                self.setup_job.forget()
             return redirect(f"{base}/setup/erase?done={'erased' if self.account_result[0] else 'not-erased'}",
                             303)
 
@@ -1296,7 +1443,7 @@ class WebServer:
         def health() -> Response:
             # #132: the launcher asks whether this is BARD's page for this archive before
             # opening the browser to it instead of starting another one.
-            response = jsonify({"app": "bard", "home": str(storage.resolve())})
+            response = jsonify({"app": "bard", "home": str(self.storage_path.resolve())})
             response.headers["Cache-Control"] = "no-store"
             return response
 
@@ -1308,10 +1455,10 @@ class WebServer:
 
         @app.route(f"{base}/export/course/<course_code>")
         def export_view(course_code: str) -> str:
-            if not (storage / course_code).is_dir():
+            if not (self.storage_path / course_code).is_dir():
                 abort(404)
             exporter = Exporter()
-            rows = course_items(storage, course_code, exporter)
+            rows = course_items(self.storage_path, course_code, exporter)
             total = sum(row["size"] for row in rows)  # whole course is the default
             limit = exporter.size_limit
             parts = max(1, -(-total // limit)) if total else 1  # ceil division
@@ -1329,10 +1476,10 @@ class WebServer:
         @app.route(f"{base}/export/course/<course_code>/document")
         def export_document(course_code: str) -> Response:
             from flask import request as flask_request
-            if not (storage / course_code).is_dir():
+            if not (self.storage_path / course_code).is_dir():
                 abort(404)
             chosen = {p for p in flask_request.args.getlist("item") if ".." not in p.split("/")}
-            parts = build_document(storage, course_code, chosen)
+            parts = build_document(self.storage_path, course_code, chosen)
             # One document when it fits; numbered parts joined by a clear divider when it does not.
             document = parts[0] if len(parts) == 1 else "\n\n---\n\n".join(parts)
 
@@ -1347,8 +1494,8 @@ class WebServer:
 
         @app.route(f"{base}/file/<path:local_path>")
         def file_view(local_path: str) -> Response:
-            _guard_path(storage, local_path)
-            full = storage / local_path
+            _guard_path(self.storage_path, local_path)
+            full = self.storage_path / local_path
             if not full.is_file():
                 abort(404)
 

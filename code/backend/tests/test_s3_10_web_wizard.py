@@ -1,7 +1,7 @@
 """#132: first-time setup as a step-by-step wizard on the web page (NFR-05, FR-01, FR-02, FR-04).
 Spec: specs/features/S3-10-move-off-cli/ (R5).
 
-Welcome -> Connect -> Terms -> Settings -> First sync, each step re-runnable from the Setup tab.
+Welcome -> Folder -> Connect -> Terms -> Settings -> First sync, each step re-runnable from the Setup tab.
 The course scan is saved, so the user scans once and later visits (even after the page
 restarts) show the same terms and courses. Canvas is the hand-written FakeCanvas; the scheduler
 is replaced by recorders.
@@ -24,7 +24,7 @@ from bard.user import User
 from fakes import TOKEN, URL, FakeCanvas, text_pdf
 
 WAIT = 30
-STEPS = ("welcome", "connect", "terms", "settings", "first-sync")
+STEPS = ("welcome", "folder", "connect", "terms", "settings", "first-sync")
 
 
 @pytest.fixture(autouse=True)
@@ -138,7 +138,7 @@ def test_the_welcome_step_says_what_bard_saves_and_that_it_stays_here(user):
         assert f"<li>{label}</li>" in page
     assert "Saved on your computer" in page
     assert str(user.storage_path) in page
-    assert f'href="/{server.secret}/setup/connect">Next: connect to Canvas' in page
+    assert f'href="/{server.secret}/setup/folder">Next: choose a folder' in page
 
 
 def test_the_setup_tab_shows_each_step_and_what_is_set_now(user):

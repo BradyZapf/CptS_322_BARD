@@ -211,6 +211,10 @@ FakeCanvas; the scheduler lock lives in a throwaway home.
   `test_a_record_that_cannot_be_written_never_stops_a_sync`,
   `test_erase_removes_the_last_sync_record`; demo:
   `test_the_demo_answers_a_wrong_address_like_the_real_app`.
+- R11 the archive folder (#132, `test_s3_10_archive_folder.py`): every bullet, in the file's own
+  sections: which folders may be used, the saved choice, a missing folder, erase, the page's step,
+  the computer's folder window, the shortcut and the demo. The folder window itself (zenity,
+  kdialog, osascript, PowerShell) is replaced in the tests and needs a try on each system.
 - By hand on Linux: build, unpack and install into temp folders, launch with a temporary HOME:
   health answers for `$HOME/BARD`, the first page is the welcome step, SIGTERM removes the state file.
 - Windows and macOS installers: only built in CI, not run by hand yet.

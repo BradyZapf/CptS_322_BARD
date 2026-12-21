@@ -113,6 +113,21 @@ def only_the_demo_canvas(answer, url: str):  # noqa: ANN001, ANN201
     return answer_or_unreachable
 
 
+def only_inside(home: Path, check):  # noqa: ANN001, ANN201
+    """The folder step accepts only folders in the throwaway home. Otherwise someone trying the
+    demo could pick their real archive, and its pretend sync or Erase would run on it."""
+    from bard.archive_folder import Checked
+
+    def check_inside(text: str):  # noqa: ANN202
+        checked = check(text)
+        if checked.path is not None and not checked.path.is_relative_to(home.resolve()):
+            return Checked(checked.path, problem=f"This demo only saves inside {home}, so it can "
+                                                 "never touch your real files.",
+                           suggestion=home / "My coursework")
+        return checked
+    return check_inside
+
+
 def _no_real_scheduler() -> None:
     """Automatic sync on the demo page is recorded, never put in the computer's scheduler."""
     from bard import schedule
@@ -196,6 +211,7 @@ def main(argv: list[str] | None = None) -> int:
             build_courses(fc)
             user = User(tmp / "BARD", tmp / ".bard" / "config.json")
             server = WebServer(user.storage_path, port=args.port, user=user)
+            server.check_folder = only_inside(tmp, server.check_folder)
             _fake_models(server)
             url = server.url()
             print("BARD first-time setup demo (made-up courses, nothing real)\n")
