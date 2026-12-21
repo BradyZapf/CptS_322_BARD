@@ -1032,8 +1032,16 @@ def cli_user(tmp_path, monkeypatch):
         yield user
 
 
+def save_ocr_setting(user: User, on: bool) -> None:
+    """#130. Save the OCR setting in the user's config, as `bard ocr on` / `off` would."""
+    config = json.loads(user.config_file.read_text())
+    config["choices"] = {"ocr": on}
+    user.config_file.write_text(json.dumps(config))
+
+
 def test_bard_sync_reads_scans_with_the_engine_find_engine_found(cli_user, monkeypatch, capsys):
     # The wiring check: drop `ocr=ocr.find_engine()` from the CLI and this fails.
+    save_ocr_setting(cli_user, True)  # #130: OCR is off unless the user turns it on
     fake = FakeOcr()
     monkeypatch.setattr(ocr, "find_engine", lambda: fake)
 
@@ -1046,6 +1054,7 @@ def test_bard_sync_reads_scans_with_the_engine_find_engine_found(cli_user, monke
 
 
 def test_erase_removes_the_ocr_md_copies(cli_user, monkeypatch):
+    save_ocr_setting(cli_user, True)
     monkeypatch.setattr(ocr, "find_engine", lambda: FakeOcr())
     cli.main(["sync"])
     (original,) = (cli_user.storage_path / "FAKE-101" / "files").glob("handout*.pdf")
@@ -1055,6 +1064,206 @@ def test_erase_removes_the_ocr_md_copies(cli_user, monkeypatch):
     assert cli.main(["erase"]) == 0
 
     assert not md_beside(original).exists() and not cli_user.storage_path.exists()
+
+
+# ---------------------------------------------------------------- #130: OCR is off unless turned on
+
+
+def counting_engine(monkeypatch, fake) -> list[int]:
+    """Make find_engine give `fake`, and count how often a sync looked for an engine at all."""
+    looked: list[int] = []
+    monkeypatch.setattr(ocr, "find_engine", lambda: looked.append(1) or fake)
+    return looked
+
+
+def handout_md(user: User) -> Path:
+    (original,) = (user.storage_path / "FAKE-101" / "files").glob("handout*.pdf")
+    return md_beside(original)
+
+
+def test_with_the_setting_off_the_engine_is_never_called_even_when_installed(cli_user, monkeypatch, capsys):
+    fake = FakeOcr()
+    looked = counting_engine(monkeypatch, fake)
+
+    assert cli.main(["sync"]) == 0  # no OCR setting saved: the default, off
+
+    assert fake.calls == [] and looked == []
+    assert not handout_md(cli_user).exists()
+    out = capsys.readouterr().out
+    # the coverage report lists the scan, with a reason that names the fix
+    (line,) = [line for line in out.splitlines() if "handout.pdf" in line]
+    assert "no text found, probably a scan; OCR is turned off" in line
+    assert "`bard ocr on`" in line and "`bard sync --ocr`" in line
+    assert "not recommended on laptops" in line
+
+
+def test_the_saved_setting_off_skips_ocr(cli_user, monkeypatch):
+    save_ocr_setting(cli_user, False)
+    fake = FakeOcr()
+    counting_engine(monkeypatch, fake)
+
+    assert cli.main(["sync"]) == 0
+
+    assert fake.calls == []
+
+
+def test_bard_sync_ocr_runs_ocr_for_one_sync_with_the_setting_off(cli_user, monkeypatch):
+    fake = FakeOcr()
+    counting_engine(monkeypatch, fake)
+
+    assert cli.main(["sync", "--ocr"]) == 0
+
+    assert [kind for kind, _, _ in fake.calls] == ["pdf"]
+    assert handout_md(cli_user).read_text(encoding="utf-8").startswith(OCR_HEADER)
+    assert cli_user.load_choices().ocr is False  # one sync only: the setting is not changed
+
+
+def test_bard_sync_no_ocr_skips_ocr_for_one_sync_with_the_setting_on(cli_user, monkeypatch):
+    save_ocr_setting(cli_user, True)
+    fake = FakeOcr()
+    looked = counting_engine(monkeypatch, fake)
+
+    assert cli.main(["sync", "--no-ocr"]) == 0
+
+    assert fake.calls == [] and looked == []
+    assert cli_user.load_choices().ocr is True
+
+
+def test_the_quiet_scheduled_sync_honours_the_flag_too(cli_user, monkeypatch, tmp_path):
+    from bard import schedule
+
+    monkeypatch.setattr(schedule, "home_dir", lambda: tmp_path)
+    fake = FakeOcr()
+    counting_engine(monkeypatch, fake)
+
+    assert cli.main(["sync", "--quiet", "--ocr"]) == 0
+
+    assert len(fake.calls) == 1
+
+
+def test_turning_ocr_on_later_reads_the_scan_skipped_before_without_a_full_resync(cli_user, monkeypatch, capsys):
+    fake = FakeOcr()
+    counting_engine(monkeypatch, fake)
+    cli.main(["sync"])  # off: the scan is saved, unread
+    (original,) = (cli_user.storage_path / "FAKE-101" / "files").glob("handout*.pdf")
+    downloaded_at = original.stat().st_mtime_ns
+    assert fake.calls == []
+
+    assert cli.main(["ocr", "on"]) == 0
+    capsys.readouterr()
+    assert cli.main(["sync"]) == 0
+
+    assert len(fake.calls) == 1
+    assert original.stat().st_mtime_ns == downloaded_at  # unchanged file, not downloaded again
+    assert found(cli_user.storage_path, "Sloan pencil") == ["FAKE-101 / handout.pdf"]
+    cli.main(["sync"])
+    assert len(fake.calls) == 1  # and it is not read again after that
+
+
+def test_turning_ocr_on_later_reads_a_skipped_image(fc, archive):
+    fc.course(1).file("whiteboard.png", b"fake png bytes")
+    ocr_sync(fc, archive, MissingOcr(ocr.OCR_OFF_HINT))
+    fake = FakeOcr()
+
+    ocr_sync(fc, archive, fake)
+
+    assert len(fake.calls) == 1
+    assert found(archive, "Sloan pencil") == ["FAKE-101 / whiteboard.png"]
+
+
+def test_a_mixed_pdf_with_ocr_off_lists_its_unread_pages_and_how_to_turn_ocr_on(fc, archive):
+    fc.course(1).file("mixed.pdf", mixed_pdf("Typed page about photosynthesis"))
+
+    report = ocr_sync(fc, archive, MissingOcr(ocr.OCR_OFF_HINT))
+
+    ((what, reason),) = report.missed
+    assert what == "mixed.pdf"
+    assert reason == f"1 of 2 pages not read: no text found, probably a scan; {ocr.OCR_OFF_HINT}"
+
+
+def test_bard_ocr_on_and_off_save_the_setting_and_keep_the_token(cli_user, capsys):
+    assert cli_user.load_choices().ocr is False  # the default
+
+    assert cli.main(["ocr", "on"]) == 0
+    assert cli_user.load_choices().ocr is True
+    assert json.loads(cli_user.config_file.read_text())["token"] == TOKEN
+    assert cli.main(["ocr", "status"]) == 0
+    assert "OCR on sync is on." in capsys.readouterr().out
+
+    assert cli.main(["ocr", "off"]) == 0
+    assert cli_user.load_choices().ocr is False
+    capsys.readouterr()
+    assert cli.main(["ocr", "status"]) == 0
+    assert "OCR on sync is off" in capsys.readouterr().out
+
+
+def test_bard_ocr_on_installs_and_downloads_nothing_and_says_what_is_missing(cli_user, monkeypatch, capsys):
+    def no_download(*args, **kwargs):
+        raise AssertionError("turning OCR on must never download or install")
+
+    monkeypatch.setattr(ocr, "download_model", no_download)
+    monkeypatch.setattr(ocr, "download_and_check", no_download)
+    monkeypatch.setattr(ocr, "find_engine", lambda: MissingOcr())  # the [ocr] extra is not installed
+
+    assert cli.main(["ocr", "on"]) == 0
+
+    out = capsys.readouterr().out
+    assert "OCR on sync is on" in out and OCR_HINT in out
+    assert "not recommended on laptops" in out
+    assert cli_user.load_choices().ocr is True
+
+
+def test_a_sync_with_ocr_on_but_not_installed_says_how_to_install_it(cli_user, monkeypatch, capsys):
+    save_ocr_setting(cli_user, True)
+    monkeypatch.setattr(ocr, "find_engine", lambda: MissingOcr(MODEL_HINT))
+
+    assert cli.main(["sync"]) == 0
+
+    (line,) = [line for line in capsys.readouterr().out.splitlines() if "handout.pdf" in line]
+    assert MODEL_HINT in line and "turned off" not in line
+
+
+def test_bard_ocr_on_without_a_connection_saves_nothing_and_says_why(tmp_path, monkeypatch, capsys):
+    user = User(tmp_path / "BARD", tmp_path / "cfg" / "config.json")
+    monkeypatch.setattr(cli, "User", lambda: user)
+
+    assert cli.main(["ocr", "on"]) == 1
+
+    assert "Could not change the OCR setting: Connect to Canvas" in capsys.readouterr().out
+    assert not user.config_file.exists()
+
+
+@pytest.mark.parametrize("saved", ["yes", 1, None, "true"])
+def test_an_ocr_setting_that_is_not_true_means_off(cli_user, saved):
+    config = json.loads(cli_user.config_file.read_text())
+    config["choices"] = {"ocr": saved}
+    cli_user.config_file.write_text(json.dumps(config))
+
+    assert cli_user.load_choices().ocr is False
+
+
+def test_the_web_sync_button_follows_the_saved_ocr_setting(cli_user, monkeypatch, tmp_path):
+    from bard_web.server import WebServer
+
+    from bard import schedule
+
+    monkeypatch.setattr(schedule, "home_dir", lambda: tmp_path)
+    fake = FakeOcr()
+    counting_engine(monkeypatch, fake)
+    cli_user.storage_path.mkdir(parents=True, exist_ok=True)
+
+    def press_sync() -> None:
+        server = WebServer(cli_user.storage_path, secret="s" * 64, user=cli_user)
+        client = server.app.test_client()
+        client.post(f"/{server.secret}/sync", data={"csrf_token": server.csrf_token})
+        assert server.sync_job.wait(30)
+
+    press_sync()  # setting off
+    assert fake.calls == []
+
+    save_ocr_setting(cli_user, True)
+    press_sync()
+    assert len(fake.calls) == 1
 
 
 @pytest.mark.parametrize("engine, why", [

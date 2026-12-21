@@ -68,9 +68,34 @@ class User:
         except TokenRejected:
             return False
 
-        self._save_config(json.dumps({"url": url, "token": token}))
+        # #132: keep the saved sync choices on a replace, and the owner's name (not secret) so
+        # the page can say who is connected without asking Canvas on every visit.
+        config: dict[str, object] = {"url": url, "token": token}
+        if conn.user_name:
+            config["name"] = conn.user_name
+        old = self._read_config()
+        if isinstance(old.get("choices"), dict):
+            config["choices"] = old["choices"]
+        self._save_config(json.dumps(config))
         self.connection = conn
         return True
+
+    def _read_config(self) -> dict:
+        """The saved config as a dict, or {} when there is none or it is damaged."""
+        try:
+            config = json.loads(self.config_file.read_text())
+        except (OSError, ValueError):
+            return {}
+        return config if isinstance(config, dict) else {}
+
+    def connected_as(self) -> tuple[str, str] | None:
+        """#132. (Canvas address, the owner's name or "") for the saved connection, or None
+        when not connected. Never returns the token."""
+        config = self._read_config()
+        if not isinstance(config.get("url"), str) or "token" not in config:
+            return None
+        name = config.get("name")
+        return config["url"], name if isinstance(name, str) else ""
 
     def _save_config(self, payload: str) -> None:
         """NFR-06, #60. Write the config next to the old one, then swap it in with os.replace,
@@ -112,7 +137,8 @@ class User:
             parts = None
         schedule = choices.get("schedule")
         return SyncChoices(courses=courses, parts=set(parts) if parts is not None else None,
-                           schedule=schedule if isinstance(schedule, str) else "off")
+                           schedule=schedule if isinstance(schedule, str) else "off",
+                           ocr=choices.get("ocr") is True)
 
     def save_choices(self, choices: SyncChoices) -> None:
         """Save choices alongside the token through the existing atomic owner-only writer."""
@@ -126,6 +152,7 @@ class User:
             "courses": choices.courses,
             "parts": sorted(choices.parts),
             "schedule": choices.schedule,
+            "ocr": choices.ocr,
         }
         self._save_config(json.dumps(config))
 

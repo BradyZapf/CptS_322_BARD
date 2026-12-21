@@ -142,8 +142,11 @@ class SetupConnection:
         return list(self._files_for(c))
 
     def fetch_file(self, file_id: int) -> bytes:
+        # #125: each file's own size, so the probe's rate is worked out from the right bytes
         self.fetched.append(file_id)
-        return b"x" * 100
+        size = next((f.size for c in self.courses if c.course_id != 2 for f in self._files_for(c)
+                     if f.item_id == file_id), 100)
+        return b"x" * size
 
     def verify_token(self) -> bool:
         return True

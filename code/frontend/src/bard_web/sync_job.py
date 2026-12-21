@@ -19,8 +19,9 @@ from datetime import datetime, timezone
 from pathlib import Path
 
 from bard import schedule
-from bard.cli import SAVED_TOKEN_REJECTED, SyncOutcome, run_sync
+from bard.cli import SyncOutcome, run_sync
 from bard.user import User
+from bard_web.setup_job import TOKEN_REJECTED
 
 IDLE, RUNNING, DONE, FAILED = "idle", "running", "done", "failed"
 
@@ -28,9 +29,9 @@ STARTED = "started"
 ALREADY_RUNNING = "already running"
 SCHEDULED_RUNNING = "scheduled sync running"
 
-NOT_CONNECTED = "Not connected to Canvas yet. Run: python -m bard connect"
+NOT_CONNECTED = "Not connected to Canvas yet. Connect on the Setup page first."
 CRASHED = ("The sync stopped because of an unexpected error. Everything saved before that is "
-           "kept. Try again, or run python -m bard sync to see the details.")
+           "kept. Try again.")
 
 
 class SyncJob:
@@ -103,7 +104,7 @@ class SyncJob:
                 self._finish(FAILED, outcome, NOT_CONNECTED)
             elif outcome.token_rejected:
                 kept = f" The {outcome.saved} items saved before that are kept." if outcome.saved else ""
-                self._finish(FAILED, outcome, SAVED_TOKEN_REJECTED + kept)
+                self._finish(FAILED, outcome, TOKEN_REJECTED + kept)
             else:
                 self._finish(DONE, outcome, "")
         finally:

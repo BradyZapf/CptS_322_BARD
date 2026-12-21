@@ -19,16 +19,23 @@ current without repeated setup or unnecessary downloads.
   `get_course_items` (the Files list, File items in modules, and `/files/<id>` links in
   assignment, page, announcement and syllabus HTML), so the count and total bytes match what
   sync will download. A course that hides its Files tab but posts files through modules is
-  counted correctly, where the Files list alone would read zero. Its duration uses a
-  bytes/second rate: a conservative fallback by default, or a rate measured by `measure_rate`
-  when the user allowed the speed probe. `rate_measured` on `CourseEstimate` records which was
+  counted correctly, where the Files list alone would read zero. Its duration (`duration`, the
+  one helper `estimate`, `scan_courses` and `retime` share, #125) is a request round trip per
+  file (`REQUEST_SECONDS` = 0.5 s, spread over `PARALLEL_DOWNLOADS` = 4, sync's own worker
+  count) plus the bytes at a bytes/second rate: a conservative fallback by default, or a rate
+  measured by `measure_rate` when the user allowed the speed probe. `rate_measured` on `CourseEstimate` records which was
   used. A course with no files has no duration, so it is not shown with a misleading time.
 - `measure_rate(conn, courses, choices)` measures real download speed by downloading exactly one
-  file: the smallest file the user's choices would actually sync (a selected course with the
-  `files` part on). It downloads nothing outside the user's chosen courses and parts, discards
+  file: the largest file up to `PROBE_MAX_BYTES` (5 MB) the user's choices would actually sync
+  (a selected course with the `files` part on), or the smallest when every file is bigger
+  (#125: a tiny file times the round trip, not the transfer, and made 2 GB look like 17,800 h). It downloads nothing outside the user's chosen courses and parts, discards
   the bytes after timing, and returns `None` (so the estimate falls back to the conservative
   rate) when there is no in-scope file, the file is blocked or locked, or the download fails.
   The CLI asks for consent before any download; declining keeps the rough estimate.
+- The CLI's per-course times list only the chosen courses, under the numbers the course list
+  showed (#125). Course numbers may be separated by commas and/or spaces; a bad answer (not a
+  number, or a number outside the list) or an unknown part says why and asks again, so the slow
+  scan never runs twice.
 - An inaccessible or timed-out Files list is **unknown**, never zero. Setup continues with the
   other courses.
 - The estimate pass scans every course in one full discovery pass (the same read work as sync,
@@ -41,6 +48,8 @@ current without repeated setup or unnecessary downloads.
   `parts` defaults to assignments, pages, files, announcements, discussions, and submissions.
 - Choices are stored in the existing atomic, owner-only `config.json` without changing its URL
   or token. A config from before S3-14, with no `choices` object, loads the same defaults.
+  The `choices` object also holds `ocr` (S3-12f, #130: off by default); saving courses and parts
+  keeps it.
 - A sync requests only selected content parts and skips unselected courses. A selected course
   not returned among the active Canvas courses is reported as missed with a plain reason.
 - `CourseEstimate` and `StorageTotal` are additive shared-contract classes whose fields all

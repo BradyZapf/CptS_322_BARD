@@ -177,6 +177,9 @@ class CanvasConnection:
         # What each part of the course LAST read answered: part -> "ok", "empty" or "blocked: <why>".
         # A side channel for the coverage report; get_course_items still returns only the items.
         self.part_results: dict[str, str] = {}
+        # #132: the name Canvas gave for the token's owner at the last verify_token, so the page
+        # can say who is connected. Not secret; "" when Canvas did not say.
+        self.user_name = ""
 
     def _client(self) -> Canvas:
         """A canvasapi client for this URL and token. Only GET calls are ever made through it."""
@@ -279,6 +282,11 @@ class CanvasConnection:
         if response.status_code == 401:
             raise TokenRejected("Canvas rejected the token (401).")
         response.raise_for_status()
+        try:
+            name = response.json().get("name", "")
+        except (ValueError, AttributeError):
+            name = ""
+        self.user_name = name if isinstance(name, str) else ""
         return True
 
     def get_courses(self, term: str | None = None, all_terms: bool = False) -> list[Course]:

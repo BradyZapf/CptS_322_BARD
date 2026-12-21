@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from collections.abc import Callable
+from collections.abc import Callable, Iterable
 from dataclasses import dataclass
 from time import perf_counter
 from typing import Protocol
@@ -14,6 +14,13 @@ SYNC_PARTS = frozenset({"assignments", "pages", "files", "announcements", "discu
 # Conservative fallback download rate used when the user declines the setup speed probe or no
 # in-scope file can be measured. measure_rate replaces it with a rate measured from one download.
 DEFAULT_DOWNLOAD_BYTES_PER_SECOND = 1_000_000
+# #125: the speed probe times the largest in-scope file up to this size, so what it measures is
+# the transfer, not the request round trip (a tiny file is nearly all round trip).
+PROBE_MAX_BYTES = 5_000_000
+# #125: every file costs a request round trip (Canvas, then the redirect to file storage) on
+# top of its bytes; sync downloads this many files at a time (sync.DEFAULT_MAX_WORKERS).
+REQUEST_SECONDS = 0.5
+PARALLEL_DOWNLOADS = 4
 _clock = perf_counter
 
 
@@ -34,12 +41,33 @@ class SyncChoices:
     courses: list[int] | None = None
     parts: set[str] | None = None
     schedule: str = "off"
+    ocr: bool = False  # #130: read scans with OCR on sync; off unless the user turns it on
 
     def __post_init__(self) -> None:
         self.courses = list(self.courses) if self.courses is not None else None
         self.parts = set(SYNC_PARTS) if self.parts is None else set(self.parts) & SYNC_PARTS
         if self.schedule not in {"off", "daily", "weekly"}:
             self.schedule = "off"
+
+
+def duration(file_count: int, total_bytes: int, rate: float) -> float | None:
+    """#125. Rough seconds to download `file_count` files of `total_bytes` in all at `rate`
+    bytes/second: a round trip per file, spread over the parallel downloads, plus the bytes.
+    None for no files, so a course without files shows no misleading time. The one place this
+    is worked out (estimate, scan_courses and retime all use it)."""
+    if file_count <= 0:
+        return None
+    return file_count * REQUEST_SECONDS / PARALLEL_DOWNLOADS + total_bytes / max(rate, 1.0)
+
+
+def probe_file(files: Iterable[CourseFile]) -> CourseFile | None:
+    """#125. The file the speed probe downloads: the largest with a known size up to
+    PROBE_MAX_BYTES, or the smallest when every file is bigger than that. None without one."""
+    sized = [file for file in files if file.size > 0]
+    fits = [file for file in sized if file.size <= PROBE_MAX_BYTES]
+    if fits:
+        return max(fits, key=lambda file: file.size)
+    return min(sized, key=lambda file: file.size, default=None)
 
 
 def available_courses(conn: SetupConnection) -> list[Course]:
@@ -73,14 +101,14 @@ def estimate(conn: SetupConnection, course: Course,
     except (NotAvailable, CanvasUnreachable) as error:
         return CourseEstimate(course=course, reason=getattr(error, "reason", str(error)))
     total_bytes = sum(file.size for file in files)
-    seconds = total_bytes / max(rate, 1.0) if files else None
     return CourseEstimate(course=course, file_count=len(files), total_bytes=total_bytes,
-                          estimated_seconds=seconds, rate_measured=rate_measured)
+                          estimated_seconds=duration(len(files), total_bytes, rate),
+                          rate_measured=rate_measured)
 
 
-def _smallest_in_scope_file(conn: SetupConnection, courses: list[Course],
-                            choices: SyncChoices) -> CourseFile | None:
-    """The smallest file the user's choices would actually sync, or None.
+def _probe_file_in_scope(conn: SetupConnection, courses: list[Course],
+                         choices: SyncChoices) -> CourseFile | None:
+    """The probe file (see probe_file) among the files the user's choices would actually sync.
 
     Only courses the user selected and only the files part are considered, so the probe never
     downloads coursework outside the user's choices. Files are found the way sync finds them
@@ -89,31 +117,29 @@ def _smallest_in_scope_file(conn: SetupConnection, courses: list[Course],
     if "files" not in choices.parts:
         return None
     chosen = set(choices.courses) if choices.courses is not None else None
-    smallest: CourseFile | None = None
+    found: list[CourseFile] = []
     for course in courses:
         if chosen is not None and course.course_id not in chosen:
             continue
         try:
-            files = _course_files(conn, course)
+            found += _course_files(conn, course)
         except (NotAvailable, CanvasUnreachable):
             continue
-        for file in files:
-            if file.size > 0 and (smallest is None or file.size < smallest.size):
-                smallest = file
-    return smallest
+    return probe_file(found)
 
 
 def measure_rate(conn: SetupConnection, courses: list[Course],
                  choices: SyncChoices) -> float | None:
     """Measure download bytes/second by downloading one real file, or None when it cannot.
 
-    Picks the smallest file the user's choices would sync, downloads it once, and times it. The
+    Picks the largest file up to PROBE_MAX_BYTES the user's choices would sync (#125: a tiny
+    file times the round trip, not the transfer), downloads it once, and times it. The
     bytes are discarded; the probe never downloads a file outside the user's chosen courses and
     parts, so nothing out of scope is fetched. Returns None when there is no in-scope file, the
     chosen file is blocked or locked, or the download fails, in which case the caller falls back
     to the conservative rate and the estimate is marked not measured. The caller must get the
     user's consent before calling this, since it performs one real download."""
-    file = _smallest_in_scope_file(conn, courses, choices)
+    file = _probe_file_in_scope(conn, courses, choices)
     if file is None:
         return None
     started = _clock()
@@ -167,9 +193,9 @@ def scan_courses(conn: SetupConnection, courses: list[Course],
         else:
             files_by_course[course.course_id] = files
             total_bytes = sum(file.size for file in files)
-            seconds = total_bytes / max(effective_rate, 1.0) if files else None
             item = CourseEstimate(course=course, file_count=len(files), total_bytes=total_bytes,
-                                  estimated_seconds=seconds, rate_measured=measured)
+                                  estimated_seconds=duration(len(files), total_bytes, effective_rate),
+                                  rate_measured=measured)
         estimates.append(item)
         if progress is not None:
             progress(item, number, len(courses))
@@ -184,44 +210,36 @@ def retime(estimates: list[CourseEstimate], rate: float | None) -> list[CourseEs
     effective_rate = rate if measured else DEFAULT_DOWNLOAD_BYTES_PER_SECOND
     retimed: list[CourseEstimate] = []
     for item in estimates:
-        if item.reason or item.file_count == 0:
-            seconds = None
-        else:
-            seconds = item.total_bytes / max(effective_rate, 1.0)
+        seconds = None if item.reason else duration(item.file_count, item.total_bytes, effective_rate)
         retimed.append(CourseEstimate(course=item.course, file_count=item.file_count,
                                       total_bytes=item.total_bytes, estimated_seconds=seconds,
                                       rate_measured=measured, reason=item.reason))
     return retimed
 
 
-def _smallest_in_scope_from(files_by_course: dict[int, list[CourseFile]],
-                            choices: SyncChoices) -> CourseFile | None:
-    """The smallest file the choices would sync, chosen from already-scanned files so no course
-    is read again. Only selected courses and only the files part count, so the probe stays in
-    the user's scope. Files with no known size are ignored (nothing to time)."""
+def _probe_file_from(files_by_course: dict[int, list[CourseFile]],
+                     choices: SyncChoices) -> CourseFile | None:
+    """The probe file (see probe_file) the choices would sync, chosen from already-scanned files
+    so no course is read again. Only selected courses and only the files part count, so the
+    probe stays in the user's scope."""
     if "files" not in choices.parts:
         return None
     chosen = set(choices.courses) if choices.courses is not None else None
-    smallest: CourseFile | None = None
-    for course_id, files in files_by_course.items():
-        if chosen is not None and course_id not in chosen:
-            continue
-        for file in files:
-            if file.size > 0 and (smallest is None or file.size < smallest.size):
-                smallest = file
-    return smallest
+    return probe_file(file for course_id, files in files_by_course.items()
+                      if chosen is None or course_id in chosen for file in files)
 
 
 def measure_rate_from(conn: SetupConnection, files_by_course: dict[int, list[CourseFile]],
                       choices: SyncChoices) -> float | None:
     """Measure download bytes/second from one already-discovered in-scope file, with no rescan.
 
-    Picks the smallest in-scope file from the cached scan, downloads it once and times it. The
+    Picks the probe file (largest up to PROBE_MAX_BYTES, #125) from the cached scan, downloads
+    it once and times it. The
     bytes are discarded; nothing outside the user's chosen courses and parts is fetched. Returns
     None when there is no in-scope file, the file is blocked or locked, or the download fails, in
     which case the caller falls back to the conservative rate. Get the user's consent first, as
     this performs one real download."""
-    file = _smallest_in_scope_from(files_by_course, choices)
+    file = _probe_file_from(files_by_course, choices)
     if file is None:
         return None
     started = _clock()

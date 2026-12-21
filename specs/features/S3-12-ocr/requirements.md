@@ -14,10 +14,11 @@ handwritten (team, 2026-12-05), so engines are judged on handwriting first. See
 the team, AGENTS.md section 3).
 
 **Engine choice:** decided by the team on 2026-12-06: one engine, the Xiaomi-OCR-0 model run on
-the CPU, on by default once OCR is installed. Accurate over fast: it read 87.5% of handwritten
+the CPU. Accurate over fast: it read 87.5% of handwritten
 words in the round-2 bake-off, against 59% for RapidOCR. This replaces the 2026-11-30 choice
 (Tesseract and RapidOCR side by side). See `bakeoff-2/notes.md`, `notes.md` and
-`docs/Reports/02_Design.md`.
+`docs/Reports/02_Design.md`. Since #130 (2026-12-20) OCR on sync is off unless the user turns it
+on (S3-12f); it was on by default once installed before.
 
 **Depends on:** S2-10 (the .md copy beside the original), S2-11 (the unreadable check, which
 this hooks into), S2-16 (FakeCanvas). **Provides:** OCR text in the .md copies and the search
@@ -33,7 +34,7 @@ index, which S3-07 export, S3-08 MCP and S3-13 semantic search read like any oth
 - The model is downloaded once, only by `bard ocr download`, never during a sync or a search
   (rule 6). The model's revision is pinned in `ocr.py`.
 - OCR is optional to install: `pip install .[ocr]`, then `bard ocr download`. Without them,
-  BARD works exactly as today.
+  BARD works exactly as today. Nothing installs or downloads OCR on its own (#130).
 - Tests use hand-made scans only, never real coursework (rule 7).
 
 ## S3-12a Choose the OCR engine (spike)
@@ -59,7 +60,7 @@ index, which S3-07 export, S3-08 MCP and S3-13 semantic search read like any oth
   the time-limit reason
 - A PDF page drawn for OCR is at most 3000 pixels on its long side, so a poster-sized page
   cannot use gigabytes of memory
-- A PDF with no text layer is OCR'd when an engine is available: its text goes in the .md copy
+- A PDF with no text layer is OCR'd when OCR is turned on (S3-12f) and an engine is available: its text goes in the .md copy
   beside the original (same name as S2-10, `<name>.pdf.md`) and into the search index, so a
   phrase that is only in the scan is found by search
 - The .md starts with one line saying the text was read from a scan with OCR and may contain
@@ -88,7 +89,7 @@ index, which S3-07 export, S3-08 MCP and S3-13 semantic search read like any oth
 - With no engine passed in (the default), the sync behaves exactly as S2-11: a scan is
   `unreadable` with the reason "no text found, probably a scan", word for word, so every
   existing S2-11 test passes unchanged
-- When OCR is not installed, or the model is not downloaded, a scan's reason is the S2-11 reason
+- When OCR is turned on (S3-12f) but not installed, or the model is not downloaded, a scan's reason is the S2-11 reason
   followed by how to turn OCR on ("no text found, probably a scan; OCR is not installed, see
   `pip install ".[ocr]"`, then `bard ocr download`", or "...; the OCR model is not downloaded
   yet, run `bard ocr download` once"). Finding OCR loads nothing: it checks the packages import
@@ -143,3 +144,28 @@ index, which S3-07 export, S3-08 MCP and S3-13 semantic search read like any oth
   each; there a missing model fails them (`BARD_REQUIRE_OCR=1`) instead of skipping
 - The public demo image (#99) builds its demo archive with OCR, and its smoke test finds a phrase
   that is only in a scanned demo file
+
+## S3-12f OCR is off unless the user turns it on (#130)
+
+OCR takes 20 to 45 s a page and about 4.5 GB of memory, so a sync reads scans only when the user
+asked for it, even on a computer that has OCR installed.
+
+### Acceptance criteria
+
+- A saved setting `ocr`, kept with the other sync choices in the config file, is off by default.
+  Anything other than `true` there means off
+- `bard ocr on` / `bard ocr off` change it and keep the token and other choices; `bard ocr status`
+  says which it is. Installing OCR never turns it on. Turning it on installs and downloads nothing: if the extra or the model is
+  missing, it says how to get them. Without a connection it saves nothing and says why
+- A sync runs OCR only when the setting is on and the engine is installed. With it off, the
+  engine is never looked for or called, even when installed
+- `bard sync --ocr` / `--no-ocr` override the setting for that one sync (also with `--quiet`, the
+  scheduled sync) and do not change it
+- The web page's Sync button follows the saved setting
+- With OCR off, a scan is `unreadable` (a mixed PDF: saved with "pages not read") with the S2-11
+  reason followed by "OCR is turned off, turn it on with `bard ocr on` (or `bard sync --ocr` for
+  one sync); not recommended on laptops: it is slow and keeps the CPU busy", and the coverage
+  report lists it. `bard ocr on` and the `--help` text say the same about laptops
+- A later sync with OCR on reads the scans (and images) skipped while it was off, even though the
+  files are unchanged, with no full re-sync and no new download; they are then searchable
+- Saving choices again (`bard setup`, the web Setup page) keeps the OCR setting

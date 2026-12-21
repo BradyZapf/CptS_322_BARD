@@ -1,0 +1,24 @@
+{% extends "base.html" %}
+{# #132 (S3-10 slice e): erase from the page, with the same checks as `bard erase`: an unsafe
+   folder is refused first, the user sees what will be deleted and types yes, and every outcome
+   but "nothing to erase" ends with the revoke-the-token reminder. #}
+{% block content %}
+<h1>Erase everything</h1>
+{% if result_lines %}<div class="{{ 'notice' if result_worked else 'status-reason' }}" role="status" id="erase-result">{% for line in result_lines %}<p>{{ line }}</p>{% endfor %}</div>
+{% elif refusal %}<div class="status-reason" role="alert"><p>{{ refusal }}</p><p>{{ revoke_hint }}</p></div>
+{% elif not preview %}<p>Nothing to erase.</p>
+{% else %}
+{% if problem %}<p class="status-reason" role="alert">Nothing was erased: type yes in the box to confirm.</p>{% endif %}
+{% if busy %}<p class="status-reason" role="alert">{{ busy }}</p>{% endif %}
+<pre class="erase-preview">{{ preview }}</pre>
+<p><strong>This cannot be undone.</strong> Canvas keeps all your coursework, so you can download it
+again later by connecting again.</p>
+<form method="post" action="{{ base }}/erase">
+  <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+  <p><label for="erase-confirm">Type <strong>yes</strong> to erase everything</label><br>
+    <input id="erase-confirm" name="confirm" type="text" autocomplete="off" required></p>
+  <button type="submit" class="danger"{% if busy %} disabled{% endif %}>Erase everything</button>
+</form>
+{% endif %}
+<p><a href="{{ base }}/setup">Back to Setup</a></p>
+{% endblock %}

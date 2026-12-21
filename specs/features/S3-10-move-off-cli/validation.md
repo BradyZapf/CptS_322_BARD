@@ -61,8 +61,29 @@ FakeCanvas; the scheduler lock lives in a throwaway home.
   `test_no_setup_response_contains_the_token`, `test_a_course_name_with_markup_is_shown_as_text`,
   `test_the_setup_script_writes_text_never_html`, `test_the_header_and_the_sync_page_link_to_setup`
 
-The Gherkin scenarios "Connect from the page" and "Erase from the page" belong to slices (b)
-and (e) and are not tested yet.
+- R4 connect, disconnect and erase (slices b and e, #132, `test_s3_10_web_connect.py`) ->
+  connect: `test_the_connect_page_explains_the_three_steps_and_links_to_canvas_token_page`,
+  `test_connecting_with_a_good_token_saves_it_and_shows_who_is_connected`,
+  `test_a_typed_address_without_https_is_accepted_and_saved_cleaned`,
+  `test_a_rejected_token_saves_nothing_says_so_and_is_not_sent_back`,
+  `test_canvas_out_of_reach_says_so_and_does_not_say_rejected`,
+  `test_a_canvas_error_does_not_crash_the_page_and_saves_nothing`,
+  `test_a_bad_address_is_refused_before_canvas_is_asked`, `test_a_failed_replace_keeps_the_old_token`,
+  `test_the_page_says_the_same_as_the_cli`, `test_connecting_is_refused_while_a_sync_runs`,
+  `test_the_token_is_never_logged`, `test_the_connect_script_builds_only_web_links_and_writes_no_html`;
+  disconnect: `test_disconnecting_removes_the_token_keeps_the_archive_and_reminds_to_revoke`,
+  `test_a_disconnect_that_cannot_remove_the_token_says_so`;
+  erase (Gherkin "Erase from the page"): `test_the_erase_page_shows_what_will_be_deleted_before_asking`,
+  `test_erase_without_typing_yes_erases_nothing`,
+  `test_erase_with_yes_removes_the_archive_and_the_token_and_reminds_to_revoke`,
+  `test_erase_refuses_an_unsafe_folder_and_removes_nothing`,
+  `test_an_erase_that_cannot_finish_says_it_is_not_complete`, `test_nothing_to_erase_says_so`,
+  `test_erase_waits_while_a_sync_runs`;
+  safe: `test_an_account_action_without_the_csrf_token_is_refused`,
+  `test_an_account_action_from_another_site_is_refused`,
+  `test_an_account_action_without_the_secret_is_refused`, `test_the_public_demo_has_no_connect_or_erase`,
+  `test_a_get_to_an_account_action_is_not_an_action`.
+  The shared connect code's error handling (#17) is in `test_s1_01_connect.py`.
 
 ## Tests that would fail if the feature broke
 
