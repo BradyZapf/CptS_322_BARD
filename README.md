@@ -1,6 +1,6 @@
 # CptS_322_BARD
 
-BARD (Canvas Assistant) downloads a student's Canvas coursework to their own computer so they can search it and point their own AI tool at it. Everything stays on the user's machine. BARD only reads from Canvas; it never writes to it.
+BARD (Canvas Assistant) downloads a student's Canvas coursework to their own computer so they can search it and point their own AI tool at it. The app itself only sends network requests to the student's own Canvas (plus model downloads the student or setup asks for); anything the student lets an AI tool read is sent to that AI's provider, which is their choice. BARD only reads from Canvas; it never writes to it.
 
 New here? See [GETTING_STARTED.md](GETTING_STARTED.md).
 

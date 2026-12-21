@@ -37,7 +37,7 @@ from this table, so add a row when you add either.
 
 | NFR | Checked by |
 |---|---|
-| NFR-01 Privacy | code review against mission.md rule 2; only `CanvasConnection` makes network calls; archive and config folders are owner-only (test_s2_e_archive_private) |
+| NFR-01 Privacy | code review against mission.md rule 2; only `CanvasConnection` and the model downloads (asked for by the user or setup) make network calls; archive and config folders are owner-only (test_s2_e_archive_private) |
 | NFR-02 Offline | search and upcoming work read only local files; the embedding model loads only from disk and is fetched only by `bard semantic download` (test_s3_13_semantic_search::test_loading_the_model_never_downloads_and_says_how_to_get_it); `load_courses()` rebuilds from disk so `bard due` works without re-syncing (test_s1_03a_load_courses) |
 | NFR-03 No re-download | test_s1_00_sync::test_unchanged_file_is_not_downloaded_twice; test_s2_c_file_work::test_a_second_sync_does_not_rewrite_the_md_of_a_file_that_has_not_changed |
 | NFR-04 Search < 1 s | test_s1_04_search::test_search_is_fast; with search by meaning on, test_s3_13_semantic_search::test_hybrid_search_over_five_thousand_passages_is_under_one_second |

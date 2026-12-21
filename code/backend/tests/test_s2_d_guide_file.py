@@ -220,3 +220,17 @@ def test_a_guide_that_cannot_be_written_does_not_undo_the_sync(archive, monkeypa
     assert not (archive / GUIDE).exists()
     assert any(f"Could not write {GUIDE}: read-only folder" in line
                and "Your coursework is saved" in line for line in lines)
+
+
+def test_user_facing_docs_do_not_promise_that_nothing_leaves_the_computer():
+    # mission rule 2: the app only talks to the user's Canvas (and model downloads), but what an
+    # AI reads goes to that AI's provider, so "nothing leaves" would be untrue (AGENTS.md says so)
+    from pathlib import Path
+
+    root = Path(__file__).resolve().parents[3]
+    pages = [root / "README.md", root / "GETTING_STARTED.md",
+             *(root / "code/frontend/src/bard_web/templates").glob("*.html")]
+    for page in pages:
+        text = " ".join(page.read_text(encoding="utf-8").lower().split())
+        for claim in ("nothing leaves", "everything stays on", "never leaves your"):
+            assert claim not in text, (page.name, claim)
