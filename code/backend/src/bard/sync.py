@@ -212,7 +212,7 @@ class SyncCoursework:
 
         # #59, NFR-01: the archive folder is owner-only (0700). If an older BARD left it
         # readable by others, tighten it and say so once before saving anything into it.
-        if secure_dir(self.archive):
+        if secure_dir(self.archive, strict=False):
             self.progress.message(f"Tightened {self.archive} so only you can read it.")
 
         # 1.1.2 verifyToken(): a rejected token stops the sync before anything is saved

@@ -60,7 +60,7 @@
   <dt>Downloads</dt><dd>{{ parts_text }} <a href="{{ base }}/setup/settings">change</a></dd>
   <dt>Read scanned files (OCR)</dt><dd>{{ ocr_now }}{% if ocr_now == "on" %} (adds about 20 to 45 seconds per scanned page){% endif %} <a href="{{ base }}/setup/settings">change</a></dd>
   <dt>Automatic sync</dt><dd>{{ schedule_now }} <a href="{{ base }}/setup/settings">change</a></dd>
-  <dt>Saving to</dt><dd><code class="folder-path">{{ storage }}</code></dd>
+  <dt>Saving to</dt><dd><code class="folder-path">{{ storage }}</code> <a href="{{ base }}/setup/folder">change</a></dd>
 </dl>
 {% include "_meaning_line.html" %}
 <form class="sync-form" method="post" action="{{ base }}/sync">

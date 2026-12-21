@@ -61,10 +61,15 @@ coursework; to delete that too, use **Erase** on BARD's Setup page first.
 ## First time: set it up in your browser
 
 Click the **BARD** shortcut. BARD has no window of its own: after a few seconds your web browser
-opens BARD's page, and the first time it walks you through five short steps. You can come back to any step later from the **Setup** tab.
+opens BARD's page, and the first time it walks you through six short steps. You can
+come back to any step later from the **Setup** tab.
 
-1. **Welcome.** What BARD saves and where (a folder called `BARD` in your home folder).
-2. **Connect.** Paste your school's Canvas address: open Canvas in another tab and copy any
+1. **Welcome.** What BARD saves and what you need.
+2. **Folder.** Where to save your coursework. Keep the suggested `BARD` folder in your home
+   folder, or click **Choose folder** for another place, like a different drive. Already have a
+   BARD folder? Choose it, and nothing downloads again. **Keep the folder where it is**
+   afterwards: if you move or rename it, BARD can't find your coursework and asks where it went.
+3. **Connect.** Paste your school's Canvas address: open Canvas in another tab and copy any
    link from the top of the browser (BARD keeps only the first part). Click
    **Get my access key**: it opens your Canvas settings in a new tab. There, under
    **Approved Integrations**, click **+ New Access Token**, give it a name like "BARD", pick an
@@ -75,20 +80,20 @@ opens BARD's page, and the first time it walks you through five short steps. You
    downloads a small search helper in the background and says so on the page (see
    [Search by meaning](#search-by-meaning)). No **+ New Access Token** button? Your school has
    turned access keys off for students, and BARD cannot connect.
-3. **Terms.** BARD scans your courses once and lists every term (Fall, Spring, Summer, Winter)
+4. **Terms.** BARD scans your courses once and lists every term (Fall, Spring, Summer, Winter)
    with how many courses and how much there is to download. Your current term is ticked. Tick
    past terms too if you want them; downloading old terms is a one-time job. Open a term to
    untick single courses (ticking anything switches to "Only the terms and courses I tick").
    The scan is saved, so you only do this once (use **Rescan** if your courses change).
    **Save and continue** saves your choices and moves on.
-4. **Settings.** Choose what to download, whether BARD syncs by itself (every day or every Monday, at 8 AM), and
+5. **Settings.** Choose what to download, whether BARD syncs by itself (every day or every Monday, at 8 AM), and
    OCR. One **Save** button saves the whole page and stays there; **Save and continue** moves
    on. **Reading scanned files (OCR)** is optional and experimental. The installed app cannot
    do it yet, and says so. A Python install has a **Download** button (about 1.7 GB, with
    progress and time left) and a separate on/off box, off by default. See
    [Reading scanned files (OCR)](#reading-scanned-files-ocr). A quiet line at the bottom says
    whether search by meaning is ready.
-5. **First sync.** BARD shows a summary, including the folder it saves to. Click
+6. **First sync.** BARD shows a summary, including the folder it saves to. Click
    **Start sync** and watch the progress bar. When it finishes, the page stays put and shows
    **Setup complete**: where everything was saved, what each course got, anything it could not
    get, and **Open folder** / **See my courses** buttons.
@@ -185,8 +190,8 @@ a terminal:
 - BARD uses your personal Canvas access token and the official Canvas API, and only ever
   **reads** (GET requests). It follows every page of results, retries when Canvas is busy,
   and fetches files linked from the Files tab, modules, and inside assignment and page text.
-- Everything is saved as plain files in `~/BARD/<course>/` (Markdown text plus the original
-  files). A later sync downloads only what changed.
+- Everything is saved as plain files in `~/BARD/<course>/` (or the folder you chose): Markdown
+  text plus the original files. A later sync downloads only what changed.
 - Search reads those saved files and shows the real passage with where it came from. BARD has
   no AI inside it; it never writes text for you.
 - The web page runs only on your computer (`127.0.0.1`), behind a secret address, so other

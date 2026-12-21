@@ -249,5 +249,6 @@ def test_the_launcher_and_the_cli_use_the_same_defaults():
 
     from bard.user import User
     assert "User()" in inspect.getsource(launcher.main) and "User()" in inspect.getsource(cli.main)
+    # nothing given means: BARD_HOME, else the folder chosen in setup (#132), else ~/BARD
     defaults = inspect.signature(User).parameters
-    assert defaults["storage_path"].default is not None and defaults["config_file"].default is not None
+    assert defaults["storage_path"].default is None and defaults["config_file"].default is not None

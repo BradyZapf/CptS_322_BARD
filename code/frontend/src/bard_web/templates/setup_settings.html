@@ -12,6 +12,11 @@
 {% if note %}<p class="notice" role="status">{{ note }}</p>{% endif %}
 {% if problem %}<p class="status-reason" role="alert">{{ problem }}</p>{% endif %}
 
+<section class="setup-section" aria-labelledby="setup-folder-h">
+  <h2 id="setup-folder-h">Where your coursework is saved</h2>
+  <p><code class="folder-path">{{ storage }}</code> <a href="{{ base }}/setup/folder">Change folder</a></p>
+</section>
+
 <form id="settings-form" class="setup-choices" method="post" action="{{ base }}/setup/settings">
   <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
 

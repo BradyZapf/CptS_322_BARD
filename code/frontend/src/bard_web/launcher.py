@@ -145,11 +145,27 @@ def launch(user: User, open_browser: Callable[[str], object] = webbrowser.open,
         on_server(server)
     mine = {"port": 0, "pid": os.getpid(), "secret": server.secret,
             "home": str(user.storage_path.resolve())}
+    address = address_file(user)
+
+    def write_files() -> None:
+        write_state(path, mine)
+        write_state(address, {"port": mine["port"], "secret": server.secret})
+
+    def folder_changed() -> None:
+        """#132: both files are named after the archive folder. After it changed on the page,
+        the next click on the shortcut must find this same page, at the same address."""
+        nonlocal path, address
+        if read_state(path) == mine:
+            path.unlink(missing_ok=True)
+        address.unlink(missing_ok=True)
+        path, address = state_file(user), address_file(user)
+        mine["home"] = str(user.storage_path.resolve())
+        write_files()
+    server.on_folder_change = folder_changed
 
     def ready() -> None:
         mine["port"] = server.port
-        write_state(path, mine)
-        write_state(address_file(user), {"port": server.port, "secret": server.secret})
+        write_files()
 
         def open_when_up() -> None:
             if wait_until_running(mine, user.storage_path):
