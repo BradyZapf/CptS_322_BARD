@@ -73,10 +73,16 @@ def _post(server: WebServer, client, action: str, data: dict | None = None, **ex
     return client.post(f"/{server.secret}/setup/{action}", data=form, **extra)
 
 
-def _page(server: WebServer, client, query: str = "") -> str:
-    resp = client.get(f"/{server.secret}/setup{query}")
+def _page(server: WebServer, client, query: str = "", step: str = "terms") -> str:
+    """A step of the setup wizard (#132): the scan and the courses are the Terms step."""
+    resp = client.get(f"/{server.secret}/setup/{step}{query}")
     assert resp.status_code == 200
     return resp.data.decode()
+
+
+def _settings(server: WebServer, client, query: str = "") -> str:
+    """The Settings step (#132): the parts to download and automatic sync."""
+    return _page(server, client, query, step="settings")
 
 
 def _canvas(fc: FakeCanvas) -> None:
@@ -123,7 +129,7 @@ def test_scanning_lists_every_term_with_each_courses_file_count(user):
         server, client = _server(user)
         resp = _post(server, client, "scan")
         assert resp.status_code == 303
-        assert resp.headers["Location"].endswith(f"/{server.secret}/setup?done=scan")
+        assert resp.headers["Location"].endswith(f"/{server.secret}/setup/terms?done=scan")
         assert server.setup_job.wait(WAIT)
 
     status = client.get(f"/{server.secret}/setup/status").get_json()
@@ -133,9 +139,9 @@ def test_scanning_lists_every_term_with_each_courses_file_count(user):
                       "FAKE-303": (0, False, "2026 Spring")}
     page = _page(server, client, "?done=scan")
     assert "Scan started." in page
-    assert "<h3>2026 Fall</h3>" in page and "<h3>2026 Spring</h3>" in page
+    assert "> 2026 Fall</label>" in page and "> 2026 Spring</label>" in page
     assert '<form id="setup-choices"' in page
-    assert page.count('<span class="tag">Current</span>') == 2
+    assert page.count('<span class="tag">Current</span>') == 3  # two courses and their term
 
 
 def test_courses_appear_while_the_scan_is_still_running(user):
@@ -160,7 +166,7 @@ def test_courses_appear_while_the_scan_is_still_running(user):
             first = client.get(f"/{server.secret}/setup/status").get_json()
         assert first["state"] == "running" and [r["code"] for r in first["courses"]] == ["A-1"]
         page = _page(server, client)
-        assert "Scanning&#8230; 1 of 3 courses so far." in page  # 3 listed by Canvas
+        assert "Looking at your courses&#8230; 1 of 3 so far." in page  # 3 listed by Canvas
         assert "<li>A-1: 4 files, 2.5 MB</li>" in page  # shown without JavaScript too
         assert '<form id="setup-choices"' not in page  # nothing to choose until it ends
         released.set()
@@ -200,7 +206,7 @@ def test_not_connected_disables_the_scan_and_says_how_to_connect(user):
     page = _page(server, client)
     assert "Not connected to Canvas yet." in page and f'href="/{server.secret}/setup/connect"' in page
     assert "python -m bard connect" not in page  # #132: the page, not the terminal
-    assert '<button type="submit" disabled>Scan my courses</button>' in page
+    assert '<button type="submit" class="primary" disabled>Scan my courses</button>' in page
     _post(server, client, "scan")  # a forged press still cannot scan
     assert server.setup_job.wait(WAIT)
     assert server.setup_job.snapshot()["message"] == NOT_CONNECTED
@@ -253,9 +259,12 @@ def test_saving_chosen_courses_and_parts_writes_them_and_keeps_the_token(user):
     with FakeCanvas() as fc:
         server, client = _scanned(fc, user)
     before = _config(user)
-    resp = _post(server, client, "save", {"scope": "chosen", "course": ["1001", "1003"],
-                                          "part": ["pages", "files"]})
-    assert resp.status_code == 303 and resp.headers["Location"].endswith("?done=saved")
+    # #132: courses are the Terms step, the parts the Settings step; each keeps the other
+    resp = _post(server, client, "save", {"scope": "chosen", "course": ["1001", "1003"]})
+    assert resp.status_code == 303 and resp.headers["Location"].endswith("/setup/settings?done=saved")
+    assert _config(user)["choices"]["courses"] == [1001, 1003]
+    resp = _post(server, client, "parts", {"part": ["pages", "files"]})
+    assert resp.status_code == 303 and resp.headers["Location"].endswith("/setup/first-sync?done=saved")
     after = _config(user)
     assert (after["url"], after["token"]) == (before["url"], before["token"])
     assert after["choices"] == {"courses": [1001, 1003], "parts": ["files", "pages"],
@@ -263,41 +272,41 @@ def test_saving_chosen_courses_and_parts_writes_them_and_keeps_the_token(user):
     page = _page(server, client, "?done=saved")
     assert "Choices saved." in page
     assert 'id="scope-chosen" type="radio" name="scope" value="chosen" checked' in page
-    assert 'value="1001" checked' in page and 'value="1003" checked' in page
-    assert 'value="1002">' in page  # not ticked
-    assert 'id="part-files" type="checkbox" name="part" value="files" checked' in page
-    assert 'value="assignments">' in page  # not ticked
+    assert 'value="1001" data-term="1" checked' in page and 'value="1003" data-term="2" checked' in page
+    assert 'value="1002" data-term="1">' in page  # not ticked
+    settings = _settings(server, client, "?done=saved")
+    assert 'id="part-files" type="checkbox" name="part" value="files" checked' in settings
+    assert 'value="assignments">' in settings  # not ticked
 
 
 def test_all_current_courses_saves_the_default_that_follows_new_terms(user):
     with FakeCanvas() as fc:
         server, client = _scanned(fc, user)
-    _post(server, client, "save", {"scope": "all", "course": ["1003"], "part": ["pages"]})
+    _post(server, client, "save", {"scope": "all", "course": ["1003"]})
     assert _config(user)["choices"]["courses"] is None
     assert user.load_choices().courses is None
     page = _page(server, client)
     # The current courses are ticked, ready if the user switches to choosing them one by one.
-    assert 'value="1001" checked' in page and 'value="1002" checked' in page
-    assert 'value="1003">' in page
+    assert 'value="1001" data-term="1" checked' in page and 'value="1002" data-term="1" checked' in page
+    assert 'value="1003" data-term="2">' in page
 
 
-@pytest.mark.parametrize("form, problem, message", [
-    ({"scope": "chosen", "course": ["999999"], "part": ["pages"]}, "no-courses",
+@pytest.mark.parametrize("action, form, problem, message", [
+    ("save", {"scope": "chosen", "course": ["999999"]}, "no-courses", "Tick at least one course"),
+    ("save", {"scope": "chosen", "course": ["../1001", "1001; drop"]}, "no-courses",
      "Tick at least one course"),
-    ({"scope": "chosen", "course": ["../1001", "1001; drop"], "part": ["pages"]}, "no-courses",
-     "Tick at least one course"),
-    ({"scope": "chosen", "course": ["1001"], "part": ["grades", ""]}, "no-parts",
-     "Tick at least one kind of coursework"),
-    ({"scope": "all"}, "no-parts", "Tick at least one kind of coursework"),
+    ("parts", {"part": ["grades", ""]}, "no-parts", "Tick at least one kind of coursework"),
+    ("parts", {}, "no-parts", "Tick at least one kind of coursework"),
 ])
-def test_a_choice_that_cannot_be_saved_saves_nothing_and_says_why(user, form, problem, message):
+def test_a_choice_that_cannot_be_saved_saves_nothing_and_says_why(user, action, form, problem, message):
     with FakeCanvas() as fc:
         server, client = _scanned(fc, user)
     before = user.config_file.read_text()
-    resp = _post(server, client, "save", form)
-    assert resp.headers["Location"].endswith(f"?problem={problem}")
+    resp = _post(server, client, action, form)
+    step = "terms" if action == "save" else "settings"
+    assert resp.headers["Location"].endswith(f"/setup/{step}?problem={problem}")
     assert user.config_file.read_text() == before
-    page = _page(server, client, f"?problem={problem}")
+    page = _page(server, client, f"?problem={problem}", step=step)
     assert message in page and "Nothing was saved." in page
 
 
@@ -341,7 +350,8 @@ def test_the_next_sync_uses_the_choices_saved_on_the_page(user):
     # The point of setup: a sync started from the page afterwards reads only what was chosen.
     with FakeCanvas() as fc:
         server, client = _scanned(fc, user)
-        _post(server, client, "save", {"scope": "chosen", "course": ["1001"], "part": ["pages"]})
+        _post(server, client, "save", {"scope": "chosen", "course": ["1001"]})
+        _post(server, client, "parts", {"part": ["pages"]})
         client.post(f"/{server.secret}/sync", data={"csrf_token": server.csrf_token})
         assert server.sync_job.wait(WAIT)
     archive = user.storage_path
@@ -408,11 +418,11 @@ def test_size_and_time_read_like_a_person_would_say_them():
 def test_turning_automatic_sync_on_and_off_from_the_page(user, scheduler):
     _connect(user)
     server, client = _server(user)
-    assert "Now: <strong id=\"schedule-now\">off</strong>" in _page(server, client)
+    assert "Now: <strong id=\"schedule-now\">off</strong>" in _settings(server, client)
     resp = _post(server, client, "schedule", {"every": "daily"})
     assert resp.status_code == 303 and resp.headers["Location"].endswith("?done=schedule")
     assert scheduler == ["daily"] and _config(user)["choices"]["schedule"] == "daily"
-    page = _page(server, client, "?done=schedule")
+    page = _settings(server, client, "?done=schedule")
     assert '<strong id="schedule-now">daily</strong>' in page
     assert '<option value="daily" selected>' in page
     _post(server, client, "schedule", {"every": "off"})
@@ -423,7 +433,7 @@ def test_the_page_and_the_cli_say_the_same_about_the_schedule(user, scheduler, c
     # One function for both (cli.change_schedule): the page shows the line the CLI prints.
     server, client = _server(user)
     _post(server, client, "schedule", {"every": "weekly"})  # not connected
-    page = _page(server, client, "?done=schedule")
+    page = _settings(server, client, "?done=schedule")
     assert cli.set_schedule(user, "weekly") == 1
     printed = capsys.readouterr().out.strip()
     assert printed == "Not connected yet. Run: python -m bard connect"
@@ -439,7 +449,7 @@ def test_a_scheduler_failure_is_shown_and_nothing_is_recorded(user, scheduler, m
     _connect(user)
     server, client = _server(user)
     _post(server, client, "schedule", {"every": "daily"})
-    page = _page(server, client, "?done=schedule")
+    page = _settings(server, client, "?done=schedule")
     assert "Could not change the sync schedule: schtasks said no" in page
     assert user.load_choices().schedule == "off"
 
@@ -454,8 +464,8 @@ def test_the_schedule_message_shows_only_right_after_a_change(user, scheduler):
     _connect(user)
     server, client = _server(user)
     _post(server, client, "schedule", {"every": "daily"})
-    assert '<p class="notice" role="status">daily</p>' in _page(server, client, "?done=schedule")
-    assert '<p class="notice" role="status">daily</p>' not in _page(server, client)
+    assert '<p class="notice" role="status">daily</p>' in _settings(server, client, "?done=schedule")
+    assert '<p class="notice" role="status">daily</p>' not in _settings(server, client)
 
 
 # ------------------------------------------------------------------ R1 the setup actions stay safe
@@ -530,7 +540,7 @@ def test_a_course_name_with_markup_is_shown_as_text(user):
         assert server.setup_job.wait(WAIT)
     page = _page(server, client)
     assert "&lt;b&gt;Bold&lt;/b&gt; &amp; co" in page and "&lt;i&gt;X&lt;/i&gt;" in page
-    assert "<h3>&lt;T&gt;</h3>" in page
+    assert "> &lt;T&gt;</label>" in page
     assert "<b>Bold" not in page and "<i>X" not in page
 
 
@@ -546,7 +556,7 @@ def test_the_setup_script_writes_text_never_html(user):
 
 def test_the_header_and_the_sync_page_link_to_setup(user):
     server, client = _server(user)
-    courses = client.get(f"/{server.secret}/").data.decode()
+    courses = client.get(f"/{server.secret}/due").data.decode()  # "/" opens the wizard (#132)
     assert f'<a href="/{server.secret}/setup"' in courses
     sync = client.get(f"/{server.secret}/sync").data.decode()
     assert f'you chose in <a href="/{server.secret}/setup">Setup</a>.' in sync

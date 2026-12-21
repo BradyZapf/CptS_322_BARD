@@ -84,6 +84,26 @@ FakeCanvas; the scheduler lock lives in a throwaway home.
   `test_an_account_action_without_the_secret_is_refused`, `test_the_public_demo_has_no_connect_or_erase`,
   `test_a_get_to_an_account_action_is_not_an_action`.
   The shared connect code's error handling (#17) is in `test_s1_01_connect.py`.
+- R5 the setup wizard (#132, `test_s3_10_web_wizard.py`) -> first visit:
+  `test_the_first_visit_opens_the_wizard`, `test_a_connected_user_gets_the_course_list`,
+  `test_someone_who_disconnected_keeps_their_course_list`, `test_the_public_demo_never_opens_the_wizard`;
+  steps: `test_every_step_lists_all_steps_and_marks_where_you_are`,
+  `test_the_welcome_step_says_what_bard_saves_and_that_it_stays_here`,
+  `test_the_setup_tab_shows_each_step_and_what_is_set_now`;
+  scan once: `test_connecting_starts_the_course_scan_and_lands_on_terms`,
+  `test_the_scan_is_saved_and_a_restarted_page_shows_it_without_scanning_again`,
+  `test_connecting_again_with_a_saved_scan_does_not_scan_again`, `test_rescan_replaces_the_saved_scan`,
+  `test_the_saved_scan_is_private_has_no_token_and_is_not_a_course`, `test_erase_removes_the_saved_scan`,
+  `test_a_damaged_saved_scan_is_as_if_there_was_none` (3 cases);
+  terms: `test_terms_are_listed_newest_first_with_their_course_count_and_size` (a "2026 Winter"
+  term), `test_term_order_reads_year_and_season`, `test_the_terms_script_ticks_a_whole_term_and_writes_no_html`;
+  settings and first sync: `test_settings_saves_the_parts_and_keeps_the_courses_and_schedule`,
+  `test_first_sync_shows_a_summary_then_syncs_and_leads_to_the_course_list`,
+  `test_a_sync_from_the_sync_tab_still_goes_to_the_sync_tab`,
+  `test_the_sync_script_opens_the_courses_only_where_asked`, `test_no_wizard_page_contains_the_token`;
+  past-term courses: `test_a_chosen_course_from_a_past_term_is_synced` (test_s3_14_setup.py).
+- Demo, by hand: `deploy/demo_first_setup.py` runs the page against the fake Canvas in a
+  throwaway home that starts not connected.
 
 ## Tests that would fail if the feature broke
 

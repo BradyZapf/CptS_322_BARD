@@ -45,6 +45,8 @@ current without repeated setup or unnecessary downloads.
 ### R2: Saved choices and selected sync
 
 - `SyncChoices.courses=None` means all active courses, exactly as sync behaved before S3-14.
+  Chosen course ids are looked up among all of Canvas's courses, so a course chosen from a past
+  term is synced (#132); a chosen course Canvas no longer has is reported as missed.
   `parts` defaults to assignments, pages, files, announcements, discussions, and submissions.
 - Choices are stored in the existing atomic, owner-only `config.json` without changing its URL
   or token. A config from before S3-14, with no `choices` object, loads the same defaults.

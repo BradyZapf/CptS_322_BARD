@@ -222,7 +222,23 @@ def test_selected_sync_skips_unchosen_courses_and_reports_a_missing_choice(archi
 
     assert conn.item_calls == [(1, set())]
     assert [course.course_id for course in report.courses] == [1]
-    assert report.missed == [("course 99", "chosen course is not active or is no longer available in Canvas")]
+    assert report.missed == [("course 99", "chosen course is no longer available in Canvas")]
+
+
+def test_a_chosen_course_from_a_past_term_is_synced(archive):
+    # #132: setup lists every term, so a course ticked from last term must really be synced,
+    # not reported as "not active". All-current-courses (None) still means only current ones.
+    with FakeCanvas() as fc:
+        old = fc.course(1, term="2025 Fall", active=False)
+        old.page("Old syllabus")
+        fc.course(2, term="2026 Spring").page("Welcome")
+        chosen = SyncCoursework(fc.connection(), archive / "chosen",
+                                choices=setup.SyncChoices(courses=[1001])).sync()
+        current = SyncCoursework(fc.connection(), archive / "current",
+                                 choices=setup.SyncChoices(courses=None)).sync()
+    assert [c.code for c in chosen.courses] == ["FAKE-101"] and chosen.missed == []
+    assert (archive / "chosen" / "FAKE-101" / "pages").is_dir()
+    assert [c.code for c in current.courses] == ["FAKE-202"]
 
 
 def test_a_part_that_is_not_chosen_is_never_requested_from_canvas():

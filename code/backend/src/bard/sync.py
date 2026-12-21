@@ -219,23 +219,28 @@ class SyncCoursework:
             report.record_missed("everything", TOKEN_REJECTED)
             return report
 
-        # 1.1.3 getCourses(term), 1.1.3.1 createCourse
+        # 1.1.3 getCourses(term), 1.1.3.1 createCourse. #132: courses chosen one by one in
+        # setup may be from past terms (setup lists every term), so they are looked up among
+        # all of Canvas's courses, not only the current ones.
+        selected_ids = self.choices.courses
         try:
-            courses = self.connection.get_courses(term)
+            if selected_ids is not None and term is None:
+                courses = self.connection.get_courses(all_terms=True)
+            else:
+                courses = self.connection.get_courses(term)
         except (TokenRejected, NotAvailable) as e:
             report.record_missed("course list", getattr(e, "reason", TOKEN_REJECTED))
             return report
         except CanvasUnreachable as e:  # still failing after every retry
             report.record_missed("course list", str(e))
             return report
-        selected_ids = self.choices.courses
         if selected_ids is not None:
             available_ids = {course.course_id for course in courses}
             for course_id in selected_ids:
                 if course_id not in available_ids:
                     report.record_missed(
                         f"course {course_id}",
-                        "chosen course is not active or is no longer available in Canvas",
+                        "chosen course is no longer available in Canvas",
                     )
             courses = [course for course in courses if course.course_id in selected_ids]
         report.courses = courses

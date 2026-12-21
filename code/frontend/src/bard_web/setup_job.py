@@ -1,4 +1,4 @@
-"""The course scan for first-run setup, run in the background (S3-10, slice f).
+"""The course scan for first-run setup, run in the background (S3-10, slice f; #132).
 
 Setup has to look at every course before the user can choose: `setup.scan_courses` finds each
 course's files the way a sync does (several requests per course, no downloads), so it takes as
@@ -10,18 +10,32 @@ All Canvas work goes through the S3-14 functions: `available_courses`, `scan_cou
 `total_for`. Nothing here reads or keeps the token: `User.load_connection` builds the
 connection, and only CanvasConnection holds the token (NFR-06). The scan only reads: no file
 is downloaded (the optional one-file speed probe is not offered on the page yet).
+
+#132: the scan's result is saved (SCAN_FILE in the archive folder) and loaded when the page
+starts, so the user scans once and every later visit shows the same terms and courses, with a
+Rescan button. It holds course names, codes, terms and counts (never the token), sits in the
+archive folder so `erase` removes it with the coursework, and is owner-only like the archive.
 """
 
 from __future__ import annotations
 
+import json
+import os
+import re
+import tempfile
 import threading
 from collections.abc import Callable
-from dataclasses import dataclass
+from dataclasses import dataclass, fields
+from datetime import datetime, timezone
+from pathlib import Path
 
 from bard import setup
 from bard.canvas_connection import CanvasUnreachable, NotAvailable, TokenRejected
-from bard.models import CourseEstimate
-from bard.user import User
+from bard.models import Course, CourseEstimate
+from bard.user import User, secure_dir
+
+SCAN_FILE = ".setup-scan.json"  # in the archive folder; a file, so no course list shows it
+_SCAN_VERSION = 1
 
 # What the page says when Canvas no longer accepts the saved token (#132: the page's own fix,
 # not the CLI's `bard connect --replace`).
@@ -75,9 +89,34 @@ class CourseRow:
     size: str
     time: str
     reason: str  # why the estimate is unknown; "" when it is known
+    seconds: float | None = None  # the rough duration behind `time`, kept for the saved scan
 
     def as_dict(self) -> dict[str, object]:
         return dict(self.__dict__)
+
+    def estimate(self) -> CourseEstimate:
+        """This row back as S3-14's CourseEstimate, so total_for works on a loaded scan."""
+        course = Course(course_id=self.course_id, course_name=self.name, code=self.code,
+                        term="" if self.term == "No term" else self.term)
+        return CourseEstimate(course=course, file_count=self.file_count,
+                              total_bytes=self.total_bytes, estimated_seconds=self.seconds,
+                              reason=self.reason)
+
+
+_SEASONS = {"winter": 0, "spring": 1, "summer": 2, "fall": 3, "autumn": 3}
+
+
+def term_order(term: str) -> tuple[int, int]:
+    """#132. A sort key that puts the newest term first: the year and season in a name like
+    "2026 Fall", "Spring 2025" or "2026 Winter". A name without a year sorts after every dated
+    term (its scan order is kept by a stable sort); "No term" goes last."""
+    if term == "No term":
+        return (2, 0)
+    year = re.search(r"(?<!\d)(19|20)\d{2}(?!\d)", term)
+    if year is None:
+        return (1, 0)
+    season = next((rank for word, rank in _SEASONS.items() if word in term.lower()), 0)
+    return (0, -(int(year.group()) * 10 + season))
 
 
 def _row(estimate: CourseEstimate, current: set[int]) -> CourseRow:
@@ -87,7 +126,7 @@ def _row(estimate: CourseEstimate, current: set[int]) -> CourseRow:
                      term=course.term or "No term", current=course.course_id in current,
                      file_count=estimate.file_count, total_bytes=estimate.total_bytes,
                      size=size_text(estimate.total_bytes), time=time_text(estimate.estimated_seconds),
-                     reason=estimate.reason)
+                     reason=estimate.reason, seconds=estimate.estimated_seconds)
 
 
 class SetupJob:
@@ -105,6 +144,53 @@ class SetupJob:
         self.estimates: list[CourseEstimate] = []
         self.rows: list[CourseRow] = []
         self._current: set[int] = set()
+        self.scanned_at: datetime | None = None  # when the shown scan finished
+        self._load()
+
+    @property
+    def scan_file(self) -> Path:
+        return self.user.storage_path / SCAN_FILE
+
+    def _load(self) -> None:
+        """The last finished scan, saved by an earlier page (#132). A missing, old or damaged
+        file leaves the page as if it never scanned."""
+        try:
+            saved = json.loads(self.scan_file.read_text(encoding="utf-8"))
+            if saved.get("version") != _SCAN_VERSION:
+                return
+            names = {f.name for f in fields(CourseRow)}
+            rows = [CourseRow(**{k: v for k, v in row.items() if k in names}) for row in saved["rows"]]
+            current = {int(i) for i in saved["current"]}
+            when = datetime.fromisoformat(saved["scanned_at"])
+        except (OSError, ValueError, KeyError, TypeError, AttributeError):
+            return
+        self.rows, self._current, self.scanned_at = rows, current, when
+        self.estimates = [row.estimate() for row in rows]
+        self.course_count, self.state = len(rows), DONE
+
+    def _save(self) -> None:
+        """Write the finished scan beside the coursework, owner-only, swapped in whole."""
+        folder = self.user.storage_path
+        try:
+            secure_dir(folder)
+            payload = json.dumps({"version": _SCAN_VERSION, "rows": [r.as_dict() for r in self.rows],
+                                  "current": sorted(self._current),
+                                  "scanned_at": (self.scanned_at or datetime.now(timezone.utc)).isoformat()})
+            fd, tmp = tempfile.mkstemp(dir=folder, prefix=".setup-scan-", suffix=".tmp")
+            try:
+                with open(fd, "w", encoding="utf-8") as f:
+                    f.write(payload)
+                os.replace(tmp, self.scan_file)
+            except BaseException:
+                Path(tmp).unlink(missing_ok=True)
+                raise
+        except OSError:
+            pass  # not saved: this page still shows it; the next start asks for a scan again
+
+    def current_ids(self) -> set[int]:
+        """The ids of the courses Canvas calls current, from the last scan."""
+        with self._guard:
+            return set(self._current)
 
     def start(self) -> str:
         """Start a scan unless one is running. Returns STARTED or ALREADY_RUNNING."""
@@ -113,6 +199,7 @@ class SetupJob:
                 return ALREADY_RUNNING
             self.state, self.message, self.course_count = RUNNING, "", 0
             self.estimates, self.rows, self._current = [], [], set()
+            self.scanned_at = None
             self._thread = threading.Thread(target=self._work, name="bard-web-setup-scan",
                                             daemon=True)
             self._thread.start()
@@ -125,6 +212,11 @@ class SetupJob:
                 return
             self.state, self.message, self.course_count = IDLE, "", 0
             self.estimates, self.rows, self._current = [], [], set()
+            self.scanned_at = None
+        try:
+            self.scan_file.unlink(missing_ok=True)
+        except OSError:
+            pass
 
     def wait(self, timeout: float | None = None) -> bool:
         """Block until the running scan ends (for tests). True if it ended."""
@@ -183,3 +275,7 @@ class SetupJob:
     def _finish(self, state: str, message: str) -> None:
         with self._guard:
             self.state, self.message = state, message
+            if state == DONE:
+                self.scanned_at = datetime.now(timezone.utc)
+        if state == DONE:
+            self._save()

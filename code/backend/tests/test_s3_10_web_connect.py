@@ -80,7 +80,7 @@ def test_connecting_with_a_good_token_saves_it_and_shows_who_is_connected(user):
         server, client = _server(user)
         resp = _connect(server, client)
     assert resp.status_code == 303
-    assert resp.headers["Location"].endswith("/setup/connect?done=connected")
+    assert resp.headers["Location"].endswith("/setup/terms?done=connected")  # the next step
     assert TOKEN not in resp.headers["Location"]
     assert json.loads(user.config_file.read_text())["token"] == TOKEN
     page = _get(server, client, "setup/connect")

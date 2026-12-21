@@ -124,14 +124,41 @@ The issue suggests splitting the story. Each slice is one pull request on top of
 - Connect, disconnect and erase wait while a sync or a scan runs. They follow R1 (CSRF, Origin,
   secret) and do not exist on the public demo (404).
 
+### R5: First-time setup as a wizard (#132)
+
+- The Setup tab lists five steps, each with what is set now, and every step can be opened again
+  at any time: **Welcome** (what BARD saves, where, and that everything stays on this computer),
+  **Connect** (R4), **Terms**, **Settings**, **First sync**. Every step page shows the steps
+  with the current one marked, and Back / Next links.
+- The first visit to the course list on the user's own page, when not connected and nothing is
+  downloaded yet, opens the wizard's Welcome step. A user who disconnected but has an archive
+  keeps the course list; the public demo never redirects.
+- Connecting starts the course scan when none is saved, and lands on Terms.
+- Terms: the scan (R3) is **saved** in the archive folder (`.setup-scan.json`, owner-only, no
+  token) and loaded when the page starts, so the user scans once; later visits, even after a
+  restart, show the saved terms and courses with when they were scanned and a Rescan button,
+  and courses can be chosen and totalled from the saved scan. A missing or damaged file is
+  treated as no scan. Erase removes it.
+- Terms are listed newest first, read from names like "2026 Fall", "Spring 2026" or "2026
+  Winter" (Winter, Spring, Summer, Fall/Autumn within a year); a name without a year comes after
+  the dated ones and "No term" last. Each term shows its course count, files and size, is marked
+  Current when it has current courses, and has a box that ticks or unticks all its courses
+  (script; without it, tick courses one by one); the courses are behind "Show the courses".
+- Save on Terms saves only the courses (`/setup/save`); Settings saves only the parts
+  (`/setup/parts`) and the schedule. Each keeps the rest of the saved choices.
+- First sync: a summary (Canvas account, courses with the running total, parts, automatic sync)
+  with links back to each step, Start sync (the same job as the Sync tab), live progress, and
+  when it finishes the page opens the course list (without a script, a link appears).
+- A course chosen one by one from a past term is really synced: with chosen courses, sync looks
+  them up among all of Canvas's courses (S3-14 change). "All my current courses" is unchanged.
+
 ## Known limits of this slice
 
 - The page does not start on its own or open the browser yet (slice a).
 - Setup's one-file speed probe (S3-14 `measure_rate_from`) is not on the page: it downloads a
   real file and needs the user's consent, so the page's times use S3-14's rough 1 MB/s rate and
   say so. `bard setup` still offers the probe.
-- The scan's results are kept in the page's memory: after `bard-web` restarts, scan again before
-  choosing courses one by one. Choosing all current courses needs no scan.
+- The saved scan is not redone by itself: new courses show up after Rescan.
 - The sync runs inside the page's process: closing `bard-web` mid-sync stops it. What was saved
   stays, as with an interrupted CLI sync.
 
