@@ -369,7 +369,7 @@ def test_export_page_has_copy_and_download_buttons(tmp_path):
     _populate(server.storage_path)
     body = _get(client, server, "export/course/CSCI-101").data.decode()
     assert "Copy" in body
-    assert "Download .md" in body
+    assert "Download as a text file" in body
 
 
 def test_export_page_unknown_course_404(tmp_path):

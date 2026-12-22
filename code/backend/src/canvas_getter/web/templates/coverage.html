@@ -2,8 +2,8 @@
 {% block content %}
 <h1>Coverage</h1>
 <p class="muted">What your archive holds now, course by course. Files Canvas would not give
-(blocked, locked or failed) are not saved, so their reasons are only in the report printed after
-each sync. A file a module lists but the archive lacks is shown below.</p>
+(blocked, locked or failed) are not saved{% if reasons or dropped %}; why is listed under "What could not be saved" below{% endif %}.
+Files that a module lists but that are not saved are shown too.</p>
 {% if courses %}
 <div class="table-wrap">
 <table>
@@ -24,19 +24,52 @@ each sync. A file a module lists but the archive lacks is shown below.</p>
 </table>
 </div>
 <h2>Not readable or not saved</h2>
-{% if problems %}
+{% set broken = problems | rejectattr("1.is_scan") | list %}
+{% set scans = problems | selectattr("1.is_scan") | list %}
+{% if broken %}
 <ul class="item-list">
-{% for code, item in problems %}
+{% for code, item in broken %}
   <li><a href="{{ base }}/course/{{ code | path_url }}">{{ code }}</a>
     <span class="tag">{{ item.label }}</span> <span>{{ item.title }}</span>
     <span class="tag status">{{ item.status }}</span>
     <span class="status-reason">{{ item.status_reason }}</span></li>
 {% endfor %}
 </ul>
+{% elif scans %}
+<p>No files are missing or broken.</p>
 {% else %}
 <p>Every saved PDF and Word file has a text copy, and every file a module lists is saved.</p>
 {% endif %}
+{% if scans %}
+<h2>Scans</h2>
+<p class="muted">These files are saved and you can open them, but search can't look inside all of their pages.</p>
+{% for code, group in scans | groupby("0") %}
+<details class="scans">
+  <summary>{{ code }}: {{ group | length }} scanned file{{ "" if group | length == 1 else "s" }}</summary>
+  <ul class="item-list">
+  {% for _, item in group %}
+    <li><a href="{{ base }}/file/{{ item.local_path | path_url }}">{{ item.title }}</a>
+      <span class="tag">{{ item.status }}</span></li>
+  {% endfor %}
+  </ul>
+</details>
+{% endfor %}
+{% endif %}
 {% else %}
 <p>nothing downloaded yet</p>
+{% endif %}
+{% if reasons or dropped %}
+<h2>What could not be saved</h2>
+<p class="muted">From the sync on {{ result.when | local_time }}. Files saved before are safe.
+  <a href="{{ base }}/sync">Sync again</a> to retry. A locked or hidden file is your instructor's choice.</p>
+{% for code, entries in reasons.items() %}
+<details class="not-saved"{% if entries | length <= 5 %} open{% endif %}>
+  <summary>{{ code }}: {{ entries | length }} not saved</summary>
+  <ul class="missed-list">
+    {% for what, why in entries %}<li>{{ what }}: {{ why }}</li>{% endfor %}
+  </ul>
+</details>
+{% endfor %}
+{% if dropped %}<p>And {{ dropped }} more that were too many to keep.</p>{% endif %}
 {% endif %}
 {% endblock %}

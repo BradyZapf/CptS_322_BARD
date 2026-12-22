@@ -32,8 +32,7 @@ IDLE, RUNNING, DONE, FAILED = "idle", "running", "done", "failed"
 NO_EXTRA, NO_MODEL, READY = "no-extra", "no-model", "ready"
 
 REPO_URL = "https://github.com/BradyZapf/CptS_322_BARD"
-OCR_README_ANCHOR = "reading-scanned-files-ocr"  # GitHub's id for README "## Reading scanned files (OCR)"
-OCR_READ_MORE = f"{REPO_URL}#{OCR_README_ANCHOR}"
+OCR_READ_MORE = f"{REPO_URL}/blob/main/docs/guide/ocr.md"
 
 # What the page says when search by meaning cannot run here: only a broken install.
 MEANING_MISSING_TEXT = semantic.INSTALL_HINT
@@ -49,7 +48,7 @@ def installed_app() -> bool:
 
 def ocr_unavailable_text(app: bool) -> str:
     """#132: one plain sentence for a copy that cannot run OCR (its Python packages are
-    missing: always so in the installed app). Never terminal steps: Read more (the README) has
+    missing: always so in the installed app). Never terminal steps: Read more (the OCR guide) has
     them for people who want to set it up from the code."""
     if app:
         return ("Reading scanned files is not available in this version of Canvas Getter yet. "

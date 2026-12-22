@@ -19,7 +19,7 @@ from dataclasses import dataclass
 from datetime import datetime, timezone
 from pathlib import Path
 
-from .models import CourseItem, Page, Passage
+from .models import Announcement, CourseItem, Page, Passage
 from .semantic import Embedder, MeaningHit, VectorIndex, load_embedder
 
 # body is column 3: snippet() below picks its passage from that column.
@@ -49,6 +49,12 @@ DONE_COURSES_SCHEMA = ("create table if not exists done_courses (course_id integ
 _DONE_COURSES_ADDED = {"file_count": "integer not null default 0",
                        "total_bytes": "integer not null default 0",
                        "parts": "text not null default ''"}
+
+
+# The web page's one line when search by meaning is off, whatever the reason: meaning_off_reason()
+# can name terminal commands and raw errors, which are for the command line only.
+WEB_MEANING_OFF = ("Showing exact-word matches only. Run a sync from the Sync page to also "
+                   "search by meaning.")
 
 
 @dataclass(frozen=True)
@@ -214,15 +220,28 @@ class SearchIndex:
     def add_item(self, item: CourseItem) -> None:
         """Add (or replace) one item's text in the index."""
         key = item_key(item)
+        text = item.to_text()
+        if isinstance(item, Announcement):  # its date line is not for search or snippets
+            text = f"# {item.title}\n\n{item.body}\n"
         db, owned = self._open()
         try:
             db.execute("delete from docs where key = ?", (key,))
             db.execute("insert into docs (key, course, title, body, item_id, path) "
                        "values (?, ?, ?, ?, ?, ?)",
-                       (key, item.course_code, item.title, item.to_text(),
+                       (key, item.course_code, item.title, text,
                         item.item_id, item.local_path))
             if owned:
                 db.commit()
+        finally:
+            if owned:
+                db.close()
+
+    def indexed_hashes(self) -> dict[str, int]:
+        """A hash of the text the index holds for every item, by item key. Read in one pass:
+        key is not indexed, so a query per item would scan the whole table each time."""
+        db, owned = self._open()
+        try:
+            return {key: hash(body) for key, body in db.execute("select key, body from docs")}
         finally:
             if owned:
                 db.close()

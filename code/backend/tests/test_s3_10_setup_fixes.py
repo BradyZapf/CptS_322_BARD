@@ -115,7 +115,7 @@ def test_connect_is_written_for_someone_who_never_heard_of_a_token(user):
     assert "access key" in page and "Canvas access key" in page
     assert page.count("&ldquo;token&rdquo;") == 1  # Canvas's word, said once
     # what it can see, and that Canvas Getter only reads
-    assert "can see everything you can see in Canvas" in page
+    assert "anyone who has it can use Canvas as you" in " ".join(page.split())
     assert "Canvas Getter only <strong>reads</strong>" in page
     # an end date, and that Canvas Getter says when it stops working
     assert "For the expiry date, pick one" in page and "Canvas Getter tells you" in page
@@ -124,7 +124,7 @@ def test_connect_is_written_for_someone_who_never_heard_of_a_token(user):
     assert "copy the address from the bar at the top" in page and "Any Canvas page works" in page
     # the school turned keys off
     assert "I don't see &ldquo;+ New Access Token&rdquo;" in page
-    assert "Your school has turned access keys off" in page
+    assert "Your school has probably turned access keys off" in page
     # the empty-address case has words, not a silent link
     assert 'id="token-link-hint"' in page and "Paste your Canvas address above first." in page
     assert "rejected" not in page  # nothing about rejection before anything was tried
@@ -145,7 +145,7 @@ def test_a_rejected_key_says_the_likely_reasons(user):
         resp = _post(server, client, "connect", {"url": URL, "token": "half-a-tok"})
     page = resp.data.decode()
     assert resp.status_code == 400
-    assert "Canvas rejected that token." in page
+    assert "Canvas did not accept that access key." in page
     assert "Usually it was only partly copied" in page and "copy the whole thing" in page
     assert "expired or been deleted" in page and "turned access tokens off" in page
 

@@ -8,6 +8,7 @@
   --bg: #ffffff;
   --surface: #f5f6f8;
   --border: #d5d9e0;
+  --input-border: #7a828c;
   --text: #1b1f24;
   --muted: #545d68;
   --link: #0b57b7;
@@ -29,6 +30,7 @@
     --bg: #15181c;
     --surface: #1f2329;
     --border: #3a414b;
+    --input-border: #6b7480;
     --text: #e8eaed;
     --muted: #a9b1bb;
     --link: #8ab4f8;
@@ -84,16 +86,19 @@ h3 { font-size: 1.1rem; }
 }
 .site-nav a:hover { background: var(--border); }
 .site-nav a[aria-current="page"] { background: var(--accent); color: var(--accent-text); }
-.search-form { display: flex; gap: .4rem; margin-left: auto; flex: 1 1 16rem; max-width: 26rem; }
+.search-form { display: flex; gap: .4rem; margin-left: auto; flex: 1 1 16rem; max-width: 26rem; min-width: 0; }
 .search-form input[type="search"] { flex: 1; min-width: 0; }
 input, select, button {
   font: inherit; color: var(--text); background: var(--bg);
   border: 1px solid var(--border); border-radius: var(--radius); padding: .35rem .6rem;
 }
+/* text boxes and lists need an edge that can be seen (at least 3:1), and never leave the page */
+input, select, textarea { border-color: var(--input-border); max-width: 100%; }
+fieldset { min-width: 0; }
 button { background: var(--accent); color: var(--accent-text); border-color: var(--accent); cursor: pointer; }
 
 /* layout */
-main { max-width: 64rem; margin: 0 auto; padding: 0 var(--space) 3rem; }
+main { max-width: 64rem; margin: 0 auto; padding: 0 var(--space) 3rem; overflow-wrap: break-word; }
 .breadcrumb ol { list-style: none; margin: 1rem 0 0; padding: 0; display: flex; flex-wrap: wrap; color: var(--muted); font-size: .9rem; }
 .breadcrumb li + li::before { content: "\203A"; padding: 0 .45rem; color: var(--muted); }
 .breadcrumb [aria-current="page"] { color: var(--text); }
@@ -106,16 +111,18 @@ main { max-width: 64rem; margin: 0 auto; padding: 0 var(--space) 3rem; }
 .course-card { background: var(--surface); border: 1px solid var(--border); border-radius: var(--radius); padding: var(--space); }
 .course-card h2 { margin: 0 0 .25rem; font-size: 1.15rem; }
 .course-card p { margin: .2rem 0; }
+.course-card p.muted { font-size: .9rem; }
 
 /* tags and badges */
 .tag {
   display: inline-block; font-size: .75rem; font-weight: 600; letter-spacing: .02em;
   padding: .05rem .45rem; border-radius: 999px; border: 1px solid var(--border);
-  color: var(--muted); background: var(--bg); vertical-align: middle; white-space: nowrap;
+  color: var(--muted); background: var(--bg); vertical-align: middle; max-width: 100%; overflow-wrap: anywhere;
 }
 .badge-new { background: var(--ok-bg); color: var(--ok-text); border-color: transparent; }
 .status { background: var(--warn-bg); color: var(--warn-text); border-color: transparent; }
 .status-reason { color: var(--warn-text); font-size: .9rem; }
+details.scans summary { cursor: pointer; padding: .4rem 0; }
 
 /* item lists */
 .item-list { list-style: none; padding: 0; margin: .25rem 0 1rem; }
@@ -143,6 +150,7 @@ th { color: var(--muted); font-weight: 600; font-size: .9rem; }
 /* search */
 .search-filters { display: flex; flex-wrap: wrap; gap: .5rem 1rem; align-items: end; margin: 1rem 0; }
 .search-filters label { display: flex; flex-direction: column; font-size: .9rem; color: var(--muted); gap: .2rem; }
+.search-filters .exact-toggle { flex-direction: row; align-items: center; gap: .4rem; }
 .search-results { padding-left: 1.5rem; }
 .search-results li { margin: 0 0 1rem; }
 .search-results .source { font-size: .85rem; color: var(--muted); }

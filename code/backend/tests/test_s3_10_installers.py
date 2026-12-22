@@ -98,7 +98,8 @@ def test_the_windows_task_file_is_real_utf16_xml_for_any_user_name(monkeypatch, 
     assert arguments == f'/d /c ""{program}" sync --quiet >> "{log}" 2>&1"'
 
 
-def test_the_windows_task_also_syncs_on_battery():
+def test_the_windows_task_also_syncs_on_battery(monkeypatch, tmp_path):
+    monkeypatch.setattr(schedule, "_state_dir", lambda: tmp_path)
     task = ElementTree.fromstring(schedule._windows_task_xml("daily").encode("utf-16"))
     for setting in ("DisallowStartIfOnBatteries", "StopIfGoingOnBatteries"):
         assert task.findtext(f"{_TASK_NS}Settings/{_TASK_NS}{setting}") == "false"

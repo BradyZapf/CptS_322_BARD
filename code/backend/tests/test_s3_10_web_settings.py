@@ -116,18 +116,15 @@ def test_the_ocr_section_explains_why_when_the_cost_and_that_it_is_experimental(
     assert "Still experimental:" in part
 
 
-def test_the_ocr_section_links_to_its_readme_section_on_github(user, status):
+def test_the_ocr_section_links_to_its_guide_on_github(user, status):
     import re
     server, client = _server(user)
     part = _ocr_part(_settings(server, client))
     href = re.search(r'<a href="(https://github\.com/[^"]+)"[^>]*>Read more', part).group(1)
-    assert href == "https://github.com/BradyZapf/CptS_322_BARD#reading-scanned-files-ocr"
-    # GitHub makes the anchor from the README heading: lower case, punctuation dropped,
-    # spaces to hyphens. A renamed heading breaks the link, so this test fails.
-    headings = [line[3:].strip() for line in (ROOT / "README.md").read_text().splitlines()
-                if line.startswith("## ")]
-    slugs = [re.sub(r"[^a-z0-9 -]", "", h.lower()).replace(" ", "-") for h in headings]
-    assert href.split("#", 1)[1] in slugs
+    assert href == "https://github.com/BradyZapf/CptS_322_BARD/blob/main/docs/guide/ocr.md"
+    # A moved or retitled guide breaks the link, so this test fails.
+    guide = ROOT / href.split("/blob/main/", 1)[1]
+    assert guide.read_text(encoding="utf-8").startswith("# Reading scanned files (OCR)\n")
 
 
 def test_each_download_shows_its_size_before_downloading(user, status):

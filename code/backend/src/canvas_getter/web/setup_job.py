@@ -26,7 +26,7 @@ import tempfile
 import threading
 from collections.abc import Callable
 from contextlib import suppress
-from dataclasses import dataclass, fields
+from dataclasses import dataclass, field, fields, replace
 from datetime import datetime, timezone
 from pathlib import Path
 
@@ -63,17 +63,29 @@ def size_text(n: int) -> str:
     return f"{value:.1f} TB"
 
 
+def _minutes(seconds: float) -> int:
+    """Whole minutes, at least 1; from 10 minutes on, to the nearest 5."""
+    minutes = max(round(seconds / 60), 1)
+    return minutes if minutes < 10 else 5 * round(minutes / 5)
+
+
 def time_text(seconds: float | None) -> str:
-    """A rough duration: "", "under a minute", "about 4 min", "about 1 h 20 min"."""
+    """A rough duration as a range, never to the second: "", "less than a minute",
+    "about 5 to 10 minutes", "over an hour". The range runs from 0.7 to 1.5 times the guess."""
     if seconds is None:
         return ""
-    if seconds < 60:
-        return "under a minute"
-    minutes = round(seconds / 60)
-    if minutes < 60:
-        return f"about {minutes} min"
-    hours, rest = divmod(minutes, 60)
-    return f"about {hours} h {rest} min" if rest else f"about {hours} h"
+    low, high = seconds * 0.7, seconds * 1.5
+    if high < 60:
+        return "less than a minute"
+    first = _minutes(low)
+    if first >= 60:
+        return "over an hour"
+    if high >= 3600:
+        return f"about {first} minutes to over an hour"
+    last = _minutes(high)
+    if first == last:
+        return f"about {first} minute{'' if first == 1 else 's'}"
+    return f"about {first} to {last} minutes"
 
 
 @dataclass
@@ -92,6 +104,7 @@ class CourseRow:
     reason: str  # why the estimate is unknown; "" when it is known
     seconds: float | None = None  # the rough duration behind `time`, kept for the saved scan
     stored: bool = False  # #114: a past-term course already fully in the archive, not rescanned
+    items: dict[str, int] = field(default_factory=dict)  # #125: see CourseEstimate.items
 
     def as_dict(self) -> dict[str, object]:
         return dict(self.__dict__)
@@ -100,9 +113,9 @@ class CourseRow:
         """This row back as S3-14's CourseEstimate, so total_for works on a loaded scan."""
         course = Course(course_id=self.course_id, course_name=self.name, code=self.code,
                         term="" if self.term == "No term" else self.term)
-        return CourseEstimate(course=course, file_count=self.file_count,
+        return setup.ScannedEstimate(course=course, file_count=self.file_count,
                               total_bytes=self.total_bytes, estimated_seconds=self.seconds,
-                              reason=self.reason, stored=self.stored)
+                              reason=self.reason, stored=self.stored, items=self.items)
 
 
 _SEASONS = {"winter": 0, "spring": 1, "summer": 2, "fall": 3, "autumn": 3}
@@ -124,12 +137,13 @@ def term_order(term: str) -> tuple[int, int]:
 def _row(estimate: CourseEstimate, current: set[int]) -> CourseRow:
     course = estimate.course
     assert course is not None  # scan_courses always fills it
+    seconds = setup.for_parts(estimate, setup.SYNC_PARTS).estimated_seconds
     return CourseRow(course_id=course.course_id, code=course.code, name=course.course_name,
                      term=course.term or "No term", current=course.course_id in current,
                      file_count=estimate.file_count, total_bytes=estimate.total_bytes,
-                     size=size_text(estimate.total_bytes), time=time_text(estimate.estimated_seconds),
+                     size=size_text(estimate.total_bytes), time=time_text(seconds),
                      reason=estimate.reason, seconds=estimate.estimated_seconds,
-                     stored=estimate.stored)
+                     stored=estimate.stored, items=getattr(estimate, "items", {}))
 
 
 class SetupJob:
@@ -169,6 +183,8 @@ class SetupJob:
             return
         self.rows, self._current, self.scanned_at = rows, current, when
         self.estimates = [row.estimate() for row in rows]
+        for row, item in zip(rows, self.estimates, strict=True):  # #125: today's words
+            row.time = time_text(setup.for_parts(item, setup.SYNC_PARTS).estimated_seconds)
         self.course_count, self.state = len(rows), DONE
 
     def _save(self) -> None:
@@ -270,13 +286,18 @@ class SetupJob:
 
     def total(self, selected: list[int] | None, past_terms: bool = False) -> setup.StorageTotal:
         """S3-14's running total for these course ids; None means all current courses.
-        `past_terms` (#115) adds every scanned course that is not current, as the sync will."""
+        `past_terms` (#115) adds every scanned course that is not current, as the sync will.
+        #125: only the chosen parts count, and a past course already saved adds no files."""
+        parts = self.user.load_choices().parts
         with self._guard:
             chosen = sorted(self._current) if selected is None else list(selected)
             if past_terms:
                 chosen += [row.course_id for row in self.rows
                            if row.course_id not in self._current and row.course_id not in chosen]
-            return setup.total_for(self.estimates, selected=chosen)
+            saved = setup.stored_courses(self.user.storage_path, active_ids=self._current)
+            estimates = [setup.for_parts(replace(e, stored=True) if e.course.course_id in saved else e,
+                                         parts) for e in self.estimates]
+            return setup.total_for(estimates, selected=chosen)
 
     def _progress(self, estimate: CourseEstimate, number: int, count: int) -> None:
         with self._guard:

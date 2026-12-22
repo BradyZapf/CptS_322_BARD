@@ -186,6 +186,15 @@ def test_an_item_with_no_first_seen_time_is_never_new():
     assert section(text, "New since the last sync") == ["  Nothing new."]
 
 
+def test_a_later_sync_that_reads_no_earlier_item_is_not_the_first(tmp_path, monkeypatch, capsys):
+    connection = FakeConnection({"c1": [pdf(1)]})
+    _cli_user(tmp_path, monkeypatch, connection)
+    user = cli.User()
+    assert "first sync" in cli.run_sync(user).coverage
+    connection.courses["c1"] = []  # nothing of the earlier sync is read this time
+    assert "first sync" not in cli.run_sync(user).coverage
+
+
 # ---------------------------------------------------------------- wiring
 
 def test_the_sync_hands_its_courses_to_the_report(archive):
@@ -339,7 +348,7 @@ def test_a_blocked_pages_tab_stays_blocked_when_pages_are_found_through_modules(
 
 @responses.activate
 def test_a_blocked_files_tab_stays_blocked_when_files_are_found_through_modules(archive, no_waiting):
-    # The real case: CPT_S 317 and 322 answer 403 on their Files tab, and their files come
+    # The real case: some courses answer 403 on their Files tab, and their files come
     # through modules. The cell must say blocked, with a note that the files were still saved.
     c = course(1)
     serve(c, {10: [canvas_json_module_item(1, file_id=5, title="Slides"),

@@ -46,7 +46,7 @@ import sys
 import threading
 import time
 from collections.abc import Callable
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from html.parser import HTMLParser
 from pathlib import Path
 from socketserver import TCPServer
@@ -68,9 +68,10 @@ from canvas_getter.cli import (
     remove_token,
 )
 from canvas_getter.exporter import Exporter
-from canvas_getter.names import APP_NAME, FEEDBACK_EMAIL, SLUG
+from canvas_getter.models import split_posted_header
+from canvas_getter.names import APP_NAME, FEEDBACK_EMAIL, RELEASES_URL, SLUG
 from canvas_getter.ocr import LAPTOP_WARNING
-from canvas_getter.search_index import SearchIndex
+from canvas_getter.search_index import WEB_MEANING_OFF, SearchIndex
 from canvas_getter.semantic import Embedder
 from canvas_getter.user import User
 from canvas_getter.web import extras, folder_dialog
@@ -87,12 +88,18 @@ from canvas_getter.web.browse import (
     start_warm_up,
     upcoming,
 )
-from canvas_getter.web.export import build_document, course_items
+from canvas_getter.web.export import (
+    body_from_md,
+    build_document,
+    build_paste_parts,
+    course_items,
+    split_assignment_header,
+)
 from canvas_getter.web.setup_job import DONE as SCAN_DONE
 from canvas_getter.web.setup_job import NOT_CONNECTED as SETUP_NOT_CONNECTED
 from canvas_getter.web.setup_job import RUNNING as SCAN_RUNNING
 from canvas_getter.web.setup_job import TOKEN_REJECTED, SetupJob, size_text, term_order, time_text
-from canvas_getter.web.sync_job import ALREADY_RUNNING, RUNNING, SCHEDULED_RUNNING, STARTED, SyncJob
+from canvas_getter.web.sync_job import ALREADY_RUNNING, IDLE, RUNNING, SCHEDULED_RUNNING, STARTED, SyncJob
 from canvas_getter.web.sync_job import DONE as SYNC_DONE
 
 # MIME types that are safe to open inline in the browser.
@@ -145,6 +152,20 @@ _TAG_ATTRS: dict[str, dict[str, re.Pattern[str] | None]] = {
 # page, so those are set too (#123).
 CONTENT_SECURITY_POLICY = ("default-src 'self'; form-action 'self'; base-uri 'none'; "
                            "frame-ancestors 'none'")
+_ERASE_DURING_SYNC = ("An automatic sync is running, so nothing was erased. Wait until it has "
+                      "finished, then open Erase everything and try again.")
+# status -> (title, what happened and what to do)
+_ERROR_PAGES = {
+    400: ("That did not work", "Canvas Getter could not use what this page sent. Your saved files "
+                               "are safe. Go to the home page and try again."),
+    403: ("This page cannot be opened", "Your saved files are safe. Use the page Canvas Getter "
+                                        "opens for you."),
+    404: ("Page not found", "There is nothing at this address. It may have been moved or removed."),
+    409: ("That cannot be done right now", "Your saved files are safe. Go to the home page, wait "
+                                           "a moment and try again."),
+    500: ("Something went wrong", "Canvas Getter ran into a problem. Go to the home page, check "
+                                  "your courses and try again."),
+}
 _URL_ATTRS = frozenset({"href", "src"})
 _SAFE_SCHEMES = frozenset({"http", "https", "mailto"})
 
@@ -265,7 +286,7 @@ _START_MESSAGES = {
 }
 # The Setup page (S3-10 f): the parts a sync can download, in the order the page lists them.
 _PART_LABELS = [("assignments", "Assignments"), ("pages", "Pages"), ("files", "Files"),
-                ("announcements", "Announcements"), ("discussions", "Discussions"),
+                ("announcements", "Announcements"), ("discussions", "Discussions (with classmates' names and replies)"),
                 ("submissions", "Your submissions")]
 # The times are the scheduler's own (canvas_getter.schedule: 8:00, and Monday for weekly).
 _SCHEDULES = [("off", "Off"), ("daily", "Every day at 8 AM"), ("weekly", "Every Monday at 8 AM")]
@@ -333,6 +354,17 @@ def _path_url(path: str) -> str:
     return quote(path, safe="/")
 
 
+def _next_sync(now: datetime) -> datetime | None:
+    """When the scheduler runs next (8:00, Mondays for weekly), or None if it is not on."""
+    every = schedule.status()
+    if every not in ("daily", "weekly"):
+        return None
+    when = now.replace(hour=8, minute=0, second=0, microsecond=0)
+    while when <= now or (every == "weekly" and when.weekday() != 0):
+        when += timedelta(days=1)
+    return when.astimezone()
+
+
 def _local_time(when: datetime | None) -> str:
     return format_local(when)
 
@@ -354,23 +386,58 @@ def _page(template: str, title: str, base: str, active: str = "",
     nav = [(key, label, f"{base}{path}") for key, label, path in _NAV]
     return render_template(template, title=title, app_name=APP_NAME, base=base, nav=nav,
                            active=active, crumbs=crumbs or [], query=search_query,
-                           feedback_email=FEEDBACK_EMAIL, feedback_link=_feedback_link(), **context)
+                           feedback_email=FEEDBACK_EMAIL, feedback_link=_feedback_link(),
+                           version=__version__, releases=RELEASES_URL, **context)
+
+
+_SPARE_BYTES = 10**9  # left free on the coursework folder's disk
+
+
+def _saved_bytes(folder: Path) -> int:
+    """The size of the course files already saved in the coursework folder."""
+    total = 0
+    for path in folder.glob("*/files/*"):
+        try:
+            total += path.stat().st_size
+        except OSError:
+            continue  # gone or not readable: count nothing for it
+    return total
+
+
+def _space_warning(total: canvas_getter_setup.StorageTotal, folder: Path) -> str:
+    """Why the chosen courses will not fit on the folder's disk, or "" when they do, or when
+    the size or the free space is unknown. What the folder already holds is taken off, so a
+    student who has synced before is not warned about files that are already there."""
+    free = archive_folder.free_space(folder)
+    if free is None or not total.total_bytes or total.total_bytes + _SPARE_BYTES <= free:
+        return ""
+    needed = total.total_bytes - _saved_bytes(folder)
+    if needed + _SPARE_BYTES <= free:
+        return ""
+    at_least = "" if total.complete else "at least "
+    return (f"Not enough free space. These courses need {at_least}{size_text(needed)} and "
+            f"the disk with your coursework folder has {size_text(free)} free (1 GB is kept spare).")
 
 
 def _total_line(total: canvas_getter_setup.StorageTotal, with_count: bool = True) -> str:
-    """S3-14's running total in words: "2 courses: 14 files, 3.1 MB, about 4 min (rough)".
-    Without the count ("14 files, ...") where the words before it already say how many (#132:
+    """S3-14's running total in words: "2 courses: about 14 files, 3.1 MB, about 3 to 5 minutes".
+    Without the count ("about 14 files, ...") where the words before it already say how many (#132:
     "3 chosen courses: 3 courses: ..." said it twice)."""
     if total.course_count == 0:
         return "No courses chosen."
     courses = f"{total.course_count} course{'' if total.course_count == 1 else 's'}"
     files = f"{total.file_count} file{'' if total.file_count == 1 else 's'}"
+    files = f"about {files}" if total.file_count and total.complete else files
     line = f"{courses}: {files}, {size_text(total.total_bytes)}" if with_count else \
         f"{files}, {size_text(total.total_bytes)}"
     if total.estimated_seconds is not None:
-        line += f", {time_text(total.estimated_seconds)} (rough)"
+        line += f", {time_text(total.estimated_seconds)}"
+    elif not total.complete:
+        line += ", time unknown"
+    else:
+        line += ", nothing new to download"
     if not total.complete:
-        line = "At least " + line[0].lower() + line[1:] + ". Some courses could not be counted."
+        line = "At least " + line[0].lower() + line[1:] + ". Some courses could not be counted, so it may take longer."
     return line
 
 
@@ -395,12 +462,37 @@ def _by_term(rows: list[dict[str, object]]) -> list[dict[str, object]]:
     return terms
 
 
-def _highlight(text: str, query: str) -> Markup:
+# The header lines an assignment's saved .md starts with (Assignment.to_text), as they read once
+# the snippet is one line. The search can cut a snippet inside the header, at either end.
+_SAVED_HEADER = re.compile(
+    r"Due: (?:no due date|\d{4}-\d\d-\d\d[T ][\d:.+-]+) Points: (?:None\b|\d+(?:\.\d+)?)")
+_HEADER_CUT_START = re.compile(r"^(\.\.\.)?(?:[\w:.+-]* )?Points: (?:None\b|\d+(?:\.\d+)?)")
+_HEADER_CUT_END = re.compile(r"(?:Due: (?:no due date|\d{4}[\dT:.+-]*)(?: Points:)?)(?=\.\.\.$|$)")
+
+
+def _without_saved_header(text: str, title: str) -> str:
+    """A snippet without the "# Title", "Due:" and "Points:" lines the sync writes above the
+    body. Only what is shown changes; the saved file and the index keep them."""
+    lead = "..." if text.startswith("...") else ""
+    text = text[len(lead):].lstrip()
+    if text.startswith("#"):
+        text = text[1:].lstrip().removeprefix(" ".join(title.split()))
+    text = _SAVED_HEADER.sub("", text.strip())
+    text = _HEADER_CUT_END.sub("", _HEADER_CUT_START.sub("", text))
+    text = " ".join(text.split())
+    return lead + text if text.strip(".") else ""
+
+
+def _highlight(text: str, query: str, title: str | None = None) -> Markup:
     """The snippet as plain text with each query word in <mark>. The HTML tags of a saved
-    Canvas body are taken out first (#101), then every piece is escaped."""
+    Canvas body are taken out first (#101), then every piece is escaped. With `title` (a
+    saved .md) the header lines the sync wrote are not shown."""
+    shown = snippet_text(text)
+    if title is not None:
+        shown = _without_saved_header(shown, title)
     return Markup("".join(
         f"<mark>{html.escape(piece)}</mark>" if matched else html.escape(piece)
-        for piece, matched in highlight_parts(snippet_text(text), query)))
+        for piece, matched in highlight_parts(shown, query)))
 
 
 # ---------------------------------------------------------------------------
@@ -521,6 +613,19 @@ class WebServer:
             return None
         return last.state, last.when
 
+    def saved_result(self) -> last_sync.SyncResult | None:
+        """The saved result of the last finished sync, when it is newer than what this page
+        itself holds (after a restart, or a scheduled sync). None while a sync runs, and on the
+        demo."""
+        job, user = self.sync_job, self.user
+        if job is None or user is None or job.state == RUNNING:
+            return None
+        result = last_sync.read_result(user.config_file, self.storage_path)
+        if result is None or (job.state != IDLE and job.finished_at is not None
+                              and result.when <= job.finished_at):
+            return None
+        return result
+
     def _check_folder(self, text: str) -> archive_folder.Checked:
         assert self.user is not None
         return archive_folder.check(text, self.user.config_file)
@@ -632,6 +737,24 @@ class WebServer:
             return {"setting_up": self.setting_up(), "sync_trouble": self.sync_trouble(),
                     "folder_problem": self.folder_problem()}
 
+        # ---- error pages ----
+
+        def _error_page(status: int, title: str, message: str, setup: bool = False) -> Response:
+            # The secret is in the home link and the stylesheet's address, so both are only for
+            # a request that already had it. Rendered without base.html, whose context carries it.
+            from flask import request
+            known = request.path.startswith(f"/{secret}/")
+            body = app.jinja_env.get_template("error.html").render(
+                title=title, message=message, app_name=APP_NAME,
+                home=f"/{secret}/" if known else "",
+                setup=f"/{secret}/setup" if known and setup else "",
+                css=f"/{secret}/static/css/style.css" if known else "")
+            return Response(body, status=status, mimetype="text/html")
+
+        for code, (title, message) in _ERROR_PAGES.items():
+            app.register_error_handler(
+                code, lambda _e, c=code, t=title, m=message: _error_page(c, t, m))
+
         # ---- security guards ----
 
         action_paths = {f"/{secret}{path}" for path in _ACTION_PATHS}
@@ -648,17 +771,19 @@ class WebServer:
                     return Response("Method not allowed", status=405)
                 sent = request.form.get("csrf_token", "")
                 if not hmac.compare_digest(sent.encode(), self.csrf_token.encode()):
-                    return Response("Forbidden: the form is out of date. Reload the page.",
-                                    status=403)
+                    return _error_page(403, "This page is out of date",
+                                       "Canvas Getter was restarted since you opened this page, so "
+                                       "nothing was changed. Your saved files are safe. Open Setup "
+                                       "and repeat the last step.", setup=True)
                 origin = request.headers.get("Origin")
                 if origin is not None and origin != request.host_url.rstrip("/"):
-                    return Response("Forbidden", status=403)
+                    return _error_page(403, *_ERROR_PAGES[403])
                 return _need_folder(path)
             # Require the path to start with /<secret>/ or be exactly /<secret>.
             if path == f"/{secret}":
                 return redirect(f"/{secret}/", 301)
             if not path.startswith(f"/{secret}/"):
-                return Response("Forbidden", status=403)
+                return _error_page(403, *_ERROR_PAGES[403])
             return _need_folder(path)
 
         def _need_folder(path: str) -> Response | None:
@@ -686,11 +811,7 @@ class WebServer:
                     and not course_folders(self.storage_path)):
                 return redirect(f"{base}/setup/welcome", 302)
             courses = all_course_views(self.storage_path)
-            names, synced = _names_and_sync_times()
-            for view in courses:
-                when = synced.get(view.code)
-                if when is not None and (view.last_synced is None or when > view.last_synced):
-                    view.last_synced = when
+            names = _apply_sync_times(courses)
             from flask import request as flask_request
             return _page("courses.html", "Your courses", base, active="courses", courses=courses,
                          names=names, storage=str(self.storage_path),
@@ -711,8 +832,18 @@ class WebServer:
                 for code, name, _saved, _listed in sync.outcome.courses:
                     if name:
                         names[code] = name
-                    synced[code] = sync.finished_at
+                    if code not in sync.outcome.unreached:
+                        synced[code] = sync.finished_at
             return names, synced
+
+        def _apply_sync_times(views: list) -> dict[str, str]:
+            """One "Last synced" for the course list, the course page and Coverage."""
+            names, synced = _names_and_sync_times()
+            for view in views:
+                when = synced.get(view.code)
+                if when is not None and (view.last_synced is None or when > view.last_synced):
+                    view.last_synced = when
+            return names
 
         @app.route(f"{base}/open-folder", methods=["POST"])
         def open_folder() -> Response:
@@ -732,11 +863,15 @@ class WebServer:
             if course_code.startswith(".") or not (self.storage_path / course_code).is_dir():
                 abort(404)
             view = read_course_view(self.storage_path, course_code)
+            names = _apply_sync_times([view])
             placed = {entry["item"].local_path for mod in view.modules for entry in mod.entries
                       if entry.get("item") is not None}
             unorganised = [item for item in view.items if item.local_path not in placed]
             crumbs = [("Courses", f"{base}/"), (course_code, "")]
-            return _page("course.html", course_code, base, active="courses", crumbs=crumbs,
+            name = names.get(course_code, "")
+            name = "" if name == course_code else name
+            title = f"{name} ({course_code})" if name else course_code
+            return _page("course.html", title, base, active="courses", crumbs=crumbs, name=name,
                          c=view, unorganised=unorganised, open_limit=_MODULES_OPEN_LIMIT)
 
         @app.route(f"{base}/item/<path:local_path>")
@@ -762,7 +897,7 @@ class WebServer:
             crumbs = [("Courses", f"{base}/")]
             meta: dict[str, object] = {"label": KIND_LABELS.get(kind_of_path(local_path), "Page"),
                                        "due": "", "posted": "", "first_seen": "",
-                                       "original": "", "original_name": ""}
+                                       "original": "", "original_name": "", "points": None}
             if code and (self.storage_path / code).is_dir() and not code.startswith("."):
                 view = read_course_view(self.storage_path, code, check_files=False)
                 crumbs.append((code, f"{base}/course/{_path_url(code)}"))
@@ -779,6 +914,16 @@ class WebServer:
                     if item.text_path == local_path:  # the .md text copy of a PDF or Word file
                         meta.update(original=item.local_path, original_name=item.title)
             crumbs.append((title, ""))
+
+            # The page shows the title, due date and points itself, in the user's own timezone, so
+            # the saved header (its due date is in UTC) is not shown a second time.
+            if kind_of_path(local_path) == "assignment":
+                _, points, raw = split_assignment_header(body_from_md(raw))
+                meta["points"] = None if points is None else f"{points:g}"
+            elif kind_of_path(local_path) == "announcement":
+                raw = split_posted_header(body_from_md(raw))[1]
+            elif kind_of_path(local_path) == "page":
+                raw = body_from_md(raw)
 
             # The .md files store HTML (from Canvas).  Sanitise before display.
             return _page("item.html", title, base, crumbs=crumbs,
@@ -804,15 +949,16 @@ class WebServer:
                 message = "Enter a search term."
             else:
                 index = self._search_index()
+                broken = False
                 try:
                     passages = index.search(q, limit=SEARCH_LIMIT,
                                             mode="exact" if exact else "hybrid")
                 except Exception:
-                    passages = []
+                    passages, broken = [], True
                 if not exact:
                     # S3-13: one line when search by meaning is off, so keyword-only results
                     # are not mistaken for it
-                    note = index.meaning_off_reason() or ""
+                    note = WEB_MEANING_OFF if index.meaning_off_reason() else ""
                 capped = len(passages) == SEARCH_LIMIT
                 for p in passages:
                     path = p.item.local_path
@@ -825,12 +971,16 @@ class WebServer:
                         "title": p.item.title,
                         "label": KIND_LABELS.get(p_kind, "Page"),
                         "source": p.source(),
-                        "snippet": _highlight(p.snippet, q),
+                        "snippet": _highlight(
+                            p.snippet, q, p.item.title if path.endswith(".md") else None),
                         "href": _result_href(base, self.storage_path, path, p_kind),
                         # S3-13: a label only when both kinds of search ran
                         "match": "" if exact or note else p.match,
                     })
-                if not passages:
+                if broken:
+                    message = ("Search is not working right now. Your saved files are safe: "
+                               "open them from Courses.")
+                elif not passages:
                     message = "Nothing in your archive matches that."
                 elif not results:
                     message = "Nothing matches with these filters. Try all courses or all types."
@@ -846,12 +996,21 @@ class WebServer:
             now = datetime.now(timezone.utc)
             rows = [(view.code, item) for view, item in upcoming(self.storage_path, now)]
             crumbs = [("Courses", f"{base}/"), ("Due next", "")]
+            as_of = None
+            if self.user is not None:
+                result = last_sync.read_result(self.user.config_file, self.storage_path)
+                last = last_sync.read(self.user.config_file)
+                as_of = (result.when if result is not None
+                         else last.when if last is not None and last.state == last_sync.DONE
+                         else None)
             return _page("due.html", "Due next", base, active="due", crumbs=crumbs, rows=rows,
-                         tz=now.astimezone().tzname() or "local time")
+                         tz=now.astimezone().tzname() or "local time", as_of=as_of,
+                         can_sync=self.sync_job is not None)
 
         @app.route(f"{base}/coverage")
         def coverage() -> str:
             views = all_course_views(self.storage_path, check_files=True)
+            _apply_sync_times(views)
             kinds = [(kind, KIND_LABELS[kind]) for _, kind, _ in KINDS]
             rows = []
             problems = []
@@ -865,8 +1024,18 @@ class WebServer:
                 rows.append({"code": view.code, "counts": counts, "last_synced": view.last_synced,
                              "text_copies": sum(1 for i in view.items if i.text_path)})
             crumbs = [("Courses", f"{base}/"), ("Coverage", "")]
+            result = (last_sync.read_result(self.user.config_file, self.storage_path)
+                      if self.user is not None else None)
+            reasons: dict[str, list[tuple[str, str]]] = {}
+            dropped = 0
+            if result is not None:
+                for code, what, why, kept in result.missed:
+                    if not kept:  # a saved file that cannot be read is in the list above
+                        reasons.setdefault(code or "Other", []).append((what, why))
+                dropped = result.missed_total - len(result.missed)
             return _page("coverage.html", "Coverage", base, active="coverage", crumbs=crumbs,
-                         courses=views, rows=rows, kinds=kinds, problems=problems)
+                         courses=views, rows=rows, kinds=kinds, problems=problems,
+                         result=result, reasons=reasons, dropped=dropped)
 
         @app.route(f"{base}/sync", methods=["GET"])
         def sync_page() -> str:
@@ -880,7 +1049,9 @@ class WebServer:
             return _page("sync.html", "Sync", base, active="sync", crumbs=crumbs,
                          available=True, connected=job.user.config_file.exists(),
                          snapshot=job.snapshot(), running=job.state == RUNNING,
-                         csrf_token=self.csrf_token, note=note)
+                         csrf_token=self.csrf_token, note=note,
+                         last=self.saved_result(), next_sync=_next_sync(datetime.now()),
+                         key_rejected=self.key_stopped())
 
         @app.route(f"{base}/sync", methods=["POST"])
         def sync_start() -> Response:
@@ -1073,6 +1244,7 @@ class WebServer:
             choices = job.user.load_choices()
             snapshot = job.snapshot()
             done = snapshot["state"] == SCAN_DONE
+            size = job.total(choices.courses, choices.past_terms) if done else None
             return _step_page(
                 "setup_terms.html", "terms", "Terms",
                 connected=job.user.config_file.exists(), snapshot=snapshot,
@@ -1080,7 +1252,8 @@ class WebServer:
                 terms=_by_term(snapshot["courses"]),
                 scope="all" if choices.courses is None else "chosen",
                 ticked=set(choices.courses or []), past_terms=choices.past_terms,
-                total=_total_line(job.total(choices.courses, choices.past_terms)) if done else "")
+                total=_total_line(size) if size else "",
+                space=_space_warning(size, self.storage_path) if size else "")
 
         @app.route(f"{base}/setup/settings", methods=["GET"])
         def setup_settings() -> str:
@@ -1119,16 +1292,30 @@ class WebServer:
             total = ""
             if job.state == SCAN_DONE:
                 total = _total_line(job.total(choices.courses, choices.past_terms),
-                                    with_count=choices.courses is None)
+                                    with_count=False)  # the choices above already count the courses
+                total = total[:1].upper() + total[1:]
             ocr_status = extras.ocr_status()
             ocr_now = ("on" if choices.ocr and ocr_status == extras.READY
                        else "on, but it cannot run until it is downloaded (Settings)" if choices.ocr
                        else "off")
             complete = None
-            if sync.state == SYNC_DONE and sync.outcome is not None:
+            last = self.saved_result()
+            if last is not None:
+                complete = {
+                    "saved": last.saved, "when": last.when, "unfinished": last.unfinished,
+                    "unreached": last.unreached, "not_written": last.not_written,
+                    "courses": [{"code": code, "name": name, "saved": saved, "listed": listed}
+                                for code, name, saved, listed in last.courses],
+                    "missed": [(what, why) for _, what, why, _ in last.missed[:20]],
+                    "more_missed": max(0, last.missed_total - 20),
+                }
+            elif sync.state == SYNC_DONE and sync.outcome is not None:
                 names, _ = _names_and_sync_times()
                 complete = {
-                    "saved": sync.outcome.saved,
+                    "saved": sync.outcome.saved, "when": None,
+                    "unfinished": sync.outcome.unfinished,
+                    "unreached": len(sync.outcome.unreached),
+                    "not_written": sync.outcome.not_written,
                     "courses": [{"code": code, "name": names.get(code, name), "saved": saved,
                                  "listed": listed}
                                 for code, name, saved, listed in sync.outcome.courses],
@@ -1141,6 +1328,7 @@ class WebServer:
                 parts_text=", ".join(label for value, label in _PART_LABELS if value in choices.parts),
                 schedule_now=change_schedule(job.user, "status")[1], ocr_now=ocr_now,
                 storage=str(self.storage_path), complete=complete,
+                key_rejected=self.key_stopped(),
                 folder_note=_FOLDER_NOTES.get(folder, ""),
                 snapshot=sync.snapshot(), running=sync.state == RUNNING,
                 started=_START_MESSAGES.get(flask_request.args.get("started", ""), ""))
@@ -1187,11 +1375,13 @@ class WebServer:
             from flask import request as flask_request
             job = _setup_job()
             chosen = _chosen_courses(job, flask_request.args)
+            space = ""
             if isinstance(chosen, str):
                 text = _SETUP_PROBLEMS[chosen].split(".")[0] + "."
             else:
-                text = _total_line(job.total(chosen, _past_terms(flask_request.args)))
-            response = jsonify({"total": text})
+                size = job.total(chosen, _past_terms(flask_request.args))
+                text, space = _total_line(size), _space_warning(size, self.storage_path)
+            response = jsonify({"total": text, "space": space})
             response.headers["Cache-Control"] = "no-store"
             return response
 
@@ -1436,7 +1626,15 @@ class WebServer:
                 return redirect(f"{base}/setup/erase", 303)
             assert self.setup_job is not None
             old = self.storage_path
-            self.account_result = erase_confirmed(user)
+            # the scheduler's sync, in another process, must not be writing while we erase
+            lock = schedule.acquire_lock()
+            if lock is None:
+                self.account_result = (False, [_ERASE_DURING_SYNC])
+                return redirect(f"{base}/setup/erase?done=not-erased", 303)
+            try:
+                self.account_result = erase_confirmed(user)
+            finally:
+                schedule.release_lock(lock)
             if user.storage_path != old:  # #132: a chosen folder was erased: back to the default
                 self._folder_changed(old, keep_scan=False)
             else:
@@ -1472,7 +1670,7 @@ class WebServer:
             rows = course_items(self.storage_path, course_code, exporter)
             total = sum(row["size"] for row in rows)  # whole course is the default
             limit = exporter.size_limit
-            parts = max(1, -(-total // limit)) if total else 1  # ceil division
+            parts = len(exporter.paste_parts([r["item"] for r in rows]))
             view_rows = [
                 {"local_path": r["local_path"], "title": r["title"],
                  "type": r["type"], "size": r["size"]}
@@ -1490,6 +1688,8 @@ class WebServer:
             if not (self.storage_path / course_code).is_dir():
                 abort(404)
             chosen = {p for p in flask_request.args.getlist("item") if ".." not in p.split("/")}
+            if flask_request.args.get("as") == "parts":  # what the Copy buttons copy
+                return jsonify({"parts": build_paste_parts(self.storage_path, course_code, chosen)})
             parts = build_document(self.storage_path, course_code, chosen)
             # One document when it fits; numbered parts joined by a clear divider when it does not.
             document = parts[0] if len(parts) == 1 else "\n\n---\n\n".join(parts)

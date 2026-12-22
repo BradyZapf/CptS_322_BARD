@@ -132,7 +132,7 @@ def test_replace_that_fails_keeps_the_old_token(tmp_path, monkeypatch, capsys, p
 
     assert user.config_file.read_bytes() == before
     out = capsys.readouterr().out
-    assert "old token is still saved" in out
+    assert "new access key was not saved; your old one is still saved" in out
     assert NEW_TOKEN not in out and TOKEN not in out
 
 
@@ -243,8 +243,8 @@ def test_disconnect_removes_only_the_token(tmp_path, monkeypatch, capsys):
     assert not user.config_file.exists()
     assert (user.storage_path / "FAKE-101" / "notes.md").read_text() == "my notes"
     out = capsys.readouterr().out
-    assert "archive" in out and "not changed" in out
-    assert "revoke" in out and "Approved Integrations" in out
+    assert f"Your coursework in {user.storage_path} was not changed." in out
+    assert "Also delete the access key (token) in Canvas" in out and "Approved Integrations" in out
 
 
 def test_disconnect_without_a_saved_token_says_it_is_not_connected(tmp_path, monkeypatch, capsys):
@@ -354,7 +354,7 @@ def test_a_rejected_token_prints_the_rejection_and_saves_nothing(tmp_path, monke
     with FakeCanvas():
         assert cli.main(["connect"]) == 1
     out = capsys.readouterr().out
-    assert "Canvas rejected that token." in out
+    assert "Canvas did not accept that access key." in out
     assert "wrong-token" not in out
     assert not user.config_file.exists()
 
@@ -395,7 +395,7 @@ def test_the_address_is_cut_down_to_the_canvas_site(tmp_path, monkeypatch, typed
     assert json.loads(user.config_file.read_text())["url"] == saved
 
 
-@pytest.mark.parametrize("typed_url", ["", "javascript:alert(1)", "http://canvas.example.edu",
+@pytest.mark.parametrize("typed_url", ["", "javascript:alert(1)",
                                        "ftp://canvas.example.edu", "not a url"])
 def test_an_address_that_is_not_a_canvas_site_is_refused_before_asking_canvas(tmp_path, monkeypatch,
                                                                                capsys, typed_url):
@@ -407,12 +407,21 @@ def test_an_address_that_is_not_a_canvas_site_is_refused_before_asking_canvas(tm
     assert not user.config_file.exists()
 
 
+def test_a_typed_http_school_address_is_only_ever_contacted_over_https(tmp_path, monkeypatch):
+    user = first_connect(tmp_path, monkeypatch, url="http://canvas.example.edu")
+    with FakeCanvas() as fc:
+        assert cli.main(["connect"]) == 0
+        sent = [call.request.url for call in fc._mock.calls]
+    assert sent and all(u.startswith("https://canvas.example.edu/") for u in sent)
+    assert json.loads(user.config_file.read_text())["url"] == URL
+
+
 def test_an_empty_token_is_refused_before_asking_canvas(tmp_path, monkeypatch, capsys):
     user = first_connect(tmp_path, monkeypatch, token="   ")
     with FakeCanvas() as fc:
         assert cli.main(["connect"]) == 1
     assert fc.requests == []
-    assert "Paste your access token first." in capsys.readouterr().out
+    assert "Paste your access key first." in capsys.readouterr().out
     assert not user.config_file.exists()
 
 

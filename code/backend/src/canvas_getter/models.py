@@ -11,6 +11,9 @@ UML -> Python naming: the diagram's camelCase becomes snake_case here
 from __future__ import annotations
 
 import logging
+import os
+import re
+import tempfile
 from abc import ABC, abstractmethod
 from collections.abc import Callable
 from dataclasses import dataclass, field
@@ -41,6 +44,8 @@ DAMAGED_FILE_REASON = "damaged file: could not be read"
 
 # S3-12: OCR. Images get a .md copy only when OCR finds real text in them.
 _IMAGE_SUFFIXES = (".png", ".jpg", ".jpeg")
+# The reason where this copy cannot run OCR at all, so there is nothing to turn on.
+PLAIN_SCAN_REASON = "This file is a scan. You can open it, but search cannot look inside it."
 OCR_REASON = "read from a scan with OCR"
 OCR_NO_TEXT_REASON = "no text found, even with OCR"
 PAGES_NOT_READ = "pages not read: "  # e.g. "1 of 3 pages not read: OCR failed (ValueError)"
@@ -167,13 +172,32 @@ class Assignment(CourseItem):
         return f"# {self.title}\n\nDue: {due}\nPoints: {self.points_possible}\n\n{self.description}\n"
 
 
+# The header line Announcement.to_text() writes under the title. Strict, so that a message which
+# itself begins with "Posted:" (in a copy saved before the line existed) is left alone.
+_POSTED_HEADER = re.compile(
+    r"Posted: (no date|\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d(?:\.\d+)?[+-]\d\d:\d\d)")
+
+
+def split_posted_header(body: str) -> tuple[datetime | None, str]:
+    """An announcement's saved text after the title, as (posted date, message). A copy saved
+    before the date was written has no header: (None, body)."""
+    first, _, rest = body.partition("\n")
+    found = _POSTED_HEADER.fullmatch(first)
+    second, _, message = rest.partition("\n")
+    if not found or second:
+        return None, body
+    date = found.group(1)
+    return (None if date == "no date" else datetime.fromisoformat(date)), message
+
+
 @dataclass
 class Announcement(CourseItem):
     posted_at: datetime | None = None
     body: str = ""
 
     def to_text(self) -> str:
-        return f"# {self.title}\n\n{self.body}\n"
+        posted = self.posted_at.isoformat() if self.posted_at else "no date"
+        return f"# {self.title}\n\nPosted: {posted}\n\n{self.body}\n"
 
 
 @dataclass
@@ -380,7 +404,7 @@ class CourseFile(CourseItem):
     def _write_md(self, path: Path, text: str, from_ocr: bool = False) -> None:
         self.text = text
         body = f"{OCR_HEADER}\n\n{text}" if from_ocr else text
-        path.with_name(path.name + ".md").write_text(body, encoding="utf-8")
+        write_atomic(path.with_name(path.name + ".md"), body)
 
     def _save_pdf_text(self, path: Path, ocr: Any, on_ocr: Callable[[], None] | None) -> bool:
         """A PDF: pages with text are read with pypdf; pages without are read with OCR."""
@@ -451,8 +475,33 @@ class CourseFile(CourseItem):
         return None, ""
 
 
+SAVING_PREFIX = ".saving-"
+
+
+def write_atomic(path: Path, data: bytes | str, mtime: float | None = None,
+                 outdated: Path | None = None) -> None:
+    """Write `path` whole or not at all, so a full disk or a kill never damages the old copy.
+
+    The temporary copy sits in a hidden folder beside `path`: everything that lists coursework
+    skips folders there. `outdated` (the old text copy) is removed just before the swap."""
+    with tempfile.TemporaryDirectory(dir=path.parent, prefix=SAVING_PREFIX,
+                                     ignore_cleanup_errors=True) as folder:
+        part = Path(folder) / path.name
+        if isinstance(data, str):
+            part.write_text(data, encoding="utf-8")
+        else:
+            part.write_bytes(data)
+        if mtime is not None:
+            os.utime(part, (mtime, mtime))
+        if outdated is not None:
+            outdated.unlink(missing_ok=True)
+        os.replace(part, path)
+
+
 def _pages_not_read(blank: int, total: int, why: str) -> str:
     """The reason on a PDF saved with only some of its pages: the scanned ones were not read."""
+    if why == PLAIN_SCAN_REASON:
+        why = "those pages are scans. You can open the file, but search cannot look inside them."
     return f"{blank} of {total} {PAGES_NOT_READ}{why}"
 
 
@@ -464,7 +513,10 @@ def is_partly_read(f: CourseFile) -> bool:
 
 def _no_ocr_reason(ocr: Any) -> str:
     """Why scanned pages were not read when there is no OCR: the S2-11 reason, plus how to turn
-    OCR on when `canvas-getter sync` looked and found none."""
+    OCR on when `canvas-getter sync` looked and found none. An empty hint means OCR cannot run
+    in this copy, so nothing is suggested."""
+    if isinstance(ocr, MissingOcr) and not ocr.hint:
+        return PLAIN_SCAN_REASON
     return SCANNED_REASON + (f"; {ocr.hint}" if isinstance(ocr, MissingOcr) else "")
 
 

@@ -80,16 +80,19 @@ def _files_cell(files: list[CourseFile]) -> Outcome:
 
 
 def build_coverage(courses: list[Course], missed: list[tuple[str, str]], sync_started: datetime,
-                   part_outcomes: dict[tuple[str, str], tuple[Outcome | str, str]] | None = None) -> Coverage:
+                   part_outcomes: dict[tuple[str, str], tuple[Outcome | str, str]] | None = None,
+                   synced_before: bool = False) -> Coverage:
     """courses and missed come from a finished sync (SyncReport.courses and .missed).
     sync_started is SyncReport.sync_date: an item is new when it was first seen at or after it.
     part_outcomes lets a later part of the sync say what a tab really answered, as
-    {(course code, part): (Outcome, reason)}; it wins over what is derived from the items."""
+    {(course code, part): (Outcome, reason)}; it wins over what is derived from the items.
+    synced_before says the archive already held items when this sync started."""
     part_outcomes = part_outcomes or {}
     seen_times = [i.first_seen for c in courses for i in c.items if i.first_seen]
     # sync_started is made when the sync starts and first_seen when each item is saved, so a new
     # item is never earlier than it. With no earlier item at all, every item is new. That says nothing, so list nothing (S2-04).
-    first_sync = not any(t < sync_started for t in seen_times)
+    # This sync may have read none of the earlier items, so the caller's answer counts too.
+    first_sync = not synced_before and not any(t < sync_started for t in seen_times)
     cov = Coverage(first_sync=first_sync)
     codes = {c.code for c in courses}
     missed_files = set()

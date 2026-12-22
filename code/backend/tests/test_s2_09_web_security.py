@@ -267,8 +267,8 @@ def test_request_with_correct_secret_is_accepted(tmp_path: Path) -> None:
 
 
 def test_secret_is_present_in_every_page_link(tmp_path: Path) -> None:
-    """All href values on the course list page contain the secret, except the one "Send feedback"
-    email link, which leaves the page and so must never carry it."""
+    """All href values on the course list page contain the secret, except the two links that leave
+    the page and so must never carry it: the "Send feedback" email and the releases page."""
     server, client = _make_server(tmp_path)
     (server.storage_path / "CSCI-101").mkdir()
     resp = client.get(f"/{server.secret}/")
@@ -279,6 +279,9 @@ def test_secret_is_present_in_every_page_link(tmp_path: Path) -> None:
     feedback = html.escape(_feedback_link())
     assert hrefs.count(feedback) == 1 and server.secret not in feedback
     hrefs.remove(feedback)
+    releases = "https://github.com/BradyZapf/CptS_322_BARD/releases"
+    assert hrefs.count(releases) == 1
+    hrefs.remove(releases)
     for href in hrefs:
         assert server.secret in href, (
             f"Link {href!r} does not contain the per-session secret"
@@ -422,7 +425,7 @@ def test_stray_end_tags_cannot_close_the_page_around_the_body(tmp_path: Path) ->
 
 def test_tags_left_open_in_the_body_are_closed_inside_it(tmp_path: Path) -> None:
     content = _item_content(tmp_path, "<div><p><strong>open<em>still")
-    assert "<div><p><strong>open<em>still\n</em></strong></p></div>" in content
+    assert "<div><p><strong>open<em>still</em></strong></p></div>" in content
 
 
 @pytest.mark.parametrize("body", ["<", "<p <a href='x'", "<a href=\"unterminated",

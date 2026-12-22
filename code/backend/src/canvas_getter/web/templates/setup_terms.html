@@ -45,7 +45,7 @@
     <fieldset>
       <legend>Which courses</legend>
       <label for="scope-all"><input id="scope-all" type="radio" name="scope" value="all"{% if scope == "all" %} checked{% endif %}>
-        All my current courses (a new term's courses are picked up by themselves)</label>
+        All my current courses (a new term's courses are added automatically)</label>
       <label for="scope-chosen"><input id="scope-chosen" type="radio" name="scope" value="chosen"{% if scope == "chosen" %} checked{% endif %}>
         Only the terms and courses I tick below</label>
       <p id="scope-note" class="muted" role="status" aria-live="polite">Ticking a term or a course below chooses this second option.</p>
@@ -53,9 +53,10 @@
     <fieldset>
       <legend>Past terms</legend>
       <label for="past-terms"><input id="past-terms" type="checkbox" name="past_terms" value="on"{% if past_terms %} checked{% endif %}>
-        Download all your past terms too? (one time)</label>
-      <p class="muted">Each past course is downloaded on the first sync, then kept: a finished
-      course does not change, so it is not fetched again.</p>
+        Download every past term too (one time)</label>
+      <p class="muted">This includes past courses you leave unticked below. To pick only some, leave this
+      off and tick them below. Each past course is downloaded on the first sync, then kept: a finished
+      course does not change, so it is not downloaded again.</p>
     </fieldset>
     {% for term in terms %}{% set t = loop.index %}
     <div class="term" data-term="{{ t }}">
@@ -87,8 +88,12 @@
     </div>
     {% endfor %}
     <noscript><p class="muted">Tick the courses you want; the term boxes need JavaScript.</p></noscript>
-    <p class="muted">Times are rough: they assume about 1 MB a second.</p>
+    <p class="muted">Times are a rough guess from your courses and the number and size of files.</p>
     <p id="setup-total" class="setup-total" role="status" aria-live="polite">{{ total }}</p>
+    <div role="status" aria-live="polite">
+      <p id="setup-space" class="status-reason"{% if not space %} hidden{% endif %}><span id="setup-space-text">{{ space }}</span>
+        Choose fewer courses, or <a href="{{ base }}/setup/folder">choose another folder</a>.</p>
+    </div>
   </form>
   {% endif %}
 </section>

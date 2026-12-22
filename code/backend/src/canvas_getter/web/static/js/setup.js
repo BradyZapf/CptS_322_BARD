@@ -32,7 +32,7 @@
           }
         })
         .catch(function () {
-          stateEl.textContent = 'Lost contact with the page. Reload to see the scan.';
+          stateEl.textContent = 'Lost contact with the page. Canvas Getter may have closed. Open it again from its shortcut. Your saved files are safe.';
         });
     };
     poll();
@@ -43,6 +43,12 @@
   var totalUrl = form.getAttribute('data-total-url');
   var totalEl = document.getElementById('setup-total');
   var boxes = form.querySelectorAll('input[name="course"]');
+  var spaceEl = document.getElementById('setup-space');
+  var showSpace = function (warning) {
+    var text = document.getElementById('setup-space-text');
+    if (text.textContent !== (warning || '')) { text.textContent = warning || ''; }
+    spaceEl.hidden = !warning;
+  };
   var termBoxes = form.querySelectorAll('input.term-box');
 
   // A term's box ticks or unticks all its courses; it shows ticked when all are, and half
@@ -90,8 +96,11 @@
     showTerms();
     fetch(totalUrl + '?' + query.join('&'), { cache: 'no-store' })
       .then(function (r) { return r.json(); })
-      .then(function (data) { totalEl.textContent = data.total; })
-      .catch(function () { totalEl.textContent = 'Could not work out the total. Reload the page.'; });
+      .then(function (data) { totalEl.textContent = data.total; showSpace(data.space); })
+      .catch(function () {
+        totalEl.textContent = 'Could not work out the total. Reload the page.';
+        showSpace('');
+      });
   };
   form.addEventListener('change', refresh);
   refresh();

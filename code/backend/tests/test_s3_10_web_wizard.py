@@ -134,7 +134,8 @@ def test_every_step_lists_all_steps_and_marks_where_you_are(user):
 def test_the_welcome_step_says_what_canvas_getter_saves_and_that_it_stays_here(user):
     server, client = _server(user)
     page = _get(server, client, "setup/welcome")
-    for label in ("Assignments", "Pages", "Files", "Announcements", "Discussions", "Your submissions"):
+    for label in ("Assignments", "Pages", "Files", "Announcements",
+                  "Discussions (with classmates&#39; names and replies)", "Your submissions"):
         assert f"<li>{label}</li>" in page
     assert "Saved on your computer" in page
     assert str(user.storage_path) in page
@@ -190,7 +191,7 @@ def test_the_scan_is_saved_and_a_restarted_page_shows_it_without_scanning_again(
     assert user.load_choices().courses == [1002]
     # the running total works on the saved scan too
     total = client.get(f"/{again.secret}/setup/total?scope=chosen&course=1002").get_json()["total"]
-    assert total.startswith("1 course: 2 files,")
+    assert total.startswith("1 course: about 2 files,")
 
 
 def test_connecting_again_with_a_saved_scan_does_not_scan_again(user):
@@ -306,7 +307,7 @@ def test_first_sync_shows_a_summary_then_syncs_and_stays_with_setup_complete(use
         _post(server, client, "setup/save", {"scope": "chosen", "course": ["1002"]})
         page = _get(server, client, "setup/first-sync")
         # #132: the count is said once, not "1 chosen course: 1 course: 2 files"
-        assert "1 chosen course: 2 files," in page and "1 course:" not in page
+        assert "1 chosen course " in page and "About 2 files," in page and "1 course:" not in page
         assert "Pat Student" in page and 'name="then" value="first-sync"' in page
         assert str(user.storage_path) in page  # where the files go
         assert "Setup complete" not in page
@@ -372,7 +373,7 @@ def test_the_terms_step_asks_once_about_past_terms_and_saves_the_answer(user, mo
     with FakeCanvas() as fc:
         server, client = _past_term_canvas(fc, user)
         page = _get(server, client, "setup/terms")
-        assert "Download all your past terms too? (one time)" in page
+        assert "Download every past term too (one time)" in page
         assert 'name="past_terms" value="on">' in page  # not ticked until the user says so
         resp = _post(server, client, "setup/save", {"scope": "all", "past_terms": "on"})
         assert resp.headers["Location"].endswith("/setup/settings?done=saved")

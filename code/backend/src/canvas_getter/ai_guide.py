@@ -102,7 +102,7 @@ index.db                  search index (SQLite); rebuilt from the files, never e
 <course code>/
     assignments/          <title>-<id>.md  (title, due date, points, description)
     pages/                <title>-<id>.md
-    announcements/        <title>-<id>.md
+    announcements/        <title>-<id>.md  (title, posted date, message)
     discussions/          <title>-<id>.md  (the topic and its replies)
     modules/              <module name>-<id>.md
     files/                <name>-<id>.<ext>  and its text copy <name>-<id>.<ext>.md
@@ -163,16 +163,17 @@ matters, ask the student for the report from their last sync.
 ## Searching
 
 - Read the folder directly: it is plain text, so grep or any file tool works.
-- `{cli} search "late policy"` searches by words and by meaning (once its model is downloaded) and
+- With the Python version of {p}, `{cli} search "late policy"` searches by words and by meaning (once its model is downloaded) and
   prints real passages, each naming its course and item. `--exact` matches exact words only;
   `--meaning` searches by meaning only. Quote what it returns; do not invent passages.
+  The installed app has no `{cli}` command: read the files directly.
 
 ## Connecting an AI app ({MCP_COMMAND})
 
 {p} has a read-only connector for AI apps that speak MCP (the Model Context Protocol). The app
 starts `{MCP_COMMAND}` itself and talks to it over a pipe; no network port is opened and no
-token is involved. It is installed with {p}. Add this to the app's MCP settings. Set
-`CANVAS_GETTER_HOME` only if the archive is not in the default `~/Canvas Getter`. If {p} is installed in a
+token is involved. It comes with the Python version of {p}, not yet with the installed app. Add this to the app's MCP settings. It
+reads the folder chosen in setup. If {p} is installed in a
 virtual environment, the app will not find `{MCP_COMMAND}` by name: put its full path in
 `"command"` (`which {MCP_COMMAND}` on macOS and Linux, `where {MCP_COMMAND}` on Windows).
 
@@ -180,8 +181,7 @@ virtual environment, the app will not find `{MCP_COMMAND}` by name: put its full
 {{
   "mcpServers": {{
     "{CLI}": {{
-      "command": "{MCP_COMMAND}",
-      "env": {{"CANVAS_GETTER_HOME": "/path/to/this/folder"}}
+      "command": "{MCP_COMMAND}"
     }}
   }}
 }}

@@ -2,7 +2,9 @@
 {% block content %}
 <h1>Export {{ course_code }}</h1>
 {% if rows %}
-<p class="export-note">Tick the items to include. Nothing ticked exports the whole course.
+<p class="export-note">Copies text you can paste into another tool. It covers assignments, pages and
+announcements; <strong>files, modules and discussions are not included</strong>. Tick the items to include, or
+tick nothing to include them all.
 Each item becomes a section with its title, type, Canvas date and link.</p>
 <form id="export-form" action="{{ base }}/export/course/{{ course_code }}/document" method="get"
       data-base="{{ base }}" data-code="{{ course_code }}">
@@ -22,12 +24,13 @@ Each item becomes a section with its title, type, Canvas date and link.</p>
   </p>
   <div class="export-buttons">
     <button type="button" id="copy-btn">Copy</button>
-    <button type="submit" id="download-btn" formaction="{{ base }}/export/course/{{ course_code }}/document?download=1">Download .md</button>
+    <span id="part-buttons" role="group" aria-label="Copy one part at a time"></span>
+    <button type="submit" id="download-btn" name="download" value="1">Download as a text file</button>
     <span id="export-status" role="status" aria-live="polite"></span>
   </div>
 </form>
 <script src="{{ url_for('static', filename='js/export.js') }}"></script>
 {% else %}
-<p>Nothing in this course can be exported yet.</p>
+<p>This course has no assignments, pages or announcements to export. Its files are in your coursework folder.</p>
 {% endif %}
 {% endblock %}

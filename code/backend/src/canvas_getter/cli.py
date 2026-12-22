@@ -28,7 +28,8 @@ import requests
 
 from . import last_sync, ocr, schedule, setup
 from .canvas_connection import CanvasUnreachable, NotAvailable
-from .coverage_report import build_coverage, render
+from .coverage_report import REFUSED_ENDINGS, build_coverage, render
+from .models import CourseItem, FileStatus
 from .names import SLUG
 from .search_index import SearchIndex
 from .semantic import (
@@ -40,11 +41,13 @@ from .semantic import (
     load_embedder,
     model_dir,
 )
-from .sync import TOKEN_REJECTED, SyncCoursework, describe_meaning_update
+from .sync import COULD_NOT_WRITE, TOKEN_REJECTED, SyncCoursework, describe_meaning_update
+from .sync_report import SyncReport
 from .user import User
 
-REVOKE_HINT = "Also revoke the token in Canvas: Account > Settings > Approved Integrations."
-REJECTED_LINE = "Canvas rejected that token."
+REVOKE_HINT = ("Also delete the access key (token) in Canvas: Account > Settings > Approved "
+               "Integrations.")
+REJECTED_LINE = "Canvas did not accept that access key."
 # #132: why Canvas usually turns a new token down, in words a first-time student follows
 REJECTED_REASONS = ("Usually it was only partly copied: go back to Canvas, make a new one and copy "
                     "the whole thing. It may also have expired or been deleted in Canvas. If Canvas "
@@ -76,11 +79,36 @@ class SyncOutcome:
     courses: list[tuple[str, str, int, int]] = field(default_factory=list)
     missed: list[tuple[str, str]] = field(default_factory=list)
 
+    @property
+    def unreached(self) -> list[str]:
+        """Chosen courses this sync did not read, so another sync is needed. A course Canvas
+        refuses on purpose (403, 404) is not one, and neither is one that is gone from Canvas."""
+        codes = {course[0] for course in self.courses}
+        if any(what == "past-term course list" for what, _ in self.missed):
+            codes |= {what for what, _ in self.missed if what.startswith("course ")}
+        return [what for what, reason in self.missed
+                if what in codes and not reason.endswith(REFUSED_ENDINGS)]
+
+    @property
+    def not_written(self) -> int:
+        """How many items this computer could not save (usually a full disk)."""
+        return sum(1 for _, reason in self.missed if COULD_NOT_WRITE in reason)
+
+    @property
+    def unfinished(self) -> bool:
+        """True if a course or a file could not be reached, or not saved on this computer."""
+        return bool(self.unreached) or bool(self.not_written) or any(
+            what == "past-term course list" or reason.startswith("cannot reach Canvas")
+            for what, reason in self.missed)
+
 
 def sync_ocr(use_ocr: bool) -> ocr.OcrReader | ocr.MissingOcr:
     """#130. The OCR a sync reads scans with. Off (the default): none, and a scan's reason says
     how to turn it on; the engine is not even looked for. On: what this computer has (S3-12),
     checked once per sync. Nothing is ever installed or downloaded here."""
+    can_run = ocr._extra_installed()  # the same check the Setup page makes
+    if not can_run and (not use_ocr or getattr(sys, "frozen", False)):
+        return ocr.MissingOcr("")  # nothing to turn on here, so a scan's reason suggests nothing
     return ocr.find_engine() if use_ocr else ocr.MissingOcr(ocr.OCR_OFF_HINT)
 
 
@@ -99,23 +127,60 @@ def run_sync(user: User, progress: Callable[[str], None] | None = None,
     choices = user.load_choices()
     # #132: how it ended is written down, so the page can say so for a scheduled sync too
     with last_sync.recording(user.config_file) as record:
+        from .web.browse import first_seen_times
+        synced_before = bool(first_seen_times(user.storage_path))  # asked before this sync adds any
         engine = sync_ocr(choices.ocr if use_ocr is None else use_ocr)
         report = SyncCoursework(conn, user.storage_path, progress=progress,
                                 choices=choices, ocr=engine).sync(term)
         rejected = any(reason == TOKEN_REJECTED for _, reason in report.missed)
         no_course_list = any(what == "course list" for what, _ in report.missed)
+        courses = [(c.code, c.course_name, sum(1 for e in report.entries if e.startswith(c.code + "/")),
+                    len(c.items)) for c in report.courses]
+        outcome = SyncOutcome(saved=len(report.entries), courses=courses,
+                              missed=list(report.missed), no_course_list=no_course_list)
         if rejected:
             record.state = last_sync.KEY_REJECTED
-        elif not no_course_list:
+        elif not no_course_list and not outcome.unfinished:
             record.state = last_sync.DONE
+    # kept for later only if something was read; otherwise the older result stays
+    unreached = outcome.unreached
+    if not no_course_list and (record.state == last_sync.DONE or report.entries
+                               or any(c[0] not in unreached for c in courses)):
+        last_sync.write_result(user.config_file, last_sync.SyncResult(
+            folder=str(user.storage_path), saved=len(report.entries),
+            unfinished=rejected or outcome.unfinished, unreached=len(unreached),
+            not_written=outcome.not_written, courses=courses,
+            missed=_by_course(report), missed_total=len(report.missed)))
     if rejected:
         return SyncOutcome(token_rejected=True, saved=len(report.entries))
-    coverage = render(build_coverage(report.courses, report.missed, report.sync_date,
-                                     report.part_outcomes))
-    courses = [(c.code, c.course_name, sum(1 for e in report.entries if e.startswith(c.code + "/")),
-                len(c.items)) for c in report.courses]
-    return SyncOutcome(saved=len(report.entries), summary=report.summarize(), coverage=coverage,
-                       courses=courses, missed=list(report.missed), no_course_list=no_course_list)
+    outcome.coverage = render(build_coverage(report.courses, report.missed, report.sync_date,
+                                             report.part_outcomes, synced_before))
+    outcome.summary = report.summarize()
+    return outcome
+
+
+def _by_course(report: SyncReport) -> list[tuple[str, str, str, bool]]:
+    """Each miss as (course code or "", what, why, saved anyway). The report names only the
+    file, item or course, so the course is looked up among the items this sync read."""
+    named: dict[str, list[tuple[str, CourseItem]]] = {}
+    for course in report.courses:
+        for item in course.items:
+            for name in {item.title, getattr(item, "file_name", "")} - {""}:
+                for suffix in ("", " (replies)", " (submission)"):
+                    named.setdefault(name + suffix, []).append((course.code, item))
+    codes = {course.code for course in report.courses}
+    result = []
+    for what, reason in report.missed:
+        found = named.get(what, [])
+        # two courses can each have a "syllabus.pdf": the one whose own reason matches is it
+        exact = [f for f in found if getattr(f[1], "status_reason", "") == reason]
+        found = exact or found
+        owners = {code for code, _ in found}
+        code = what if what in codes or what.startswith("course ") else \
+            owners.pop() if len(owners) == 1 else ""
+        status = getattr(exact[0][1], "status", None) if exact else None
+        result.append((code, what, reason, status in (FileStatus.SAVED, FileStatus.UNREADABLE)))
+    return result
 
 
 class SyncCourseworkUI:
@@ -336,10 +401,24 @@ def ocr_setting(user: User, action: str) -> int:
     return 0
 
 
+def _stop_automatic_sync() -> list[str]:
+    """Turn automatic sync off with the access key it needs. Returns the line to show, or
+    nothing when it was off already."""
+    if schedule.status() == "off":
+        return []
+    try:
+        schedule.disable()
+    except OSError as error:
+        return [f"Automatic sync could not be turned off: {error}. It cannot reach Canvas without "
+                "the access key."]
+    return ["Automatic sync was turned off too."]
+
+
 def canvas_address(text: str) -> str | None:
     """#132. A Canvas address as typed or pasted ("wsu.instructure.com", a course link) cut down
     to "https://host", or None when it is not a web address. http:// is kept only for a
-    computer's own name (a test server); a school's Canvas is always https."""
+    computer's own name (a test server); a school's Canvas is always https, so a typed http://
+    becomes https:// and the access key is never sent unprotected."""
     text = text.strip()
     if not text:
         return None
@@ -353,9 +432,8 @@ def canvas_address(text: str) -> str | None:
         return None
     if parts.scheme not in ("https", "http") or not re.fullmatch(r"[a-z0-9.-]+", host) or " " in text:
         return None
-    if parts.scheme == "http" and host not in ("localhost", "127.0.0.1"):
-        return None
-    return f"{parts.scheme}://{parts.netloc}"
+    local = parts.scheme == "http" and host in ("localhost", "127.0.0.1")
+    return f"{'http' if local else 'https'}://{parts.netloc}"
 
 
 def check_and_save_token(user: User, url: str, token: str) -> tuple[bool, list[str]]:
@@ -368,20 +446,20 @@ def check_and_save_token(user: User, url: str, token: str) -> tuple[bool, list[s
     accepted: bool | None = None
     if address is None:
         lines.append(f"{url.strip() or 'That'} is not a web address. Use your school's Canvas "
-                     "address, like https://wsu.instructure.com.")
+                     "address, like https://yourschool.instructure.com.")
     elif not token.strip():
-        lines.append("Paste your access token first.")
+        lines.append("Paste your access key first.")
     else:
         try:
             accepted = user.connect_canvas(address, token.strip())
         except (requests.ConnectionError, requests.Timeout):
             # #60: the token was never checked, so do not say Canvas rejected it
-            lines.append(f"Could not reach Canvas at {address}. Check the address and your "
-                         "internet connection.")
+            lines.append(f"Could not reach Canvas at {address}. Check that it is your "
+                         "school's Canvas address, and your internet connection.")
         except requests.RequestException:
             lines.append(f"{address} did not answer like Canvas does. Check the address.")
         except OSError as error:
-            lines.append(f"Canvas accepted the token, but Canvas Getter could not save it: "
+            lines.append(f"Canvas accepted the key, but Canvas Getter could not save it: "
                          f"{error.strerror or error}.")
     if accepted:
         last_sync.forget_rejected_key(user.config_file)
@@ -390,7 +468,7 @@ def check_and_save_token(user: User, url: str, token: str) -> tuple[bool, list[s
         lines.append(REJECTED_LINE)
         lines.append(REJECTED_REASONS)
     if had_token:
-        lines.append("The new token was not saved; your old token is still saved.")
+        lines.append("The new access key was not saved; your old one is still saved.")
     return False, lines
 
 
@@ -421,8 +499,8 @@ def remove_token(user: User) -> tuple[bool, list[str]]:
                        "Nothing was changed."]
     if not removed:
         return True, ["Not connected: there is no saved token to remove."]
-    return True, [f"Disconnected: the saved token was removed. Your archive at {user.storage_path} "
-                  "was not changed.", REVOKE_HINT]
+    return True, [f"Disconnected: the saved access key was removed. Your coursework in "
+                  f"{user.storage_path} was not changed.", *_stop_automatic_sync(), REVOKE_HINT]
 
 
 def disconnect(user: User) -> int:
@@ -447,6 +525,8 @@ def erase_preview(user: User, max_entries: int = 20) -> str | None:
             lines.append(f"    ...and {len(entries) - max_entries} more")
     if user.config_file.exists():
         lines.append(f"  Saved Canvas token: {user.config_file}")
+    if user.choices_file.exists():
+        lines.append(f"  Saved sync choices: {user.choices_file}")
     if not lines:
         return None
     return "This will permanently delete:\n" + "\n".join(lines)
@@ -465,7 +545,7 @@ def erase_confirmed(user: User) -> tuple[bool, list[str]]:
         erased = user.delete_all_data()
     failures = [line for line in printed.getvalue().splitlines() if line.strip()]
     if erased:
-        return True, ["Erased. " + REVOKE_HINT]
+        return True, ["Erased. " + REVOKE_HINT, *_stop_automatic_sync()]
     return False, failures + ["Some things could not be removed (see above). The erase is NOT "
                               "complete.", REVOKE_HINT]
 

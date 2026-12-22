@@ -177,6 +177,8 @@ jobs:
           if [ ! -f "$NOTES" ]; then
             echo "::error::$NOTES is missing"; exit 1
           fi
+          # link to this release's own README, not to whatever main says later
+          sed "s|/blob/main/|/blob/$TAG/|g" "$NOTES" > notes.md
           mkdir -p built files
           # found by name: a download of one artifact alone has no folder of its own
           take() {   # take <file found> <name on the Releases page>
@@ -197,5 +199,5 @@ jobs:
             gh release upload "$TAG" files/* --clobber
           else
             gh release create "$TAG" files/* --verify-tag --title "Canvas Getter ${TAG#v}" \
-              --notes-file "$NOTES" $PRE
+              --notes-file notes.md $PRE
           fi

@@ -2,7 +2,7 @@
 {% block content %}
 <h1>Due next</h1>
 <p class="muted">Assignments due after now, soonest first, in your computer's timezone
-({{ tz }}). The same list as <code>python -m canvas_getter due</code>.</p>
+({{ tz }}).{% if as_of %} As of the last sync, {{ as_of | local_time }}.{% endif %}</p>
 {% if rows %}
 <div class="table-wrap">
 <table>
@@ -20,6 +20,6 @@
 </table>
 </div>
 {% else %}
-<p>Nothing in your archive is due after now.</p>
+<p>Nothing in your archive is due after now.{% if can_sync %} <a href="{{ base }}/sync">Sync</a> to check for new assignments.{% endif %}</p>
 {% endif %}
 {% endblock %}

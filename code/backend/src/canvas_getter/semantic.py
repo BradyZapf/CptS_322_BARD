@@ -168,12 +168,12 @@ MODEL_NAME = "BAAI/bge-small-en-v1.5"
 # with scripts/eval_search.py (the highest score any "should find nothing" query reaches).
 MIN_SIMILARITY = {MODEL_NAME: 0.62}
 # #132: fastembed is a main dependency now, so this means a broken or partial install.
-INSTALL_HINT = ("Search by meaning is off: its part (fastembed) is missing from this copy of Canvas Getter. "
-                "Reinstall Canvas Getter (pip install . for a Python install), "
-                "then run  canvas-getter semantic download")
+# Both are also shown on the web page, so they name no terminal commands.
+INSTALL_HINT = ("Search by meaning is off: a part of it is missing from this copy of Canvas Getter. "
+                "Your saved files are safe and word search still works. Reinstall Canvas Getter to fix it.")
 # #132: the page's Settings step downloads it during first-time setup; the command is the other way.
-DOWNLOAD_HINT = ("Search by meaning is off until its model is downloaded: open Canvas Getter's Setup page "
-                 "(Settings retries the download), or run  canvas-getter semantic download  once")
+DOWNLOAD_HINT = ("Search by meaning is off until its model is downloaded: open Canvas Getter's Setup "
+                 "page, where Settings retries the download.")
 MODEL_DOWNLOAD_SIZE = "about 67 MB"
 MODEL_DOWNLOAD_MB = 67  # for the download progress line ("23 of about 67 MB")
 

@@ -372,12 +372,12 @@ def test_the_running_total_is_s3_14s_total_for_the_ticked_courses(user):
     url = f"/{server.secret}/setup/total"
     one = client.get(f"{url}?scope=chosen&course=1001").get_json()["total"]
     expected = setup.total_for(estimates, selected=[1001])
-    assert one.startswith(f"1 course: {expected.file_count} files, {size_text(expected.total_bytes)}")
-    assert one.endswith("(rough)")
+    assert one.startswith(f"1 course: about {expected.file_count} files, {size_text(expected.total_bytes)}")
+    assert one.endswith(", less than a minute")
     both = client.get(f"{url}?scope=chosen&course=1001&course=1002").get_json()["total"]
-    assert both.startswith("2 courses: 3 files,")
+    assert both.startswith("2 courses: about 3 files,")
     every = client.get(f"{url}?scope=all").get_json()["total"]
-    assert every.startswith("2 courses: 3 files,")  # all current courses: FAKE-101 and FAKE-202
+    assert every.startswith("2 courses: about 3 files,")  # all current courses: FAKE-101 and FAKE-202
     none = client.get(f"{url}?scope=chosen").get_json()["total"]
     assert none == "Tick at least one course, or choose all current courses."
     page = _page(server, client)
@@ -401,8 +401,8 @@ def test_a_course_that_could_not_be_counted_makes_the_total_a_lower_bound(user):
         _post(server, client, "scan")
         assert server.setup_job.wait(WAIT)
     total = client.get(f"/{server.secret}/setup/total?scope=chosen&course=1001&course=1002").get_json()
-    assert total["total"] == ("At least 2 courses: 2 files, 3.0 KB, under a minute (rough). "
-                              "Some courses could not be counted.")
+    assert total["total"] == ("At least 2 courses: 2 files, 3.0 KB, less than a minute. "
+                              "Some courses could not be counted, so it may take longer.")
     assert "Unknown: Files tab is switched off" in _page(server, client)
 
 
@@ -411,7 +411,8 @@ def test_size_and_time_read_like_a_person_would_say_them():
                                    3_000_000_000_000)] == [
         "0 B", "999 B", "1.0 KB", "740 KB", "12.5 MB", "1.2 GB", "3.0 TB"]
     assert [time_text(s) for s in (None, 5, 90, 3600, 4800)] == [
-        "", "under a minute", "about 2 min", "about 1 h", "about 1 h 20 min"]
+        "", "less than a minute", "about 1 to 2 minutes", "about 40 minutes to over an hour",
+        "about 55 minutes to over an hour"]
 
 
 # ------------------------------------------------------------------ R3 automatic sync

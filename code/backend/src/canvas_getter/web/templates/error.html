@@ -1,0 +1,20 @@
+{# The error pages. It does not extend base.html: that would put the page's private address
+   code into pages sent to requests that did not have it. #}
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>{{ title }} - {{ app_name }}</title>
+  {% if css %}<link rel="stylesheet" href="{{ css }}">{% endif %}
+</head>
+<body>
+<main id="main">
+  <h1>{{ title }}</h1>
+  <p>{{ message }}</p>
+  {% if setup %}<p><a class="button-link" href="{{ setup }}">Open Setup</a></p>{% endif %}
+  {% if home %}<p><a href="{{ home }}">Go to the home page</a></p>
+  {% else %}<p>To get back, open {{ app_name }} again from its shortcut.</p>{% endif %}
+</main>
+</body>
+</html>

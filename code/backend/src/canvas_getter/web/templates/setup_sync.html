@@ -16,7 +16,23 @@
 
 {% if complete %}
 <section id="setup-complete" class="setup-section setup-complete" aria-labelledby="setup-complete-h" tabindex="-1">
+  {% if complete.unfinished %}
+  <h2 id="setup-complete-h">Setup is not finished</h2>
+  {% if complete.when and key_rejected %}
+  <p class="status-reason" role="alert">Canvas stopped accepting your access key, so the sync stopped. Your saved files are safe.
+    <a href="{{ base }}/setup/connect">Connect again</a>, then press Sync again.</p>
+  {% elif complete.not_written %}
+  <p class="status-reason" role="alert">{{ complete.not_written }} item{{ "" if complete.not_written == 1 else "s" }} could not be saved on this
+    computer. The disk may be full. Files saved before are safe. Free up some space, then press Sync again.</p>
+  {% else %}
+  <p class="status-reason" role="alert">
+    {%- if complete.unreached %}{{ complete.unreached }} course{{ " is" if complete.unreached == 1 else "s are" }} still missing.
+    {%- else %}Some of your courses or files are still missing.{% endif %}
+    Canvas could not be reached for everything. Your saved files are safe. Check your internet, then press Sync again.</p>
+  {% endif %}
+  {% else %}
   <h2 id="setup-complete-h">&#10003; Setup complete</h2>
+  {% endif %}
   {% if folder_note %}<p class="notice" role="status">{{ folder_note }}</p>{% endif %}
   <p>Canvas Getter saved {{ complete.saved }} item{{ "" if complete.saved == 1 else "s" }} to
     <code class="folder-path">{{ storage }}</code>.</p>
@@ -32,12 +48,25 @@
   </table>
   {% endif %}
   {% if complete.missed %}
-  <h3>Could not get</h3>
-  <p class="muted">Usually an instructor's choice (a locked or hidden file), not a problem with the app.</p>
+  {% set scans, others = [], [] %}
+  {% for what, reason in complete.missed %}
+    {% set _ = (scans if "scan" in reason else others).append((what, reason)) %}
+  {% endfor %}
+  {% if scans %}
+  <h3>Saved, but not searchable</h3>
+  <p class="muted">These files are on your computer, but search cannot read some or all of their text.</p>
   <ul class="missed-list">
-    {% for what, reason in complete.missed %}<li>{{ what }}: {{ reason }}</li>{% endfor %}
-    {% if complete.more_missed %}<li>and {{ complete.more_missed }} more (see the Coverage page)</li>{% endif %}
+    {% for what, reason in scans %}<li>{{ what }}: {{ reason }}</li>{% endfor %}
   </ul>
+  {% endif %}
+  {% if others %}
+  <h3>Could not get</h3>
+  {% if not complete.unfinished %}<p class="muted">Usually an instructor's choice (a locked or hidden file), not a problem with the app.</p>{% endif %}
+  <ul class="missed-list">
+    {% for what, reason in others %}<li>{{ what }}: {{ reason }}</li>{% endfor %}
+  </ul>
+  {% endif %}
+  {% if complete.more_missed %}<p>And {{ complete.more_missed }} more: {% if complete.when %}see <a href="{{ base }}/coverage">Coverage</a>.{% else %}open <a href="#sync-result">Full report</a> under Progress, below.{% endif %}</p>{% endif %}
   {% else %}
   <p>Nothing was blocked or skipped.</p>
   {% endif %}
@@ -56,13 +85,20 @@
 <h2>Your choices</h2>
 <dl class="summary">
   <dt>Canvas</dt><dd>{% if account %}{{ account[0] }}{% if account[1] %} ({{ account[1] }}){% endif %}{% else %}not connected{% endif %} <a href="{{ base }}/setup/connect">change</a></dd>
-  <dt>Courses</dt><dd>{{ chosen }}{% if total %}: {{ total }}{% endif %} <a href="{{ base }}/setup/terms">change</a></dd>
+  <dt>Courses</dt><dd>{{ chosen }} <a href="{{ base }}/setup/terms">change</a></dd>
   <dt>Downloads</dt><dd>{{ parts_text }} <a href="{{ base }}/setup/settings">change</a></dd>
   <dt>Read scanned files (OCR)</dt><dd>{{ ocr_now }}{% if ocr_now == "on" %} (adds about 20 to 45 seconds per scanned page){% endif %} <a href="{{ base }}/setup/settings">change</a></dd>
   <dt>Automatic sync</dt><dd>{{ schedule_now }} <a href="{{ base }}/setup/settings">change</a></dd>
   <dt>Saving to</dt><dd><code class="folder-path">{{ storage }}</code> <a href="{{ base }}/setup/folder">change</a></dd>
 </dl>
 {% include "_meaning_line.html" %}
+{% if not complete and not running %}
+<p id="sync-estimate" class="setup-total">
+  {%- if total %}{{ total.rstrip(".") }}.
+  {%- else %}Time unknown: Canvas Getter has not counted your files yet. <a href="{{ base }}/setup/terms">Scan my courses</a>.{% endif %}
+  {% if ocr_now == "on" %}Reading scanned files adds more time.{% endif %}
+  You can leave it running. Keep the computer on.</p>
+{% endif %}
 <form class="sync-form" method="post" action="{{ base }}/sync">
   <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
   <input type="hidden" name="then" value="first-sync">
@@ -82,15 +118,16 @@ stopped. Later syncs only fetch what is new.</p>
     {%- if snapshot.state == "running" %}Syncing&#8230;
     {%- elif snapshot.state == "done" %}Finished.
     {%- elif snapshot.state == "failed" %}Stopped.
+    {%- elif complete and complete.when %}Last synced: {{ complete.when | local_time }}
     {%- else %}Not started.{% endif -%}
   </p>
-  <progress id="sync-bar" max="100" value="{{ snapshot.progress.percent }}"{% if snapshot.state == "idle" %} hidden{% endif %}>{{ snapshot.progress.percent }}%</progress>
+  <progress id="sync-bar" max="100" value="{{ snapshot.progress.percent }}" aria-label="Sync progress"{% if snapshot.state == "idle" %} hidden{% endif %}>{{ snapshot.progress.percent }}%</progress>
   <p id="sync-where" class="muted">{{ snapshot.progress.text }}</p>
   <details><summary>Details</summary>
-  <pre id="sync-log" class="sync-log" tabindex="0" aria-label="Sync progress">{{ snapshot.lines | join("\n") }}</pre>
+  <pre id="sync-log" class="sync-log" tabindex="0" aria-label="Sync log">{{ snapshot.lines | join("\n") }}</pre>
   </details>
-  <div id="sync-result"{% if not snapshot.message and not complete %} hidden{% endif %}>
-    <p id="sync-message" class="status-reason">{{ snapshot.message }}</p>
+  <div id="sync-result"{% if not snapshot.message and (not complete or complete.when) %} hidden{% endif %}>
+    <p id="sync-message" class="status-reason" role="alert">{{ snapshot.message }}</p>
     <details><summary>Full report</summary>
     <pre id="sync-summary" class="sync-report">{{ snapshot.summary }}</pre>
     <pre id="sync-coverage" class="sync-report">{{ snapshot.coverage }}</pre>
