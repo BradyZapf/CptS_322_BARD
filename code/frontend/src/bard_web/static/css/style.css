@@ -252,3 +252,17 @@ button.danger { background: var(--warn-text); color: var(--bg); border-color: va
 .term-sum { margin-top: 0; }
 .summary dt { font-weight: 700; margin-top: .4rem; }
 .summary dd { margin-left: 0; }
+
+/* #132: setup fixes. The access-key banner, the "BARD closed" cover, the progress bar and the
+   finished first sync. */
+.key-banner { background: var(--warn-bg, #fff4e5); color: var(--warn-text); padding: .6rem 1rem; margin: 0; border-bottom: 2px solid var(--warn-text); }
+.closed-cover { position: fixed; inset: 0; background: rgba(0, 0, 0, .55); display: flex; align-items: center; justify-content: center; z-index: 1000; }
+.closed-cover[hidden] { display: none; }
+.closed-cover .closed-box { background: var(--bg, #fff); color: var(--text, #111); padding: 1.5rem 2rem; border-radius: var(--radius); max-width: 32rem; }
+.sync-panel progress { width: 100%; height: 1.2rem; }
+.setup-complete { border: 2px solid var(--ok-text); border-radius: var(--radius); padding: 1rem; }
+.complete-actions { display: flex; gap: .75rem; align-items: center; flex-wrap: wrap; }
+.complete-actions form { margin: 0; }
+.connected-box { margin-bottom: 1rem; }
+.folder-path { word-break: break-all; }
+.wizard-next button { margin-left: .5rem; }

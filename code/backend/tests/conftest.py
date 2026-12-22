@@ -119,6 +119,14 @@ def _hide_the_real_model(request, monkeypatch, _empty_model_dir):
 
     if request.node.get_closest_marker("real_model") is None:
         monkeypatch.setenv("BARD_MODEL_DIR", str(_empty_model_dir))
+
+        # #132: the page downloads the model by itself once the user has connected, so any web
+        # test that connects would reach the internet. Here the download always fails at once;
+        # tests about downloading pass their own fake downloader.
+        def no_network() -> None:
+            raise RuntimeError("tests never download the real model")
+
+        monkeypatch.setattr(semantic, "download_model", no_network)
     semantic.forget_loaded_embedder()
     yield
     semantic.forget_loaded_embedder()

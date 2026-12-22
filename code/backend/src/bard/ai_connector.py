@@ -168,6 +168,8 @@ class AiConnector:
         when the model is installed, keyword only with `exact` or without the model. Each
         result names its source and how it matched. Empty list when nothing matches; never
         padded with unrelated passages, and never generated text (rule 4)."""
+        if not self.archive_dir.is_dir():  # #132: opening the index would make the folder again
+            return []
         index = (SearchIndex(self.archive_dir / "index.db") if self.embedder is None
                  else SearchIndex(self.archive_dir / "index.db", embedder=self.embedder))
         return [{"source": p.source(), "title": p.item.title,
@@ -359,10 +361,19 @@ class AiConnector:
 
 
 def main() -> int:
-    """Entry point for the ``bard-mcp`` console script. Serves the default archive over stdio."""
-    from .user import DEFAULT_HOME
+    """Entry point for the ``bard-mcp`` console script. Serves the user's archive over stdio:
+    the folder chosen in setup (#132), read once at start. When that folder is gone it says so
+    and stops, so the AI tool never reports an empty archive."""
+    import sys
 
-    AiConnector(DEFAULT_HOME).serve()
+    from .user import User
+
+    user = User()
+    problem = user.folder_problem()
+    if problem:
+        print(problem, file=sys.stderr)  # stdout belongs to the MCP protocol
+        return 1
+    AiConnector(user.storage_path).serve()
     return 0
 
 

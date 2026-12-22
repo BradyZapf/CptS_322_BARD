@@ -79,13 +79,34 @@ def test_pyinstaller_is_a_build_only_extra():
     assert not any("pyinstaller" in d.lower() for d in project["dependencies"])
 
 
-def test_the_bundle_leaves_out_ocr_and_search_by_meaning():
+def _spec_list(spec: str, name: str) -> list[str]:
+    import ast
+    start = spec.index(f"{name} = [")
+    return ast.literal_eval(spec[start + len(name) + 3:spec.index("]", start) + 1])
+
+
+def test_the_bundle_has_search_by_meaning_and_leaves_out_ocr():
+    # #132: search by meaning is always included, so its libraries are bundled; OCR's
+    # (PyTorch, transformers: gigabytes) never are.
     spec = (PACKAGING / "bard.spec").read_text()
-    for heavy in ("torch", "transformers", "fastembed", "onnxruntime"):
-        assert f'"{heavy}"' in spec
+    excludes = _spec_list(spec, "EXCLUDES")
+    for heavy in ("torch", "torchvision", "transformers"):
+        assert heavy in excludes
+    for needed in ("fastembed", "onnxruntime", "numpy", "PIL", "tokenizers", "huggingface_hub"):
+        assert needed not in excludes
+    assert "fastembed" in _spec_list(spec, "SEMANTIC") and 'collect_submodules("fastembed")' in spec
     assert 'collect_data_files("bard_web")' in spec  # the page's templates and scripts
     assert "bard_launch.py" in spec
-    assert "from bard_web.launcher import main" in (PACKAGING / "bard_launch.py").read_text()
+    launch = (PACKAGING / "bard_launch.py").read_text()
+    assert "from bard_web.launcher import main" in launch
+    # the page's helper process starts the frozen program again; without this it fails
+    assert launch.index("multiprocessing.freeze_support()") < launch.index("sys.exit(main())")
+
+
+def test_search_by_meaning_is_a_main_dependency():
+    project = tomllib.loads((ROOT / "pyproject.toml").read_text())["project"]
+    assert any(d.startswith("fastembed") for d in project["dependencies"])
+    assert "semantic" not in project["optional-dependencies"]
 
 
 def test_the_windows_installer_is_per_user_with_a_desktop_shortcut():
@@ -228,5 +249,6 @@ def test_the_launcher_and_the_cli_use_the_same_defaults():
 
     from bard.user import User
     assert "User()" in inspect.getsource(launcher.main) and "User()" in inspect.getsource(cli.main)
+    # nothing given means: BARD_HOME, else the folder chosen in setup (#132), else ~/BARD
     defaults = inspect.signature(User).parameters
-    assert defaults["storage_path"].default is not None and defaults["config_file"].default is not None
+    assert defaults["storage_path"].default is None and defaults["config_file"].default is not None

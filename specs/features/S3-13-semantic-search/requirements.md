@@ -21,20 +21,24 @@ inside `index.db`, hybrid search behind the existing `SearchIndex.search()`, and
 2. **Store:** the vectors live in `index.db`, in three plain tables next to the FTS5 table. No
    vector database, no `sqlite-vec`: one student's archive is small enough to compare against
    every passage (NumPy when it is installed, plain Python otherwise).
-3. **Dependencies:** an optional extra, `pip install .[semantic]` (`fastembed`, which brings
-   ONNX Runtime and NumPy). Without it, BARD works exactly as before.
+3. **Dependencies:** ~~an optional extra, `pip install .[semantic]`~~. **#132 (Ryan, 2026-12-20,
+   approved the dependency):** `fastembed` (which brings ONNX Runtime and NumPy) is a main
+   dependency and the installer bundles it: search by meaning is always included and always
+   on, with no setting. Without fastembed or its model (a broken install, or before the model
+   is downloaded), BARD still works, keyword only, and says why.
 4. **Mission rule 4:** an embedding model turns text into numbers; it does not generate text,
    and search still returns real passages. `mission.md` rule 4 says so.
-5. **Rules 2 and 6:** the model runs on the user's computer. It is downloaded once, only by the
-   explicit command `bard semantic download`, into `~/.bard/models` (`BARD_MODEL_DIR` to
-   change it), never during a sync or a search. Embedding never calls a network service.
+5. **Rules 2 and 6:** the model runs on the user's computer. It is downloaded once into
+   `~/.bard/models` (`BARD_MODEL_DIR` to change it), never during a sync or a search: by the
+   web page's first-time setup, in the background, right after connecting (#132, S3-10 R6), or
+   by `bard semantic download`. Embedding never calls a network service.
 6. **Roadmap:** search by meaning moves out of the Icebox.
 
 ## S3-13a Choose the model and store (spike)
 
 - The model, runtime, store, install size and how the model is downloaded are written in
   `docs/Reports/02_Design.md` and `notes.md`
-- `pyproject.toml` has the `[semantic]` extra; the required dependencies do not change
+- `pyproject.toml` has `fastembed` as a main dependency (#132; it was the `[semantic]` extra)
 - `mission.md` rule 4 and `roadmap.md` are updated
 
 ## S3-13b Split the archive into passages
@@ -61,8 +65,11 @@ inside `index.db`, hybrid search behind the existing `SearchIndex.search()`, and
 - The index records which model built it. A different model rebuilds the whole index
   instead of mixing vectors
 - `bard semantic rebuild` rebuilds the vector index from the archive
-- Without the extra or the model, the sync works as before, and its report ends with one
-  line saying search by meaning is off and how to turn it on
+- Without fastembed or the model, the sync works as before, and its report ends with one
+  line saying search by meaning is off and how to fix it (#132: the model comes from the Setup
+  page, which downloads it after connecting and retries on request, or `bard semantic download`)
+- #132: there is no setting to turn search by meaning off; a sync embeds whenever the model is
+  there
 - With the model, the report says how many items were embedded
 - The live sync progress shows the embedding step
 - If embedding fails partway, the sync still finishes, keeps what it already saved, and the

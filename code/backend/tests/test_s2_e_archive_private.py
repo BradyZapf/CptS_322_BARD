@@ -145,9 +145,9 @@ def test_wiring_secure_dir_into_sync_is_load_bearing(tmp_path, monkeypatch):
     import bard.sync as sync_mod
     real = sync_mod.secure_dir
 
-    def spy(path):
+    def spy(path, **options):
         calls.append(path)
-        return real(path)
+        return real(path, **options)
     monkeypatch.setattr(sync_mod, "secure_dir", spy)
 
     archive = tmp_path / "BARD"

@@ -17,19 +17,40 @@
     <a class="brand" href="{{ base }}/">{{ app_name }}</a>
     <nav class="site-nav" aria-label="Main">
       <ul>
-      {% for key, label, href in nav %}
+      {# #132: during first-time setup the other tabs would all be empty #}
+      {% for key, label, href in nav if not setting_up or key == "setup" %}
         <li><a href="{{ href }}"{% if key == active %} aria-current="page"{% endif %}>{{ label }}</a></li>
       {% endfor %}
       </ul>
     </nav>
+    {% if not setting_up %}
     <form class="search-form" role="search" action="{{ base }}/search" method="get">
       <label class="visually-hidden" for="site-search">Search your archive</label>
       <input id="site-search" type="search" name="q" value="{{ query }}"
              placeholder="Search your archive...">
       <button type="submit">Search</button>
     </form>
+    {% endif %}
   </div>
 </header>
+{% if folder_problem %}
+<p class="key-banner folder-banner" role="alert">{{ folder_problem }}
+{% if step != "folder" %}<a href="{{ base }}/setup/folder">Choose the folder</a>.{% endif %}</p>
+{% elif key_stopped %}
+<p class="key-banner" role="alert">Your Canvas access key stopped working: it expired or was
+deleted in Canvas. BARD cannot sync until you <a href="{{ base }}/setup/connect">make a new one
+and connect again</a>. Everything already saved stays.</p>
+{% elif sync_trouble %}
+<p class="key-banner sync-banner" role="alert">
+{%- if sync_trouble[0] == "interrupted" -%}
+The sync started {{ sync_trouble[1] | local_time }} did not finish: BARD or the computer stopped.
+Everything saved before that is kept. <a href="{{ base }}/sync">Go to Sync to continue it</a>.
+{%- else -%}
+The last sync ({{ sync_trouble[1] | local_time }}) did not work. Usually the internet connection
+was down. Everything already saved is kept. <a href="{{ base }}/sync">Go to Sync to try again</a>.
+{%- endif -%}
+</p>
+{% endif %}
 <main id="main" tabindex="-1">
 {% if crumbs %}
   <nav class="breadcrumb" aria-label="Breadcrumb">

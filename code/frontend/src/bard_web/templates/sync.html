@@ -28,6 +28,8 @@ you chose in <a href="{{ base }}/setup">Setup</a>. BARD only reads from Canvas; 
     {%- elif snapshot.state == "failed" %}Stopped.
     {%- else %}No sync has run since this page started.{% endif -%}
   </p>
+  <progress id="sync-bar" max="100" value="{{ snapshot.progress.percent }}"{% if snapshot.state == "idle" %} hidden{% endif %}>{{ snapshot.progress.percent }}%</progress>
+  <p id="sync-where" class="muted">{{ snapshot.progress.text }}</p>
   <pre id="sync-log" class="sync-log" tabindex="0" aria-label="Sync progress">{{ snapshot.lines | join("\n") }}</pre>
 
   <div id="sync-result"{% if not snapshot.summary and not snapshot.coverage and not snapshot.message %} hidden{% endif %}>

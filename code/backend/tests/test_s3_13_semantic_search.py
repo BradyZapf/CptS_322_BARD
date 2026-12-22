@@ -2,7 +2,7 @@
 Spec: specs/features/S3-13-semantic-search/
 
 Every test uses FakeEmbedder (tests/fakes.py), a hand-written stand-in for the model, except
-the ones marked `real_model`: those need `pip install .[semantic]` and `bard semantic download`,
+the ones marked `real_model`: those need `bard semantic download` (fastembed is part of BARD),
 are left out of a plain `pytest` run, and run in CI's semantic job (`pytest -m real_model`).
 """
 
@@ -363,12 +363,12 @@ def test_bard_semantic_download_is_the_one_command_that_downloads(monkeypatch, t
     assert "only time BARD downloads it" in out and "bard semantic rebuild" in out
 
 
-def test_bard_semantic_download_without_the_extra_says_how_to_install(monkeypatch, tmp_path, capsys):
+def test_bard_semantic_download_without_fastembed_says_to_reinstall(monkeypatch, tmp_path, capsys):
     monkeypatch.setitem(sys.modules, "fastembed", None)
     monkeypatch.setattr(cli, "User", lambda: User(tmp_path / "BARD", tmp_path / "cfg.json"))
     assert cli.main(["semantic", "download"]) == 1
     out = capsys.readouterr().out
-    assert out.strip() == "Search by meaning is not installed. Install it with: pip install .[semantic]"
+    assert out.strip() == INSTALL_HINT and "Reinstall BARD" in out
 
 
 def test_bard_semantic_download_that_fails_says_why(monkeypatch, tmp_path, capsys):
@@ -552,7 +552,7 @@ def test_the_query_is_embedded_by_the_local_embedder_only(tmp_path):
 @pytest.mark.parametrize("numpy_installed", [True, False])
 def test_hybrid_search_over_five_thousand_passages_is_under_one_second(tmp_path, monkeypatch,
                                                                        numpy_installed):
-    """NFR-04 with search by meaning on, with NumPy (the [semantic] extra) and without it."""
+    """NFR-04 with search by meaning on, with NumPy (it comes with fastembed) and without it."""
     embedder = FakeEmbedder()
     index = SearchIndex(tmp_path / "index.db", embedder=embedder)
     index.add_item(page(0, "Topic 0."))  # makes the tables
@@ -581,8 +581,8 @@ def test_hybrid_search_over_five_thousand_passages_is_under_one_second(tmp_path,
 
 
 def test_similarities_are_cosines_with_numpy_or_plain_python():
-    """Both branches of _similarities() give the cosine; the NumPy one runs when the [semantic]
-    extra is installed (it brings NumPy), the plain one always."""
+    """Both branches of _similarities() give the cosine; the NumPy one runs when NumPy is
+    installed (fastembed brings it), the plain one always."""
     query = semantic._normalized([1.0, 2.0, 3.0])
     blobs = [semantic._normalized(v).tobytes() for v in ([1, 2, 3], [3, 2, 1], [0, 0, 1])]
     expected = [1.0, 10 / 14, 3 / 14 ** 0.5]
@@ -781,7 +781,7 @@ def test_the_evaluation_script_prints_the_numbers():
 
 @pytest.mark.real_model
 def test_with_the_real_model_hybrid_beats_keyword_and_keeps_the_floor(tmp_path):
-    """Needs `pip install .[semantic]` and `bard semantic download`. CI runs it in its semantic
+    """Needs `bard semantic download` (fastembed is part of BARD). CI runs it in its semantic
     job; locally: `pytest -m real_model --no-cov`."""
     embedder, reason = semantic.load_embedder()
     assert embedder is not None, reason

@@ -53,8 +53,9 @@ jobs:
       # (about 2.5 GB), so torch and torchvision come from PyTorch's CPU-only index first.
       - if: runner.os == 'Linux'
         run: pip install torch torchvision --index-url https://download.pytorch.org/whl/cpu
-      # [semantic] too: a user can have both, so CI proves the two extras install together.
-      - run: pip install -e ".[dev,ocr,semantic]"
+      # fastembed (search by meaning) is a main dependency (#132), so this also proves it and
+      # the OCR extra install together.
+      - run: pip install -e ".[dev,ocr]"
       # The OCR model (about 1.7 GB) is kept between runs, so CI downloads it once per OS
       # and model revision, not on every run. Keep the key's revision in step with
       # OCR_MODEL_REVISION in ocr.py.
@@ -71,8 +72,8 @@ jobs:
           BARD_REQUIRE_OCR: "1"
 
   # Search by meaning (S3-13) with the real model, on one OS. The other jobs use the
-  # hand-written FakeEmbedder; this one installs the [semantic] extra, downloads the model the
-  # way a user does (bard semantic download), and runs the tests marked real_model plus the
+  # hand-written FakeEmbedder; this one downloads the model the way a user can
+  # (bard semantic download; fastembed comes with BARD itself, #132), and runs the tests marked real_model plus the
   # evaluation script, so a model that stops finding paraphrases fails the build.
   semantic:
     needs: lint
@@ -90,7 +91,7 @@ jobs:
         with:
           path: .bard-models
           key: bard-model-bge-small-en-v1.5
-      - run: pip install -e ".[dev,semantic]"
+      - run: pip install -e ".[dev]"
       - run: bard semantic download
       - run: pytest -m real_model --no-cov -q
       - run: python scripts/eval_search.py

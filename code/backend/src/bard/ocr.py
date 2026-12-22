@@ -68,6 +68,8 @@ LAPTOP_WARNING = "not recommended on laptops: it is slow and keeps the CPU busy"
 OCR_OFF_HINT = ("OCR is turned off, turn it on in BARD's Setup page under Settings (or with "
                 f"`bard ocr on`, or `bard sync --ocr` for one sync); {LAPTOP_WARNING}")
 MODEL_DOWNLOAD_SIZE = "about 1.7 GB"  # what the Setup page and `bard ocr download` say first
+MODEL_DOWNLOAD_MB = 1700  # the same, for the page's "640 of about 1700 MB" progress (#132)
+RETRY_COMMAND = "Run `bard ocr download` again; it picks up where it stopped."
 
 _WORD = re.compile(r"[^\W\d_]{2,}|\d+")  # runs of 2+ letters, or runs of digits
 _OTSL_CELL = re.compile(r"<(?:fcel|ecel|lcel|ucel|xcel|ched|rhed|srow)>")
@@ -416,9 +418,10 @@ def check_image() -> Image:
     return image
 
 
-def download_and_check(say: Callable[[str], None] = print) -> int:
+def download_and_check(say: Callable[[str], None] = print, again: str = RETRY_COMMAND) -> int:
     """`bard ocr download`: get the model once, then read a drawn image with it to prove it works
-    on this computer. 0 if it works, 1 if not (with a plain-words reason)."""
+    on this computer. 0 if it works, 1 if not (with a plain-words reason). `again` is what a
+    failed download tells the user to do (#132: the page says its own button, not a command)."""
     if not _extra_installed():
         say(OCR_HINT)
         return 1
@@ -426,8 +429,7 @@ def download_and_check(say: Callable[[str], None] = print) -> int:
     try:
         folder = download_model()
     except Exception as e:
-        say(f"The download failed ({type(e).__name__}: {e}). Run `bard ocr download` again; "
-            "it picks up where it stopped.")
+        say(f"The download failed ({type(e).__name__}: {e}). {again}")
         return 1
     say(f"Saved in {folder}. Checking that it reads (up to a minute)...")
     try:

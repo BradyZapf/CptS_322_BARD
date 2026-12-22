@@ -10,6 +10,10 @@ computer's scheduler is never changed (automatic sync is only recorded), no mode
 (the Settings step's downloads are pretend),
 and the throwaway folder is deleted when you stop it with Ctrl-C.
 
+The fake Canvas answers a little slowly while a sync runs (DEMO_DELAY a request), so the first
+sync takes about 15 to 20 seconds and its progress bar visibly fills in, as a real one would;
+the real app and the tests have no delay. --delay 0 turns it off.
+
 On the Connect step, use the Canvas address and demo token this script prints. The "Get my
 token" link points at the fake address, so it does not open a real page.
 """
@@ -29,6 +33,9 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
 DEMO_TOKEN = "demo-token-not-real-1234"
+DEMO_DELAY = 0.6  # seconds per fake Canvas answer while a sync runs (#132: progress you can see)
+# What the pretend downloads count up to, so their progress looks like the real ones
+DEMO_SIZES_MB = {"ocr": 1700, "meaning": 67}
 
 
 def _throwaway_home() -> Path:
@@ -81,6 +88,46 @@ def build_courses(fc) -> None:  # noqa: ANN001  (FakeCanvas, imported late)
     summer.file("formula-sheet.pdf", text_pdf("Mean, variance and standard deviation") * 10)
 
 
+def paced(answer, syncing, delay: float, sleep=None):  # noqa: ANN001, ANN201
+    """#132: the fake Canvas's answer function, slowed by `delay` seconds while `syncing()` is
+    true (the demo's first sync), and as fast as ever otherwise (connecting, the course scan)."""
+    import time
+    sleep = sleep or time.sleep
+
+    def answer_slowly(request):  # noqa: ANN001, ANN202
+        if delay > 0 and syncing():
+            sleep(delay)
+        return answer(request)
+    return answer_slowly
+
+
+def only_the_demo_canvas(answer, url: str):  # noqa: ANN001, ANN201
+    """Any address but the demo's is "could not reach", as a mistyped one is in the real app;
+    the fake itself raises an error meant for tests."""
+    import requests
+
+    def answer_or_unreachable(request):  # noqa: ANN001, ANN202
+        if not (request.url or "").startswith(url + "/"):
+            raise requests.ConnectionError("the demo only has its own made-up Canvas")
+        return answer(request)
+    return answer_or_unreachable
+
+
+def only_inside(home: Path, check):  # noqa: ANN001, ANN201
+    """The folder step accepts only folders in the throwaway home. Otherwise someone trying the
+    demo could pick their real archive, and its pretend sync or Erase would run on it."""
+    from bard.archive_folder import Checked
+
+    def check_inside(text: str):  # noqa: ANN202
+        checked = check(text)
+        if checked.path is not None and not checked.path.is_relative_to(home.resolve()):
+            return Checked(checked.path, problem=f"This demo only saves inside {home}, so it can "
+                                                 "never touch your real files.",
+                           suggestion=home / "My coursework")
+        return checked
+    return check_inside
+
+
 def _no_real_scheduler() -> None:
     """Automatic sync on the demo page is recorded, never put in the computer's scheduler."""
     from bard import schedule
@@ -92,8 +139,9 @@ def _no_real_scheduler() -> None:
 
 
 def _fake_models(server) -> None:  # noqa: ANN001  (WebServer, imported late)
-    """The Settings step's downloads are pretend in the demo: a few progress lines, no network,
-    and afterwards the part shows as downloaded (a made-up engine stands in for the model)."""
+    """The downloads are pretend in the demo: a few progress lines, no network, and afterwards
+    the part shows as downloaded (a made-up engine stands in for the model). Search by meaning's
+    starts by itself after connecting, as in the real app (#132)."""
     import time
 
     from bard_web import extras
@@ -104,10 +152,19 @@ def _fake_models(server) -> None:  # noqa: ANN001  (WebServer, imported late)
     have = {"ocr": False, "meaning": False}
 
     def pretend(kind):  # noqa: ANN001, ANN202
-        def download(say):  # noqa: ANN001, ANN202
-            for step in ("Connecting", "Downloading", "Checking"):
-                say(f"{step}... (demo: nothing is really downloaded)")
+        total = DEMO_SIZES_MB[kind]
+
+        def download(say, progress):  # noqa: ANN001, ANN202
+            say(f"Downloading (demo: nothing is really downloaded, about {total} MB pretended)...")
+            steps = 8
+            started = time.monotonic()
+            for n in range(1, steps + 1):
                 time.sleep(1)
+                progress(extras.progress_text(total * n // steps, total, started - 3, 0)
+                         + " (demo)")
+            say("Checking that it works... (demo)")
+            time.sleep(1)
+            progress("")
             have[kind] = True
             return True
         return download
@@ -127,6 +184,8 @@ def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
     parser.add_argument("--port", type=int, default=5055)
     parser.add_argument("--no-browser", action="store_true", help="only print the address")
+    parser.add_argument("--delay", type=float, default=DEMO_DELAY,
+                        help="seconds per fake Canvas answer during a sync (0: as fast as possible)")
     args = parser.parse_args(argv)
 
     tmp = _throwaway_home()
@@ -143,10 +202,16 @@ def main(argv: list[str] | None = None) -> int:
     schedule.home_dir = lambda: tmp  # the sync lock and schedule state stay in the throwaway home
     _no_real_scheduler()
     try:
-        with FakeCanvas(token=DEMO_TOKEN) as fc:
+        fc = FakeCanvas(token=DEMO_TOKEN)
+        server = None
+        # set before the fake starts: it registers its answer function when it is entered
+        fc._answer = paced(only_the_demo_canvas(fc._answer, URL), lambda: server is not None and server.sync_job is not None
+                           and server.sync_job.state == "running", args.delay)
+        with fc:
             build_courses(fc)
             user = User(tmp / "BARD", tmp / ".bard" / "config.json")
             server = WebServer(user.storage_path, port=args.port, user=user)
+            server.check_folder = only_inside(tmp, server.check_folder)
             _fake_models(server)
             url = server.url()
             print("BARD first-time setup demo (made-up courses, nothing real)\n")

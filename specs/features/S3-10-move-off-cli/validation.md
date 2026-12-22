@@ -107,17 +107,26 @@ FakeCanvas; the scheduler lock lives in a throwaway home.
   `test_the_running_total_counts_past_terms_only_when_asked`,
   `test_past_terms_download_once_and_a_rescan_serves_them_from_the_archive`,
   `test_without_past_terms_the_wizard_never_downloads_a_past_course`.
-- R6 settings (#132, `test_s3_10_web_settings.py`) -> page: `test_ocr_is_off_by_default_and_labelled_not_for_laptops`,
+- R6 settings (#132, `test_s3_10_web_settings.py`) -> OCR page: `test_ocr_is_off_by_default_and_labelled_not_for_laptops`,
+  `test_the_ocr_section_explains_why_when_the_cost_and_that_it_is_experimental`,
+  `test_the_ocr_section_links_to_its_readme_section_on_github` (the anchor must match a README heading),
   `test_each_download_shows_its_size_before_downloading`,
-  `test_without_the_python_extra_the_page_explains_and_offers_no_download`, `test_a_ready_model_says_so`;
+  `test_without_the_python_extra_the_page_explains_and_offers_no_download`,
+  `test_the_installed_app_says_step_by_step_how_to_get_ocr`, `test_a_ready_ocr_model_says_so`;
   download: `test_downloading_runs_in_the_background_and_never_turns_ocr_on`,
   `test_a_failed_download_says_it_did_not_finish`, `test_a_crashing_download_ends_plainly`,
   `test_one_download_of_each_at_a_time`, `test_the_page_uses_the_commands_own_download_functions`,
   `test_the_meaning_download_without_the_extra_says_so`;
+  search by meaning always on: `test_setup_downloads_the_meaning_model_by_itself_once_connected`,
+  `test_connecting_starts_the_meaning_download`, `test_no_download_starts_when_the_model_is_there_or_cannot_run`,
+  `test_there_is_no_search_by_meaning_setting`, `test_a_ready_model_shows_one_quiet_line`,
+  `test_the_line_shows_the_download_running_with_its_progress`,
+  `test_a_failed_meaning_download_says_syncs_still_work_and_offers_a_retry`,
+  `test_the_real_meaning_download_reports_progress_and_a_failure_plainly`,
+  `test_sync_uses_search_by_meaning_with_no_setting`, `test_an_old_meaning_off_setting_is_ignored`,
+  `test_web_and_cli_search_use_meaning_with_no_setting`;
   on/off: `test_turning_ocr_on_and_off_saves_the_setting_and_keeps_the_rest`,
-  `test_turning_search_by_meaning_off_is_used_by_web_search`, `test_search_by_meaning_off_is_used_by_cli_search`,
-  `test_search_by_meaning_off_embeds_nothing_on_sync`, `test_cli_semantic_on_and_off`,
-  `test_an_old_config_has_search_by_meaning_on`, `test_the_ocr_off_reason_points_to_the_setup_page_first`;
+  `test_the_ocr_off_reason_points_to_the_setup_page_first`;
   safe: `test_settings_actions_need_the_csrf_token_and_this_site`, `test_an_unknown_kind_is_refused`,
   `test_the_public_demo_has_no_settings_actions`, `test_the_settings_script_writes_text_never_html`,
   `test_status_checks_look_on_disk_only`; `bard setup` keeping the schedule:
@@ -142,7 +151,8 @@ FakeCanvas; the scheduler lock lives in a throwaway home.
   `test_the_app_runs_a_command_it_is_given`, `test_the_app_with_no_command_opens_the_page`,
   `test_the_app_opens_the_same_archive_as_python_dash_m_bard`,
   `test_the_app_honors_bard_home_and_bard_config`, `test_the_launcher_and_the_cli_use_the_same_defaults`;
-  build files: `test_pyinstaller_is_a_build_only_extra`, `test_the_bundle_leaves_out_ocr_and_search_by_meaning`,
+  build files: `test_pyinstaller_is_a_build_only_extra`, `test_the_bundle_has_search_by_meaning_and_leaves_out_ocr`,
+  `test_search_by_meaning_is_a_main_dependency`,
   `test_the_windows_installer_is_per_user_with_a_desktop_shortcut`,
   `test_the_workflow_builds_all_three_on_a_tag_or_by_hand`; Linux install script (temp folders):
   `test_install_puts_the_app_a_menu_entry_and_a_desktop_shortcut`,
@@ -153,16 +163,78 @@ FakeCanvas; the scheduler lock lives in a throwaway home.
   `test_remove_refuses_a_folder_not_named_bard_app`. SIGTERM: `test_main_uses_the_users_archive`
   (test_s3_10_launcher.py). Not-connected schedule text on the page:
   `test_not_connected_the_page_points_to_connect_and_the_cli_to_the_command` (test_s3_10_web_setup.py).
+- R9 everything is expected (#132, `test_s3_10_setup_fixes.py`) -> Connect:
+  `test_connect_is_written_for_someone_who_never_heard_of_a_token`,
+  `test_the_connect_script_explains_an_empty_address_and_shows_the_address_it_will_use`,
+  `test_a_rejected_key_says_the_likely_reasons`, `test_the_cli_connect_shares_the_reasons`,
+  `test_connect_stays_on_connect_says_who_and_says_what_the_helper_download_is`; Terms:
+  `test_terms_has_one_way_forward_and_it_saves`,
+  `test_ticking_a_course_chooses_only_ticked_and_nothing_is_greyed_out`; Settings:
+  `test_one_save_writes_the_whole_settings_page_and_stays`, `test_save_and_continue_saves_then_moves_on`,
+  `test_a_settings_save_with_nothing_to_download_saves_nothing` (2 cases),
+  `test_a_bad_schedule_is_refused`, `test_the_settings_save_needs_the_csrf_token`; OCR progress:
+  `test_progress_text_gives_mb_and_the_time_left`, `test_the_ocr_download_reports_mb_and_a_web_retry`,
+  `test_the_ocr_box_shows_the_progress_line`, `test_the_cli_still_says_its_own_command_when_the_download_fails`;
+  OCR where it cannot run (test_s3_10_web_settings.py):
+  `test_where_ocr_cannot_run_it_is_one_sentence_with_read_more_and_nothing_to_click` (2 cases),
+  `test_ocr_cannot_be_turned_on_where_it_cannot_run`,
+  `test_ocr_saved_as_on_where_it_cannot_run_can_still_be_turned_off`; First sync:
+  `test_the_progress_bar_follows_a_real_sync`, `test_the_bar_counts_making_things_searchable_after_the_courses`,
+  `test_the_finished_first_sync_stays_with_setup_complete`,
+  `test_first_sync_shows_a_summary_then_syncs_and_stays_with_setup_complete` and
+  `test_the_sync_script_never_opens_another_page_by_itself` (test_s3_10_web_wizard.py); Open folder:
+  `test_open_folder_opens_only_the_archive_folder`, `test_a_failed_open_says_so`,
+  `test_the_file_manager_is_started_with_the_folder_as_one_argument` (2 cases); course list:
+  `test_the_course_list_shows_names_where_files_are_and_when_each_was_synced`; key banner:
+  `test_a_key_that_stops_working_shows_a_banner_until_reconnecting`; closed tab and address:
+  `test_a_tab_left_open_says_bard_closed_instead_of_a_browser_error`,
+  `test_the_launcher_reuses_the_same_address_so_bookmarks_keep_working`,
+  `test_a_taken_port_gets_a_new_one_but_keeps_the_secret`,
+  `test_a_damaged_address_file_gets_a_fresh_secret` (2 cases); demo:
+  `test_the_demo_slows_the_fake_canvas_only_during_a_sync`; installers:
+  `test_the_installers_build_for_intel_macs_too_with_distinct_names`. Connect staying put:
+  `test_connecting_starts_the_course_scan_and_stays_on_connect_until_next` (test_s3_10_web_wizard.py).
+- R10 the rest of the walkthrough (#132, `test_s3_10_last_sync.py`) -> pages:
+  `test_only_setup_is_offered_until_something_is_downloaded`, `test_the_public_demo_always_has_its_tabs`,
+  `test_welcome_says_what_the_student_will_need`,
+  `test_settings_says_when_automatic_sync_runs_as_the_scheduler_does`,
+  `test_erase_is_in_plain_words_with_the_file_list_under_it`; the last sync:
+  `test_a_sync_cut_off_or_failed_elsewhere_is_said_on_every_page` (2 cases),
+  `test_a_good_running_or_unreadable_last_sync_shows_no_banner`,
+  `test_syncing_again_from_the_page_clears_the_banner`,
+  `test_a_failure_after_this_pages_own_sync_still_shows`,
+  `test_this_pages_own_failed_sync_is_not_said_twice`,
+  `test_a_key_rejected_in_a_scheduled_sync_shows_the_banner_until_reconnecting`,
+  `test_every_sync_records_how_it_ended_and_nothing_private`,
+  `test_a_sync_without_the_course_list_counts_as_failed`,
+  `test_a_first_sync_without_the_course_list_is_not_setup_complete`,
+  `test_a_record_that_cannot_be_written_never_stops_a_sync`,
+  `test_erase_removes_the_last_sync_record`; demo:
+  `test_the_demo_answers_a_wrong_address_like_the_real_app`.
+- R11 the archive folder (#132, `test_s3_10_archive_folder.py`): every bullet, in the file's own
+  sections: which folders may be used, the saved choice, a missing folder, erase, the page's step,
+  the computer's folder window, the shortcut and the demo. The folder window itself (zenity,
+  kdialog, osascript, PowerShell) is replaced in the tests and needs a try on each system.
 - By hand on Linux: build, unpack and install into temp folders, launch with a temporary HOME:
   health answers for `$HOME/BARD`, the first page is the welcome step, SIGTERM removes the state file.
 - Windows and macOS installers: only built in CI, not run by hand yet.
 - Demo, by hand: `deploy/demo_first_setup.py` runs the page against the fake Canvas in a
-  throwaway home that starts not connected.
+  throwaway home that starts not connected. Its paced first sync (all current courses, 46
+  requests) took 15.7 s in a scratch run; with past terms ticked (89 requests) 31.9 s.
 
 ## Tests that would fail if the feature broke
 
 Checked by opening each hole on purpose and running the tests, then restoring the code:
 
+- R9 and R10, against the last-sync, setup-fixes and web-settings tests: Connect jumps to Terms -> 1 fails;
+  Settings' Save moves on -> 1; no "Setup complete" -> 2; OCR turned on where it cannot run -> 1;
+  this page's key banner gone -> 1; a new address every launch -> 2; the bar does not move -> 2;
+  Open folder opens another folder -> 1; every tab during setup -> 1; tabs hidden on the public
+  demo -> 1; no banner for a bad sync -> 4; the banner repeats this page's own failure -> 1; a
+  later failure hidden -> 1; a scheduled sync's rejected key ignored -> 1; a reconnect keeps the
+  old rejection -> 1; a missing course list counts as done -> 1, and shows "Setup complete" -> 1; a
+  cut-off sync looks running -> 1; a failed record write stops the sync -> 1; erase keeps the
+  record -> 1; erase hides the file list -> 1
 - no CSRF check -> 2 tests fail
 - no Origin check -> 1 test fails
 - POST allowed on every route -> 3 tests fail

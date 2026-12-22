@@ -20,8 +20,8 @@ All paths are under `code/backend/` unless they start with `code/frontend/`, `do
 | `tests/search_eval_set.py` (new) | the evaluation archive and queries, and the metrics |
 | `tests/conftest.py` | every test but `real_model` ones sees an empty model folder |
 | `scripts/eval_search.py` (new) | prints recall@5 and MRR for keyword, meaning and hybrid |
-| `pyproject.toml` | `[semantic]` extra, `real_model` marker left out of a plain run |
-| `.github/workflows/ci.yml` | `semantic` job: install the extra, `bard semantic download`, `pytest -m real_model`, the script |
+| `pyproject.toml` | `fastembed` (a main dependency since #132; was the `[semantic]` extra), `real_model` marker left out of a plain run |
+| `.github/workflows/ci.yml` | `semantic` job: install BARD, `bard semantic download`, `pytest -m real_model`, the script |
 | `features/searching_by_meaning.feature` (new) | the behaviour, FR-11 |
 | `docs/TraceabilityMatrix.md`, `docs/Reports/02_Design.md`, `docs/Reports/03_TestPlan.md` | FR-11 row, design decision, TC-12 |
 | `specs/constitution/mission.md`, `roadmap.md`, `tech-stack.md` | rule 4 reading, out of the Icebox, the stack row |

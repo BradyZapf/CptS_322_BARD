@@ -1,5 +1,5 @@
 {% extends "base.html" %}
-{# The Setup tab (#132): the five steps of first-time setup, each with what is set now, so any
+{# The Setup tab (#132): the six steps of first-time setup, each with what is set now, so any
    step can be run again. The public demo has no Setup. #}
 {% block content %}
 <h1>Setup</h1>
@@ -14,6 +14,8 @@
 <ol class="setup-steps">
   <li><h2><a href="{{ base }}/setup/welcome">Welcome</a></h2>
     <p class="muted">What BARD saves, and where on this computer.</p></li>
+  <li><h2><a href="{{ base }}/setup/folder">Folder</a></h2>
+    <p>Saving to <code class="folder-path">{{ storage }}</code>.</p></li>
   <li><h2><a href="{{ base }}/setup/connect">Connect</a></h2>
     {% if account %}<p>Connected to <strong>{{ account[0] }}</strong>{% if account[1] %} as <strong>{{ account[1] }}</strong>{% endif %}.</p>
     {% else %}<p class="status-reason">Not connected to Canvas yet. <a href="{{ base }}/setup/connect">Connect to Canvas</a> first.</p>{% endif %}</li>

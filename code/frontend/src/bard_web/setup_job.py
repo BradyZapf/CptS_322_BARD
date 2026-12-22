@@ -25,11 +25,12 @@ import re
 import tempfile
 import threading
 from collections.abc import Callable
+from contextlib import suppress
 from dataclasses import dataclass, fields
 from datetime import datetime, timezone
 from pathlib import Path
 
-from bard import setup
+from bard import archive_folder, setup
 from bard.canvas_connection import CanvasUnreachable, NotAvailable, TokenRejected
 from bard.models import Course, CourseEstimate
 from bard.user import User, secure_dir
@@ -172,9 +173,11 @@ class SetupJob:
 
     def _save(self) -> None:
         """Write the finished scan beside the coursework, owner-only, swapped in whole."""
+        if self.user.folder_problem():  # #132: never make a missing folder again, empty
+            return
         folder = self.user.storage_path
         try:
-            secure_dir(folder)
+            secure_dir(folder, strict=False)
             payload = json.dumps({"version": _SCAN_VERSION, "rows": [r.as_dict() for r in self.rows],
                                   "current": sorted(self._current),
                                   "scanned_at": (self.scanned_at or datetime.now(timezone.utc)).isoformat()})
@@ -207,14 +210,36 @@ class SetupJob:
             self._thread.start()
         return STARTED
 
+    def _reset(self) -> None:
+        self.state, self.message, self.course_count = IDLE, "", 0
+        self.estimates, self.rows, self._current = [], [], set()
+        self.scanned_at = None
+
+    def folder_changed(self, old: Path, keep_scan: bool = True) -> None:
+        """#132. Another folder is in use: keep this page's finished scan with it, or read the
+        one saved there (always, after an erase: keep_scan=False). An old folder that never held
+        coursework keeps no scan."""
+        with self._guard:
+            if self.state == RUNNING:
+                return
+            done = self.state == DONE and keep_scan
+            if not done:
+                self._reset()
+        if done:
+            self._save()
+        else:
+            self._load()
+        with suppress(OSError):  # the old folder may be gone
+            # samefile: the default may be a link to the folder just chosen
+            if not os.path.samefile(old, self.user.storage_path) and not archive_folder.is_archive(old):
+                (old / SCAN_FILE).unlink(missing_ok=True)
+
     def forget(self) -> None:
         """#132. Drop the last scan's results (after an erase). Does nothing while one runs."""
         with self._guard:
             if self.state == RUNNING:
                 return
-            self.state, self.message, self.course_count = IDLE, "", 0
-            self.estimates, self.rows, self._current = [], [], set()
-            self.scanned_at = None
+            self._reset()
         try:
             self.scan_file.unlink(missing_ok=True)
         except OSError:

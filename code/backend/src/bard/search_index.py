@@ -131,14 +131,12 @@ def _short(text: str, limit: int = SNIPPET_CHARS) -> str:
 
 
 class SearchIndex:
-    def __init__(self, index_path: str | os.PathLike, embedder: Embedder | None | object = _NOT_LOADED,
-                 off_reason: str = ""):
+    def __init__(self, index_path: str | os.PathLike, embedder: Embedder | None | object = _NOT_LOADED):
         """`embedder` is for tests (a fake) and callers that already loaded one. Left out, the
         real model is loaded on the first search by meaning, if it is installed."""
         self.index_path = Path(index_path)
         self._embedder = embedder
-        # #132: why search by meaning is off when the caller turned it off (embedder=None)
-        self._embedder_reason = off_reason
+        self._embedder_reason = ""
         self._batch_db: sqlite3.Connection | None = None
 
     def _connect(self) -> sqlite3.Connection:

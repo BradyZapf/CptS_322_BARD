@@ -35,7 +35,8 @@ not merged, however good the feature is.
    tools, not in BARD. Search by meaning (S3-13) is allowed under this rule: its embedding
    model only turns text into numbers so similar passages can be found. It writes nothing, and
    search still returns the real passages from the archive. The model runs on the user's
-   computer and is downloaded only when the user runs `bard semantic download`.
+   computer and is downloaded once: by first-time setup right after the user connects (#132),
+   or by `bard semantic download`. Downloading it sends none of the user's data.
 5. **Token safety (NFR-06).** The token lives in one file readable only by the user, and only
    `CanvasConnection` uses it. It is never printed, logged or committed.
 6. **Works offline after a sync (NFR-02)**, and on Windows, macOS and Linux (NFR-07).
