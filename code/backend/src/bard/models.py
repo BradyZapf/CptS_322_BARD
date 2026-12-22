@@ -127,6 +127,14 @@ class CourseItem(ABC):
         """The readable text of this item, as saved in its .md file."""
 
 
+def _same_number(grade: str, score: float) -> bool:
+    """True if Canvas's grade text only repeats the score ("17.5" for 17.5)."""
+    try:
+        return abs(float(grade) - score) < 0.01
+    except ValueError:
+        return False
+
+
 @dataclass
 class Submission:
     """The user's own submission to an assignment (an assignment has at most one)."""
@@ -137,6 +145,29 @@ class Submission:
     score: float | None = None
     # The files the user handed in. Filled by the submission download (S2-12); empty until then.
     attachments: list[CourseFile] = field(default_factory=list)
+    # #146: what Canvas says about it, so the saved text can tell "not graded yet" from zero.
+    workflow_state: str = ""  # Canvas's own word: "unsubmitted", "submitted", "graded", ...
+    excused: bool = False
+    missing: bool = False
+    late: bool = False
+
+    def score_text(self) -> str:
+        """#146. The result in words: "17.5", "5.0 (complete)", "excused", "not graded yet".
+        Never 0 unless the score really is 0 (mission rule 8)."""
+        if self.excused:
+            return "excused"
+        if self.score is not None:
+            result = str(round(self.score, 4))  # Canvas can send 2.3000000000000003
+            if self.grade and not _same_number(self.grade, self.score):
+                result += f" ({self.grade})"
+        elif self.grade:
+            result = self.grade
+        elif self.workflow_state == "graded":
+            result = "graded, but Canvas does not show the score yet"
+        else:
+            result = "not graded yet"
+        flags = [name for name, on in (("late", self.late), ("missing", self.missing)) if on]
+        return ", ".join([result, *flags])
 
     def is_late(self, due_date: datetime | None) -> bool:
         return bool(due_date and self.submitted_at and self.submitted_at > due_date)
@@ -163,7 +194,10 @@ class Assignment(CourseItem):
 
     def to_text(self) -> str:
         due = self.due_date.isoformat() if self.due_date else "no due date"
-        return f"# {self.title}\n\nDue: {due}\nPoints: {self.points_possible}\n\n{self.description}\n"
+        # #146: no Score line when Canvas said nothing about a submission (unknown is not zero)
+        score = f"Score: {self.submission.score_text()}\n" if self.submission else ""
+        return (f"# {self.title}\n\nDue: {due}\nPoints: {self.points_possible}\n{score}"
+                f"\n{self.description}\n")
 
 
 @dataclass

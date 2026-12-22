@@ -3,6 +3,7 @@ search index, so a phrase inside the file can be found by search (FR-03, FR-04, 
 S2-11: a PDF or Word file whose text cannot be read (a scan, a locked PDF, a damaged file) is
 marked unreadable with a reason instead, and the original is kept with no .md.
 S2-12: the user's own submission files are saved too, under the course's "submissions" folder.
+#146: the score is saved with each assignment.
 Spec: specs/features/S2-C-file-work/
 """
 
@@ -11,8 +12,11 @@ from pathlib import Path
 
 import pytest
 
-from bard.models import CourseFile, FileStatus
+from bard.models import Assignment, CourseFile, FileStatus, Submission
 from bard.search_index import SearchIndex
+from bard.setup import SyncChoices
+from bard.sync import SyncCoursework
+from bard.user import User
 from fakes import FakeCanvas, locked_pdf, scanned_pdf, text_pdf, word_file
 
 
@@ -408,3 +412,94 @@ def test_a_submission_file_that_cannot_be_downloaded_gets_a_status_and_a_reason(
     assert any("essay.docx" in what and "403" in reason for what, reason in report.missed)
     submissions_dir = archive / "FAKE-101" / "submissions"
     assert not submissions_dir.exists() or list(submissions_dir.glob("*.docx")) == []
+
+
+# ---------------------------------------------------------------- #146: scores
+
+
+def assignment_md(archive: Path, title: str) -> str:
+    (path,) = (archive / "FAKE-101" / "assignments").glob(f"{title}-*.md")
+    return path.read_text(encoding="utf-8")
+
+
+def test_a_score_is_saved_even_with_nothing_handed_in_on_canvas(fc, archive):
+    """An in-person exam: graded, but with no submitted_at and no file."""
+    fc.course(1).assignment("Final Exam").graded(8.5)
+
+    fc.sync(archive)
+
+    assert "Points: 10\nScore: 8.5\n\n" in assignment_md(archive, "Final Exam")
+    passages = SearchIndex(archive / "index.db").search("Final Exam")
+    assert any("Score: 8.5" in (archive / p.item.local_path).read_text(encoding="utf-8") for p in passages)
+
+
+def test_a_score_posted_after_the_assignment_was_saved_arrives_on_the_next_sync(fc, archive):
+    """Nothing else about the assignment or the handed-in file changes, only the score."""
+    a = fc.course(1).assignment("Essay 1")
+    attachment = a.submit("essay.docx", word_file("My essay"))
+    fc.sync(archive)
+    assert "Score: not graded yet" in assignment_md(archive, "Essay 1")
+    downloads = [p for _, p in fc.requests].count(f"/files/{attachment.file_id}/download")
+
+    a.graded(7.0)
+    fc.sync(archive)
+    assert "Score: 7.0\n" in assignment_md(archive, "Essay 1")
+
+    a.graded(9.0)  # a regrade
+    fc.sync(archive)
+    text = assignment_md(archive, "Essay 1")
+    assert "Score: 9.0\n" in text and "7.0" not in text
+    # the unchanged file was not downloaded again to get there (NFR-03)
+    assert [p for _, p in fc.requests].count(f"/files/{attachment.file_id}/download") == downloads == 1
+
+
+def test_scores_are_saved_when_only_some_parts_were_chosen(fc, archive):
+    """Choosing parts in setup takes the other listing path, and skips submissions."""
+    fc.course(1).assignment("Quiz 1").graded(3.0)
+
+    SyncCoursework(fc.connection(), archive, choices=SyncChoices(parts={"assignments"})).sync()
+
+    assert "Score: 3.0" in assignment_md(archive, "Quiz 1")
+
+
+def test_scores_need_no_request_of_their_own(fc):
+    c = fc.course(1)
+    c.assignment("Quiz 1").graded(3.0)
+
+    items = fc.connection().get_course_items(c.as_course())
+
+    (quiz,) = [i for i in items if isinstance(i, Assignment)]
+    assert quiz.is_graded()
+    assert not any("submissions" in p for _, p in fc.requests)
+
+
+@pytest.mark.parametrize(("submission", "expected"), [
+    (Submission(1, None), "not graded yet"),
+    (Submission(1, None, missing=True), "not graded yet, missing"),
+    (Submission(1, None, workflow_state="graded"), "graded, but Canvas does not show the score yet"),
+    (Submission(1, None, grade="0", score=0.0), "0.0"),
+    (Submission(1, None, grade="2.3", score=2.3000000000000003, late=True), "2.3, late"),
+    (Submission(1, None, grade="complete", score=5.0), "5.0 (complete)"),
+    (Submission(1, None, grade="B+"), "B+"),
+    (Submission(1, None, grade="0", score=0.0, excused=True), "excused"),
+])
+def test_the_score_line_says_what_canvas_said(submission, expected):
+    a = Assignment(item_id=1, title="Quiz", course_code="FAKE-101", submission=submission)
+    assert f"\nScore: {expected}\n" in a.to_text()
+
+
+def test_no_score_line_when_canvas_says_nothing_about_a_submission():
+    assert "Score" not in Assignment(item_id=1, title="Quiz", course_code="FAKE-101").to_text()
+
+
+def test_the_score_line_does_not_disturb_reading_the_archive_back(fc, archive, tmp_path):
+    from bard_web.export import build_document
+    fc.course(1).assignment("Essay 1").graded(8.5)
+    fc.sync(archive)
+
+    user = User(storage_path=archive, config_file=tmp_path / "config.json")
+    user.load_courses()
+    (loaded,) = user.courses[0].items
+    assert (loaded.title, loaded.points_possible) == ("Essay 1", 10)
+    exported = "\n".join(build_document(archive, "FAKE-101", set()))
+    assert exported.count("Score: 8.5") == 1 and exported.count("Points:") == 1

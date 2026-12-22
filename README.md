@@ -1,8 +1,8 @@
 # BARD
 
-BARD saves your Canvas coursework (assignments, pages, announcements, modules and files) to a
-folder on your own computer, so you can find anything later, see what is due, keep it after a
-course closes, and point your own AI tool at it if you want to.
+BARD saves your Canvas coursework (assignments with your scores, pages, announcements, modules
+and files) to a folder on your own computer, so you can find anything later, see what is due,
+keep it after a course closes, and point your own AI tool at it if you want to.
 
 - **It only reads Canvas.** BARD never submits, edits or deletes anything in Canvas.
 - **BARD talks only to your school's Canvas.** It sends no data anywhere else. The one other

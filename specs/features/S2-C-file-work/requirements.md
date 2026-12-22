@@ -42,3 +42,17 @@ Items: S2-10 to S2-12, see `docs/ProjectManagement/SprintBacklog.md`. This part 
 - An assignment with no submission saves nothing and is not an error
 - A file that cannot be saved gets a status and a reason
 - The test fake (`tests/fakes.py`) covers a submission with a file and one without
+
+## #146 Save the student's scores with each assignment
+
+### Acceptance criteria
+
+- A graded assignment's .md has a `Score:` line under `Points:`, including work with no Canvas submission (an in-person exam)
+- A letter or complete/incomplete grade is kept as well as the number
+- Not graded yet, or graded with the score still hidden, is said in words and never written as 0; no line is written when Canvas says nothing about a submission
+- Excused, missing and late are kept when Canvas says so
+- A score posted or changed after the assignment was saved arrives on the next sync, even if nothing else changed, and unchanged files are not downloaded again (NFR-03)
+- The scores come with the assignment list BARD already reads: no extra requests, and only the user's own submission
+- `bard due`, the export and archives synced before this change still work
+
+**Known limit.** A finished past-term course is downloaded once (S3-14), so a score posted after that download is not picked up.
