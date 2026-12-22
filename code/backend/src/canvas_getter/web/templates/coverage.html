@@ -39,7 +39,7 @@ Files that a module lists but that are not saved are shown too.</p>
 {% elif scans %}
 <p>No files are missing or broken.</p>
 {% else %}
-<p>Every saved PDF and Word file has a text copy, and every file a module lists is saved.</p>
+<p>Every saved file that search reads has a text copy, and every file a module lists is saved.</p>
 {% endif %}
 {% if scans %}
 <h2>Scans</h2>
@@ -52,6 +52,19 @@ Files that a module lists but that are not saved are shown too.</p>
     <li><a href="{{ base }}/file/{{ item.local_path | path_url }}">{{ item.title }}</a>
       <span class="tag">{{ item.status }}</span></li>
   {% endfor %}
+  </ul>
+</details>
+{% endfor %}
+{% endif %}
+{% if unread %}
+<h2>Files search does not look inside</h2>
+<p class="muted">These files are saved and you can open them. Nothing is wrong: Canvas Getter does not
+read these types.</p>
+{% for type, reason, files in unread %}
+<details class="scans">
+  <summary>{{ type }}: {{ files | length }} file{{ "" if files | length == 1 else "s" }}, {{ reason }}</summary>
+  <ul class="item-list">
+    {% for code, name in files %}<li>{{ code }}: {{ name }}</li>{% endfor %}
   </ul>
 </details>
 {% endfor %}

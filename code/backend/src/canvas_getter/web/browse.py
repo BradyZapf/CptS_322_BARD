@@ -21,6 +21,7 @@ from dataclasses import dataclass, field
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
+from canvas_getter.file_text import PICTURES_REASON, TEXT_SUFFIXES
 from canvas_getter.models import (
     OCR_NO_TEXT_REASON,
     SCANNED_REASON,
@@ -59,7 +60,7 @@ _MODULE_TYPE_KIND = {"Assignment": "assignment", "Page": "page", "Discussion": "
 # One course's sync rewrites its text files within this long. Older text files are items
 # Canvas no longer lists, so they do not mark when the last sync started.
 SYNC_WINDOW = timedelta(hours=6)
-_TEXT_COPY_SUFFIXES = (".pdf", ".docx")
+_TEXT_COPY_SUFFIXES = (".pdf", ".docx", *TEXT_SUFFIXES)
 
 NOT_IN_ARCHIVE = "not in the archive"
 # Saved, openable files that search cannot fully read. Not problems: the page shows them in gray.
@@ -270,7 +271,7 @@ def _file_status(path: Path, text_path: Path) -> tuple[str, str]:
         status = ("", "")
         if probe.status == FileStatus.UNREADABLE:
             # with no OCR given, a scan gets exactly SCANNED_REASON; anything else is broken
-            scan = probe.status_reason == SCANNED_REASON
+            scan = probe.status_reason in (SCANNED_REASON, PICTURES_REASON)
             status = (SCAN if scan else str(FileStatus.UNREADABLE), probe.status_reason)
         with _STATUS_CACHE_LOCK:
             _STATUS_CACHE[key] = status

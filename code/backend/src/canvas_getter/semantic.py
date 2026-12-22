@@ -27,6 +27,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Protocol
 
+from .file_text import is_read_here
 from .names import CONFIG_FOLDER
 
 # --------------------------------------------------------------------------- passages (S3-13b)
@@ -117,11 +118,12 @@ def plain_text(text: str) -> str:
     return html.unescape(_HTML_TAG.sub("", text))
 
 
-def split_text(text: str, limit: int = MAX_PASSAGE_CHARS) -> list[str]:
+def split_text(text: str, limit: int = MAX_PASSAGE_CHARS, markup: bool = True) -> list[str]:
     """The passages of one item's text. Headings ("# Title") start a section and stay with its
     text; blank lines separate blocks; a block is split at sentence ends. Plain and
     deterministic: the same text always gives the same passages."""
-    text = plain_text(text)
+    if markup:  # False for code and the like, where "<stdio.h>" is not a tag
+        text = plain_text(text)
     sections: list[tuple[str, list[str]]] = [("", [])]
     block: list[str] = []
 
@@ -163,7 +165,7 @@ def split_item(key: str, course: str, title: str, path: str, text: str,
     item_type = key.split("/")[-2] if key.count("/") >= 2 else ""
     return [Chunk(key=key, course=course, item_type=item_type, title=title, path=path,
                   position=i, text=p)
-            for i, p in enumerate(split_text(text, limit))]
+            for i, p in enumerate(split_text(text, limit, markup=not is_read_here(path)))]
 
 
 # --------------------------------------------------------------------------- the embedder

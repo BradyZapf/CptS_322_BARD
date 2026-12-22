@@ -85,8 +85,8 @@ AI) do the reading and answering; {p} gives you the material and real passages t
 2. A sync read the student's courses from Canvas, read-only: {p} only sends GET requests and
    never changes anything in Canvas.
 3. Each assignment, page, announcement, discussion and module was saved as a `.md` text file.
-   Each file (PDF, slides, Word, images) was saved as the original, and a PDF or Word file also
-   gets a text copy beside it named after the whole original name (`slides-102.pdf` ->
+   Each file (PDF, slides, Word, images) was saved as the original, and a PDF, Word, PowerPoint,
+   Excel, HTML, notebook, text or code file also gets a text copy beside it named after the whole original name (`slides-102.pdf` ->
    `slides-102.pdf.md`).
 4. Scanned PDF pages and PNG/JPG images are read with OCR only when the student turned OCR on
    (`{cli} ocr download`); OCR runs on this computer. A text copy made with OCR starts with

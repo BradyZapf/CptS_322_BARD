@@ -12,6 +12,7 @@ installed; search() merges the two. Without the model, search is keyword only, a
 from __future__ import annotations
 
 import os
+import re
 import sqlite3
 from collections.abc import Iterator
 from contextlib import contextmanager
@@ -19,6 +20,7 @@ from dataclasses import dataclass
 from datetime import datetime, timezone
 from pathlib import Path
 
+from .file_text import SHEET_SUFFIXES, SLIDE_SUFFIXES
 from .models import Announcement, CourseItem, Page, Passage
 from .semantic import Embedder, MeaningHit, VectorIndex, load_embedder
 
@@ -36,6 +38,9 @@ OCR_TRIED_SCHEMA = ("create table if not exists ocr_tried "
 # they are unchanged re-opens only these, not every saved PDF (NFR-03, #110).
 PAGES_NOT_READ_SCHEMA = ("create table if not exists pages_not_read "
                          "(path text primary key, mtime real not null, reason text not null)")
+# S2-10. Files whose text could not be read, so an unchanged one is not opened again (NFR-03).
+TEXT_UNREAD_SCHEMA = ("create table if not exists text_unread "
+                      "(path text primary key, mtime real not null, reason text not null)")
 # S3-14: one row per past-term course that has been fully stored once. A finished course will
 # not change again, so after its one-time download sync records it here and skips it on later
 # runs, and setup shows its stored size instead of scanning Canvas again (#114). Only a course
@@ -110,6 +115,28 @@ def item_key(item: CourseItem) -> str:
     return f"{item.course_code}/{type(item).__name__}/{item.item_id}"
 
 
+# Around each matched word in a raw snippet, to find where in the file the match is.
+_HIT = "\x02"
+_PLACE = re.compile(r"^\[(?:slide \d+|sheet [^\n]*)\]$", re.M)
+
+
+def _placed(raw: str, body: str, path: str) -> str:
+    """The snippet on one line, led by "[slide 12]" or "[sheet Grades]" for slides and sheets."""
+    text = raw.replace(_HIT, "")
+    snippet = " ".join(text.split())
+    if not path.lower().endswith(SLIDE_SUFFIXES + SHEET_SUFFIXES):
+        return snippet
+    lead = 3 if raw.startswith("...") else 0
+    at = body.find(text[lead:].removesuffix("..."))
+    hit = raw.find(_HIT)
+    if at < 0 or hit < 0:
+        return snippet
+    places = _PLACE.findall(body[:at + hit - lead])
+    if not places or snippet.removeprefix("...").startswith(places[-1]):
+        return snippet
+    return f"{places[-1]} {snippet}"
+
+
 def quote_query(query: str) -> str:
     """Quote every word, so FTS5 reads AND / OR / NOT / - as plain words, not operators."""
     return " ".join('"' + word.replace('"', '""') + '"' for word in query.split())
@@ -156,6 +183,7 @@ class SearchIndex:
         db.execute(FIRST_SEEN_SCHEMA)
         db.execute(OCR_TRIED_SCHEMA)
         db.execute(PAGES_NOT_READ_SCHEMA)
+        db.execute(TEXT_UNREAD_SCHEMA)
         _ensure_done_courses(db)
         db.execute(DONE_GRADES_SCHEMA)
         return db
@@ -178,6 +206,14 @@ class SearchIndex:
         """S3-12. Remember that this PDF was saved with some pages not read, so an unchanged
         sync re-checks only these PDFs, not every saved one (NFR-03)."""
         self._note_file("pages_not_read", path, mtime, reason)
+
+    def text_unread_reason(self, path: str, mtime: float) -> str:
+        """S2-10. Why the text of the file at `path` could not be read, or "" if it was never
+        found unreadable (or the file has changed since)."""
+        return self._file_note("text_unread", path, mtime)
+
+    def record_text_unread(self, path: str, mtime: float, reason: str) -> None:
+        self._note_file("text_unread", path, mtime, reason)
 
     def _file_note(self, table: str, path: str, mtime: float) -> str:
         db, owned = self._open()
@@ -349,7 +385,7 @@ class SearchIndex:
         try:
             rows = db.execute(
                 "select course, title, body, item_id, path, "
-                "snippet(docs, 3, '', '', '...', 20), bm25(docs), key "
+                "snippet(docs, 3, char(2), char(2), '...', 20), bm25(docs), key "
                 "from docs where docs match ? order by bm25(docs) limit ?",
                 (match, limit)).fetchall()
         finally:
@@ -357,7 +393,7 @@ class SearchIndex:
         # CourseItem is abstract; a Page carries everything source() needs.
         return [Passage(item=Page(item_id=int(item_id), title=title, course_code=course,
                                   local_path=path, body=body),
-                        snippet=" ".join(snippet.split()), score=-rank,  # bm25: lower is better, so flip it
+                        snippet=_placed(snippet, body, path), score=-rank,  # bm25: lower is better, so flip it
                         match=MATCH_EXACT, key=key)
                 for course, title, body, item_id, path, snippet, rank, key in rows]
 

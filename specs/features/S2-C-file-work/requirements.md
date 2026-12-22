@@ -18,7 +18,13 @@ Items: S2-10 to S2-12, see `docs/ProjectManagement/SprintBacklog.md`. This part 
 - The text is stored on the `CourseFile` and added to the search index, so a phrase that exists only inside the file is found by search
 - `CourseFile.extract_text()` no longer raises `NotImplementedError`, and uses `pypdf` and `python-docx`; its signature is already in `models.py`, so only the body is written and `models.py` needs no other change
 - A second sync does not rewrite the .md of a file that has not changed (NFR-03)
-- Files that are not PDF or Word are left alone and get no .md
+- Files that are not PDF, Word or one of the types below (images are S3-12) are left alone and get no .md
+- PowerPoint (.pptx, .pptm, .ppsx), Excel (.xlsx, .xlsm), HTML, notebooks (.ipynb), plain text and code files get the same .md copy, without OCR and with the standard library only (`canvas_getter.file_text`). Slides are in presentation order, each under `[slide N]`, with tables and speaker notes ("Notes:"); each sheet is under `[sheet Name]`; HTML gives visible text only; notebooks give no images. A very long file or sheet is cut and the copy says so
+- A student's own `.md` or `.txt` file is never overwritten: its copy is `<name>.md` like any other
+- Files are from the internet: unpacked size and member count are limited, XML with a DTD or entities is refused, and zip members are never written to disk. A damaged or password-protected file gets a plain reason
+- Files of these types saved by an older version get their text on the next sync without being downloaded again, also in a past-term course that is already stored
+- A file of a type that is not read (old .doc, .ppt and .xls, zip, audio, video and others) is not a problem: the sync report and the Coverage page list it by type with the reason, as information
+- A search hit in slides or a sheet names the slide or sheet when it can
 - When a re-upload keeps an earlier copy (`(earlier <date>)`, from the re-upload work), its .md copy is kept too, under the earlier copy's name, so search still finds what the old version said; a test syncs, changes the file, syncs again and finds a phrase that is only in the old version
 
 ## S2-11 Mark scanned and locked PDFs as unreadable
@@ -30,7 +36,7 @@ Items: S2-10 to S2-12, see `docs/ProjectManagement/SprintBacklog.md`. This part 
 - A damaged file gets the status unreadable and does not stop the sync
 - For every unreadable file the original is kept and no .md is written
 - Unreadable files are listed in the report with their reason (S2-A)
-- On a later sync, an unchanged file keeps its status: a file that was unreadable is still reported as unreadable with its reason. Canvas Getter re-checks the saved original on disk and does not download it again. Only PDF and Word files are re-checked, so an image is never marked unreadable; a test runs two syncs and includes an image
+- On a later sync, an unchanged file keeps its status: a file that was unreadable is still reported as unreadable with its reason. Canvas Getter re-checks the saved original on disk and does not download it again. PDF, Word and the types above are re-checked, so an image is never marked unreadable (for the types above, a file found unreadable is remembered and not opened again until it changes); a test runs two syncs and includes an image
 
 ## S2-12 Download the user's own submission files
 

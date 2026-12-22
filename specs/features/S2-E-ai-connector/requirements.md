@@ -90,7 +90,7 @@ The archive on disk does not record every file's final status. `list_files` and
 `archive_status` report only what disk proves:
 
 - A file present under a course's `files/` folder was `saved`.
-- A PDF or Word file with no `.md` sidecar beside it is reported `unreadable` (its text could
+- A PDF, Word, slides, sheet, HTML or notebook file with no `.md` sidecar beside it is reported `unreadable` (its text could
   not be extracted at sync time).
 - `blocked` and `failed` files leave nothing on disk, so they cannot be listed from disk alone;
   the tools say this plainly rather than reporting zero. A future sync-manifest (its own story)

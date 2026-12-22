@@ -17,6 +17,17 @@ or `specs/`.
 **Deferred:** the "earlier copy keeps its `.md` too" bullet needs the re-upload work on
 `feature/S2-partA-reupload-versions`, not yet in `main`. See `notes.md`.
 
+**Other file types:**
+
+- `src/canvas_getter/file_text.py` (new): reads slides, sheets, HTML, notebooks, text and code, and
+  lists and reads the pictures embedded in .pptx and .docx (for OCR page picking later).
+- `models.py`: `_read_text()` hands those types to it.
+- `sync.py`: they join `TEXT_SOURCES`; `_read_saved_files()` picks up files saved earlier.
+- `search_index.py`: remembers unreadable files; names the slide or sheet in a snippet.
+- `coverage_report.py`, `sync_report.py`, `web/`, `ai_connector.py`: list unread types, show the
+  text copy as written.
+- `tests/test_s2_c_file_types.py`.
+
 ## S2-11 Mark scanned and locked PDFs as unreadable
 
 - `src/canvas_getter/models.py`: `CourseFile.extract_text()` now sets `status`/`status_reason` to

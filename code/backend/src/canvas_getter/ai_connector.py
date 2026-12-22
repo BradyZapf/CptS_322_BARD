@@ -39,6 +39,13 @@ from pathlib import Path
 from canvas_getter.web.archive import course_folders, read_course
 
 from . import study
+from .file_text import (
+    HTML_SUFFIXES,
+    NOTEBOOK_SUFFIXES,
+    SHEET_SUFFIXES,
+    SLIDE_SUFFIXES,
+    TEXT_SUFFIXES,
+)
 from .models import split_ocr_header
 from .names import SLUG
 from .search_index import SearchIndex
@@ -49,11 +56,13 @@ SYLLABUS_TITLE = "Syllabus"
 # What list_files / archive_status can prove from disk, and what they cannot.
 _DISK_STATUSES = ("saved", "unreadable")
 _OFF_DISK_STATUSES = ("blocked", "failed")
-# A PDF or Word original with no .md sidecar beside it could not be read at sync time (S2-11).
-_TEXT_EXTRACTABLE = (".pdf", ".docx")
+# An original of these types with no .md sidecar beside it could not be read at sync time (S2-11).
+# Plain text and code are not listed: their original can be read as it is.
+_TEXT_EXTRACTABLE = ((".pdf", ".docx") + SLIDE_SUFFIXES + SHEET_SUFFIXES + HTML_SUFFIXES
+                     + NOTEBOOK_SUFFIXES)
 # S3-12: an image whose text OCR read also gets a .md sidecar. Unlike a PDF, an image with no
 # sidecar is not "unreadable" (most images have no text), so it is only in this list.
-_HAS_SIDECAR = _TEXT_EXTRACTABLE + (".png", ".jpg", ".jpeg")
+_HAS_SIDECAR = (".pdf", ".docx", ".png", ".jpg", ".jpeg") + TEXT_SUFFIXES
 
 
 _IMAGES = (".png", ".jpg", ".jpeg")
@@ -410,7 +419,7 @@ class AiConnector:
             if suffix in (".pdf", *_IMAGES):
                 raise ValueError(f"{path} is a binary file with no extracted text (a PDF like this "
                                  f"is usually a scan). Open it with view_page to see it.")
-            if suffix in _HAS_SIDECAR or head.startswith(_BINARY_STARTS) or b"\0" in head:
+            if suffix in _TEXT_EXTRACTABLE or head.startswith(_BINARY_STARTS) or b"\0" in head:
                 raise ValueError(f"{path} is a binary file with no extracted text, a type that "
                                  f"cannot be read here")
             text = full.read_text(encoding="utf-8", errors="replace")
@@ -482,7 +491,9 @@ class AiConnector:
             if not files_dir.is_dir():
                 continue
             for f in sorted(files_dir.iterdir()):
-                if not f.is_file() or f.name.endswith(".md") or f.name.startswith("."):
+                # a text copy is not a file of its own; a student's own .md file is
+                text_copy = f.name.endswith(".md") and f.with_name(f.name[:-3]).is_file()
+                if not f.is_file() or text_copy or f.name.startswith("."):
                     continue
                 file_status = self._file_status(f)
                 if status is None or status == file_status:

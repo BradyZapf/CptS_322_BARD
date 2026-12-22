@@ -25,6 +25,7 @@ from typing import Any
 import docx
 from pypdf import PasswordType, PdfReader
 
+from . import file_text
 from .ocr import (
     MIN_OCR_LETTERS,
     WAITING,
@@ -624,14 +625,16 @@ class CourseFile(CourseItem):
         return True
 
     def _read_text(self, path: Path) -> tuple[str | None, str]:
-        """The text at `path`, read but not written. (None, "") if this is not a PDF or Word
-        file. (None, reason) if it is one but its text could not be read. (text, "") on success.
+        """The text at `path`, read but not written. (None, "") if this type is not read.
+        (None, reason) if it should be readable but is not. (text, "") on success.
         """
         suffix = path.suffix.lower()
         if suffix == _PDF_SUFFIX:
             return _pdf_text(path)
         if suffix == _WORD_SUFFIX:
             return _word_text(path)
+        if suffix in file_text.TEXT_SUFFIXES:  # slides, sheets, HTML, notebooks, text and code
+            return file_text.read_text(path)
         return None, ""
 
 

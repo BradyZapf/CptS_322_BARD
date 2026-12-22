@@ -73,6 +73,9 @@ finds "extension policy". It is always included and always on; there is nothing 
   and fetches files linked from the Files tab, modules, and inside assignment and page text.
 - Everything is saved as plain files in `~/Canvas Getter/<course>/` (or the folder you chose):
   Markdown text plus the original files. A later sync downloads only what changed.
+- Search looks inside pages, assignments and announcements, and inside PDF, Word, PowerPoint,
+  Excel, HTML, notebook, text and code files. Old .doc, .ppt and .xls files, zips, audio and video
+  are saved but not searched; Coverage lists them.
 - Search reads those saved files and shows the real passage with where it came from. Canvas Getter
   has no AI inside it; it never writes text for you.
 - The web page runs only on your computer (`127.0.0.1`), behind a secret address, so other

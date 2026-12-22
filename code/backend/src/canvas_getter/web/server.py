@@ -69,7 +69,9 @@ from canvas_getter.cli import (
     erase_preview,
     remove_token,
 )
+from canvas_getter.coverage_report import group_unread
 from canvas_getter.exporter import Exporter
+from canvas_getter.file_text import TEXT_SUFFIXES, is_read_here
 from canvas_getter.models import PRIVATE_HEADING, split_posted_header
 from canvas_getter.names import APP_NAME, FEEDBACK_EMAIL, RELEASES_URL, SLUG
 from canvas_getter.ocr import LAPTOP_WARNING, LIGHT, chosen_engine, save_engine, saved_engine
@@ -519,11 +521,12 @@ def _without_saved_header(text: str, title: str) -> str:
     return lead + text if text.strip(".") else ""
 
 
-def _highlight(text: str, query: str, title: str | None = None) -> Markup:
+def _highlight(text: str, query: str, title: str | None = None, as_written: bool = False) -> Markup:
     """The snippet as plain text with each query word in <mark>. The HTML tags of a saved
     Canvas body are taken out first (#101), then every piece is escaped. With `title` (a
     saved .md) the header lines the sync wrote are not shown."""
-    shown = snippet_text(text)
+    # as_written: code, slides and the like, where "<stdio.h>" is not a tag
+    shown = " ".join(text.split()) if as_written else snippet_text(text)
     if title is not None:
         shown = _without_saved_header(shown, title)
     return Markup("".join(
@@ -1015,6 +1018,11 @@ class WebServer:
                                 posted=item.posted, first_seen=format_local(item.first_seen))
                     if item.text_path == local_path:  # the .md text copy of a PDF or Word file
                         meta.update(original=item.local_path, original_name=item.title)
+            # S2-10: the text copy of code, slides or a sheet is plain text, not a Canvas body:
+            # show all of it as written, under the file's own name.
+            plain = str(meta["original"]).lower().endswith(TEXT_SUFFIXES)
+            if plain:
+                title = str(meta["original_name"])
             crumbs.append((title, ""))
 
             # The page shows the title, due date and points itself, in the user's own timezone, so
@@ -1038,7 +1046,7 @@ class WebServer:
 
             # The .md files store HTML (from Canvas).  Sanitise before display.
             content = Markup("").join(Markup("<p>{}</p>").format(line) for line in header)
-            content += Markup(_sanitise(raw))
+            content += Markup(f"<pre>{html.escape(raw)}</pre>" if plain else _sanitise(raw))
             if private:
                 content += Markup('<div class="private-grade">{}</div>').format(private.strip())
             return _page("item.html", title, base, crumbs=crumbs, content=content, **meta)
@@ -1086,7 +1094,9 @@ class WebServer:
                         "label": KIND_LABELS.get(p_kind, "Page"),
                         "source": p.source(),
                         "snippet": _highlight(
-                            p.snippet, q, p.item.title if path.endswith(".md") else None),
+                            p.snippet, q,
+                            p.item.title if path.endswith(".md") and not is_read_here(path)
+                            else None, as_written=is_read_here(path)),
                         "href": _result_href(base, self.storage_path, path, p_kind),
                         # S3-13: a label only when both kinds of search ran
                         "match": "" if exact or note else p.match,
@@ -1147,8 +1157,11 @@ class WebServer:
                     if not kept:  # a saved file that cannot be read is in the list above
                         reasons.setdefault(code or "Other", []).append((what, why))
                 dropped = result.missed_total - len(result.missed)
+            unread = group_unread(
+                (view.code, Path(item.local_path).name) for view in views for item in view.items
+                if item.kind in ("file", "submission"))
             return _page("coverage.html", "Coverage", base, active="coverage", crumbs=crumbs,
-                         courses=views, rows=rows, kinds=kinds, problems=problems,
+                         unread=unread, courses=views, rows=rows, kinds=kinds, problems=problems,
                          result=result, reasons=reasons, dropped=dropped,
                          scans_waiting=ocr.waiting_line(*ocr.waiting_in(self.storage_path)))
 

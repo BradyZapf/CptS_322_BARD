@@ -90,7 +90,8 @@ The first sync can take a while if you have a lot of files. You can leave it run
 ## Use it
 
 - **Find anything.** Search finds your exact words, and also passages that **mean** what you typed:
-  "late work" finds "extension policy".
+  "late work" finds "extension policy". It looks inside PDF, Word, PowerPoint, Excel, HTML, notebook,
+  text and code files too.
 - **See what is due next**, in your computer's time zone.
 - **Check what was saved.** Coverage counts it for every course, and the report after each sync says
   what could not be saved, and why.

@@ -12,6 +12,7 @@ from __future__ import annotations
 import inspect
 import os
 import queue
+import re
 import shutil
 import threading
 from collections.abc import Callable
@@ -28,6 +29,7 @@ from .canvas_connection import (
     NotAvailable,
     TokenRejected,
 )
+from .file_text import NOT_OPENED_REASON, TEXT_SUFFIXES
 from .models import (
     SAVING_PREFIX,
     Assignment,
@@ -183,7 +185,7 @@ class _OcrJob:
 DEFAULT_MAX_WORKERS = 4
 
 # The originals that get a .md text copy (S2-10, S3-12).
-TEXT_SOURCES = {".pdf", ".docx", ".png", ".jpg", ".jpeg"}
+TEXT_SOURCES = {".pdf", ".docx", ".png", ".jpg", ".jpeg", *TEXT_SUFFIXES}
 
 
 COULD_NOT_WRITE = "could not be saved on this computer"
@@ -411,6 +413,7 @@ class SyncCoursework:
 
         if in_a_row < GIVE_UP_AFTER:
             self._sync_old_grades(report)
+        self._read_saved_files(report)  # files an older version saved without their text
 
         # #117: wait for the scans still being read, and finish those files, before the
         # meaning index embeds the new .md files and before the report is shown
@@ -647,6 +650,13 @@ class SyncCoursework:
             mtime = path.stat().st_mtime
             tried = self.index.ocr_tried_reason(f.local_path, mtime) if self._can_ocr() else ""
             not_read = self.index.pages_not_read_reason(f.local_path, mtime)
+            has_copy = path.with_name(path.name + ".md").exists()
+            if not has_copy and (failed := self.index.text_unread_reason(f.local_path, mtime)):
+                # NFR-03: read once already and could not be; say so without reading it again
+                f.status, f.status_reason = FileStatus.UNREADABLE, failed
+                self._finish_file(f, path, False, report)
+                self.progress.file_done(f, unchanged=True)
+                return
             rebuild = False
             try:
                 # An interrupted sync can leave a saved file with no text copy or no index row.
@@ -716,6 +726,40 @@ class SyncCoursework:
             return
         self._finish_file(f, path, wrote, report)
 
+    def _remember_unread(self, f: CourseFile, path: Path) -> None:
+        """S2-10. A file found unreadable is not opened again until it changes (NFR-03)."""
+        if (f.status == FileStatus.UNREADABLE and path.suffix.lower() in TEXT_SUFFIXES
+                and f.status_reason != NOT_OPENED_REASON):
+            self.index.record_text_unread(f.local_path, path.stat().st_mtime, f.status_reason)
+
+    def _read_saved_files(self, report: SyncReport) -> None:
+        """S2-10. Give saved files that have no text copy their text, from disk. A past-term
+        course that is fully stored is never visited again, so the course loop misses these.
+        A file with a text copy, or one already found unreadable, is not opened (NFR-03)."""
+        with self.index.batch():
+            for path in sorted(self.archive.glob("*/*/*")):
+                if (path.parent.name not in ("files", "submissions")
+                        or path.suffix.lower() not in TEXT_SUFFIXES):
+                    continue
+                number = re.search(r"-(\d+)$", path.stem)  # only files the sync named
+                if not number or path.with_name(path.name + ".md").exists() or not path.is_file():
+                    continue
+                local_path = path.relative_to(self.archive).as_posix()
+                if self.index.text_unread_reason(local_path, path.stat().st_mtime):
+                    continue
+                name = path.stem[:number.start()] + path.suffix
+                f = CourseFile(item_id=int(number[1]), title=name, file_name=name,
+                               course_code=path.parent.parent.name, local_path=local_path,
+                               status=FileStatus.SAVED)
+                self.index.stamp_first_seen(f)
+                try:
+                    if f.extract_text(path):
+                        f.text_path = f.local_path + ".md"
+                        self.index.add_item(f)
+                    self._remember_unread(f, path)
+                except OSError as e:
+                    self._text_failed(f, e, report)
+
     def _index_text_copy(self, f: CourseFile, md: Path, tried: str) -> bool:
         """Make the index match an unchanged file's text copy. True if the copy cannot be
         trusted and the original must be read again. An OCR copy is indexed as it is."""
@@ -750,6 +794,7 @@ class SyncCoursework:
         self._remember_ocr_results(f, path)
         if unfinished(path):  # S3-14: visit this course again until every page is read
             self._text_failures.add(f.course_code)
+        self._remember_unread(f, path)
         if f.status == FileStatus.UNREADABLE or is_partly_read(f):
             report.record_missed(f.file_name or f.title, f.status_reason)
 

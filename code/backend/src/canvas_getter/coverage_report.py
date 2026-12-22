@@ -13,10 +13,13 @@ formats, so the tests need no Canvas and no archive folder.
 from __future__ import annotations
 
 from collections import Counter
+from collections.abc import Iterable
 from dataclasses import dataclass, field
 from datetime import datetime
 from enum import StrEnum
+from pathlib import Path
 
+from .file_text import unread_reason
 from .models import Course, CourseFile, CourseItem, FileStatus
 
 PARTS = ("files", "modules", "assignments", "pages", "announcements")  # table columns, in order
@@ -59,6 +62,32 @@ class Coverage:
     # (course code, part) -> how many items of a blocked tab were still saved through modules or links
     saved_another_way: dict[tuple[str, str], int] = field(default_factory=dict)
     problems: list[Problem] = field(default_factory=list)
+    # S2-10: saved files of a type that is never read, as (type, why, [(course, file)]). Not problems.
+    unread: list[tuple[str, str, list[tuple[str, str]]]] = field(default_factory=list)
+
+
+def group_unread(files: Iterable[tuple[str, str]]) -> list[tuple[str, str, list[tuple[str, str]]]]:
+    """(course, file name) pairs of saved files, keeping those whose type is never read, grouped
+    by type with the reason."""
+    groups: dict[str, tuple[str, list[tuple[str, str]]]] = {}
+    for course, name in files:
+        if reason := unread_reason(name):
+            kind = Path(name).suffix.lower() or "no file type"
+            groups.setdefault(kind, (reason, []))[1].append((course, name))
+    return [(kind, reason, sorted(found)) for kind, (reason, found) in sorted(groups.items())]
+
+
+def saved_files(courses: list[Course]) -> list[tuple[str, str]]:
+    """(course, file name) of every file this sync holds, the user's handed-in ones included."""
+    out = []
+    for course in courses:
+        files = [i for i in course.items if isinstance(i, CourseFile)]
+        for item in course.items:
+            if submission := getattr(item, "submission", None):
+                files += submission.attachments
+        out += [(course.code, f.file_name or f.title) for f in files
+                if f.status is FileStatus.SAVED]
+    return out
 
 
 def part_of(item: CourseItem) -> str:
@@ -141,6 +170,8 @@ def build_coverage(courses: list[Course], missed: list[tuple[str, str]], sync_st
             if not first_sync and item.first_seen and item.first_seen >= sync_started:
                 cov.new_items.append((course.code, part_of(item), item.title))
 
+    cov.unread = group_unread(saved_files([c for c in courses if c.code in cov.cells]))
+
     for what, reason in missed:  # the sync stopped before it reached any course
         if what in SYNC_STOPPED or (what not in codes and what not in missed_files):
             cov.problems.append(Problem("sync", what, reason))
@@ -184,4 +215,9 @@ def render(cov: Coverage) -> str:
         lines.append("  None.")
     for p in sorted(cov.problems, key=lambda p: (p.where, p.what)):
         lines.append(f"  {p.where}  {p.what}: {p.reason}")
+    if cov.unread:
+        lines += ["", "Saved, but search does not look inside (nothing is wrong)"]
+        for kind, reason, files in cov.unread:
+            lines.append(f"  {kind}: {reason}")
+            lines += [f"    {course}  {name}" for course, name in files]
     return "\n".join(lines)
