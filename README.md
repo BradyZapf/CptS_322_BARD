@@ -6,7 +6,9 @@ can search all of it and see what is due.
 
 ![The course list in Canvas Getter, with made-up courses](docs/images/courses.png)
 
-- **It only reads Canvas.** It never submits, edits or deletes anything there.
+- **It only reads Canvas.** It never submits, edits or deletes anything there. Whatever it opens is
+  opened as you, so Canvas may record that you viewed a page or file, and a module may count it as
+  viewed.
 - **Your coursework stays on your computer** unless you share it, for example with an AI tool.
 - **Free, for Windows, Mac and Linux computers** (not phones). No terminal needed.
 - **You need a Canvas access key**, which setup helps you make. Some schools turn these off for
@@ -102,8 +104,9 @@ The first sync can take a while if you have a lot of files. You can leave it run
 stops. It never stops in the middle of a sync. Click the shortcut to open it again.
 
 **Use it with an AI tool (optional).** Canvas Getter has no AI inside and never writes text for you,
-but your own AI tool can read what it saved. The app's **Use it with AI** page shows how, including
-for the Claude app on your computer. See [Using it with an AI tool](docs/guide/ai-tools.md).
+but your own AI tool can read what it saved. The app's **Use it with AI** page gives one file per
+course to upload to any chatbot, and ways to connect the Claude app, the ChatGPT desktop app and
+coding tools. See [Using it with an AI tool](docs/guide/ai-tools.md).
 
 ## Update
 
@@ -117,8 +120,8 @@ Your coursework, settings and automatic sync are kept. They are not stored insid
 ## Your privacy and your access key
 
 - **What it contacts.** Your school's Canvas, and one download of a small search model (about 67 MB,
-  from Hugging Face). If you turn on [reading scanned files](docs/guide/ocr.md), that model is
-  downloaded too. None of these downloads send anything of yours. There is no account and no tracking.
+  from Hugging Face). [Reading scanned files](docs/guide/ocr.md) with the Light reader downloads nothing;
+  the Accurate reader (Python version) downloads its model once. None of these downloads send anything of yours. There is no account and no tracking.
 - **Your access key works like a password.** Anyone who has it can use Canvas as you.
   It is saved on your computer where only your user account can read it. Never send it to anyone.
 - **Discussions and your own submissions are saved too**, unless you untick them in Setup →
@@ -163,7 +166,7 @@ grades, coursework and your Canvas access key.
 
 - [Setup guide](docs/guide/setup.md): every step explained.
 - [Using it with an AI tool](docs/guide/ai-tools.md)
-- [Reading scanned files (OCR)](docs/guide/ocr.md): experimental, and not in the installed app yet.
+- [Reading scanned files (OCR)](docs/guide/ocr.md): experimental and off until you turn it on.
 - [Getting started for developers](GETTING_STARTED.md), [how to contribute](CONTRIBUTING.md), and
   [rules for coding agents](AGENTS.md).
 - [Requirements](docs/Reports/01_Requirements.md), [design](docs/Reports/02_Design.md) and

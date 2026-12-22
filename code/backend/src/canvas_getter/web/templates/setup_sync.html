@@ -10,6 +10,20 @@
 {% include "_wizard.html" %}
 {% if note %}<p class="notice" role="status">{{ note }}</p>{% endif %}
 {% if started %}<p class="notice" role="status">{{ started }}</p>{% endif %}
+{% if ocr_waiting %}
+<section id="ocr-waiting" class="setup-section" aria-label="Reading scanned files is being set up">
+  <p class="notice" role="status">Reading scanned files is still being set up. Wait here until it
+  is ready, or start the sync now without it: scans are saved, and the next sync reads them
+  without downloading them again.</p>
+  <div class="download-progress" data-kind="ocr" data-state="running"
+       data-status-url="{{ base }}/setup/download/status?kind=ocr">
+    <p class="download-state" role="status" aria-live="polite">Downloading<span class="download-line" data-prefix=": " data-empty=": starting">{% if ocr_waiting.progress %}: {{ ocr_waiting.progress }}{% else %}: starting{% endif %}</span>&#8230;</p>
+    <details><summary>Details</summary>
+    <pre class="sync-log download-log">{{ ocr_waiting.lines | join("\n") }}</pre>
+    </details>
+  </div>
+</section>
+{% endif %}
 {% if not connected %}
 <p class="status-reason">Not connected to Canvas yet. <a href="{{ base }}/setup/connect">Connect to Canvas</a> first.</p>
 {% endif %}
@@ -70,7 +84,7 @@
   {% else %}
   <p>Nothing was blocked or skipped.</p>
   {% endif %}
-  <p>Read scanned files (OCR): {{ ocr_now }}. Automatic sync: {{ schedule_now }}.</p>
+  <p>Read scanned files (OCR): {{ ocr_now }}{% if ocr_now == "on" %}, {{ "Light" if ocr_engine == "light" else "Accurate" }}{% endif %}. Automatic sync: {{ schedule_now }}.</p>
   <div class="complete-actions">
     <form method="post" action="{{ base }}/open-folder">
       <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
@@ -88,10 +102,11 @@
   <dt>Canvas</dt><dd>{% if account %}{{ account[0] }}{% if account[1] %} ({{ account[1] }}){% endif %}{% else %}not connected{% endif %} <a href="{{ base }}/setup/connect">change</a></dd>
   <dt>Courses</dt><dd>{{ chosen }} <a href="{{ base }}/setup/terms">change</a></dd>
   <dt>Downloads</dt><dd>{{ parts_text }} <a href="{{ base }}/setup/settings">change</a></dd>
-  <dt>Read scanned files (OCR)</dt><dd>{{ ocr_now }}{% if ocr_now == "on" %} (adds about 20 to 45 seconds per scanned page){% endif %} <a href="{{ base }}/setup/settings">change</a></dd>
+  <dt>Read scanned files (OCR)</dt><dd>{{ ocr_now }}{% if ocr_now == "on" %}, {% if ocr_engine == "light" %}Light (adds a few seconds per scanned page){% else %}Accurate (adds about 20 to 45 seconds per scanned page){% endif %}{% endif %} <a href="{{ base }}/setup/settings">change</a></dd>
   <dt>Automatic sync</dt><dd>{{ schedule_now }} <a href="{{ base }}/setup/settings">change</a></dd>
   <dt>Saving to</dt><dd><code class="folder-path">{{ storage }}</code> <a href="{{ base }}/setup/folder">change</a></dd>
 </dl>
+{% if ocr_estimate %}<p id="ocr-estimate">Reading scans (on top of the sync): {{ ocr_estimate }}</p>{% endif %}
 {% include "_meaning_line.html" %}
 {% if not complete and not running %}
 <p id="sync-estimate" class="setup-total">
@@ -103,7 +118,7 @@
 <form class="sync-form" method="post" action="{{ base }}/sync">
   <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
   <input type="hidden" name="then" value="first-sync">
-  <button type="submit" id="sync-button" class="{{ 'secondary' if complete else 'primary' }}"{% if running or not connected %} disabled{% endif %}>{% if complete %}Sync again{% else %}Start sync{% endif %}</button>
+  <button type="submit" id="sync-button" class="{{ 'secondary' if complete else 'primary' }}"{% if running or not connected %} disabled{% endif %}>{% if ocr_waiting %}Start sync without reading scans{% elif complete %}Sync again{% else %}Start sync{% endif %}</button>
 </form>
 <p class="muted">The first sync downloads everything you chose, so it can take a while. You can
 close this tab: the sync keeps going while Canvas Getter runs, and this step shows the result when you

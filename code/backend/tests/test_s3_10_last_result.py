@@ -23,7 +23,7 @@ from fakes import TOKEN, URL, FakeCanvas, text_pdf
 def nothing_real(tmp_path, monkeypatch):
     monkeypatch.setattr(schedule, "home_dir", lambda: tmp_path / "home")
     monkeypatch.setattr(schedule, "status", lambda: "off")
-    monkeypatch.setattr(extras, "ocr_status", lambda: extras.NO_MODEL)
+    monkeypatch.setattr(extras, "ocr_status", lambda saved="": extras.NO_MODEL)
     monkeypatch.setattr(extras, "meaning_status", lambda: extras.READY)
 
 

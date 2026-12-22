@@ -1,12 +1,12 @@
 ; Inno Setup script for CanvasGetter-setup.exe (#132). Unsigned: Windows SmartScreen warns once
 ; ("More info" -> "Run anyway"); README.md explains it.
 ; Built by .github/workflows/installers.yml after PyInstaller made dist\pyinstaller\CanvasGetter:
-;   iscc /DAppVersion=0.1.0 packaging\windows\canvas-getter.iss
+;   iscc /DAppVersion=0.2.0 packaging\windows\canvas-getter.iss
 ; Installs for this user only (no administrator prompt) and adds a Start menu entry and a
 ; desktop shortcut. Uninstalling keeps the saved coursework (~\Canvas Getter) and settings.
 
 #ifndef AppVersion
-  #define AppVersion "0.1.0"
+  #define AppVersion "0.2.0"
 #endif
 
 [Setup]

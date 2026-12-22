@@ -176,3 +176,19 @@ asked for it, even on a computer that has OCR installed.
   to the README's "Reading scanned files (OCR)" section, then the download (size first) and the
   on/off switch (off by default). Where OCR's packages are missing it says step by step what
   to do instead; the installed app cannot run OCR (S3-10 R6 and R8)
+
+## #136: two engines, page numbers and a time limit
+
+This replaces, where they differ, the single engine, the 50-page cap per file, the per-file time
+limit and "the installed app cannot run OCR" above.
+
+- Light (RapidOCR 3.10.1, pinned; its three models ship in the package and are checked by
+  SHA-256) is in the installer. Accurate (Xiaomi-OCR-0) is for Python installs; the installed app
+  gets it in a later update.
+- A `.md` made with OCR from a PDF has a line `[page N]` before every page (the PDF's own order,
+  1-based). The header line is the old one, followed by ` Read by: Light.` or
+  ` Read by: Accurate.`; the old header still counts. Page lines do not count toward the letter
+  minimum.
+- Each sync spends at most the saved time limit reading (default 1 hour); see S3-10 R6.
+- Which pages are sent to OCR is unchanged.
+

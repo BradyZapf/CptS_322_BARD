@@ -19,10 +19,11 @@ from this table, so add a row when you add either.
 | -- | Test harness: one fake Canvas (tests only, no FR) | -- | CanvasConnection | -- | test_s2_d_fakes | S2-16 |
 | FR-06 | Searching in plain language | Search coursework | SearchIndex, Passage, CourseItem | searching_in_plain_language | test_s1_04_search, test_s2_c_file_work | S1-04, S2-10, S2-11 |
 | FR-06, FR-04 | Reading scanned files (OCR) | Sync coursework, Search coursework | CourseFile, OcrReader, SyncCoursework, SearchIndex | reading_scanned_files | test_s3_12_ocr | S3-12, #130 |
+| FR-06, FR-04 | Light OCR, one-click setup, page numbers and the time limit per sync | Sync coursework, Search coursework | RapidOcrEngine, OcrReader, CourseFile, WebServer | reading_scanned_files | test_s3_12_light_ocr | S3-12, #136 |
 | FR-11 | Searching by meaning (keyword plus meaning, hybrid) | Search coursework | SearchIndex, VectorIndex, Embedder, Passage | searching_by_meaning | test_s3_13_semantic_search | S3-13 |
 | FR-07 | What is due next | View upcoming work | User, Course, Assignment | what_is_due_next | test_s1_03_upcoming | S1-03 |
 | FR-08 | Exporting part of the archive | Export coursework | Exporter, CourseItem | exporting_part_of_the_archive | test_s2_e_export | S2-E |
-| FR-09 | My own AI tool reading the archive | Answer AI tool requests | AiConnector, SearchIndex | my_own_ai_tool_reading_the_archive | test_s2_e_ai_connector | S2-E |
+| FR-09 | My own AI tool reading the archive | Answer AI tool requests | AiConnector, SearchIndex | my_own_ai_tool_reading_the_archive | test_s2_e_ai_connector, test_s2_e_study_overview | S2-E |
 | FR-09 | Guide file in the archive for the user's own AI tool (README-for-AI.md) | Answer AI tool requests | SyncCoursework, ai_guide | (none) | test_s2_d_guide_file | S2-15 |
 | FR-10 | Erasing everything | Delete all data | User | erasing_everything | test_s1_05_erase | S1-05, S2-14 |
 | FR-06, NFR-05 | Local web page: course list and item view | Browse/view archive | WebServer, archive, modules | (none) | test_s2_b_web_page | S2-06 |

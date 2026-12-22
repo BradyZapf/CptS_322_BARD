@@ -115,3 +115,55 @@ def test_a_past_course_saved_after_the_scan_is_left_out(user, monkeypatch):  # n
     without = job.total(None, past_terms=True)
     assert without.course_count == with_it.course_count
     assert without.estimated_seconds == pytest.approx(with_it.estimated_seconds - setup.COURSE_SECONDS)
+
+
+def _save(folder, code, *sizes, text=0):
+    files = folder / code / "files"
+    files.mkdir(parents=True)
+    for n, size in enumerate(sizes):
+        (files / f"f{n}.pdf").write_bytes(b"x" * size)
+        if n < text:
+            (files / f"f{n}.pdf.md").write_text("the text Canvas Getter wrote")
+
+
+def test_files_already_in_the_folder_are_not_counted_as_downloads(tmp_path):
+    _save(tmp_path, "FAKE-1", 100, 200, text=2)
+    items = [_course(1, file_count=5, total_bytes=1000), _course(2, file_count=1, total_bytes=50)]
+    now = [setup.for_parts(e, setup.SYNC_PARTS) for e in setup.with_saved(items, tmp_path)]
+    total = setup.total_for(now)
+    assert (total.file_count, total.total_bytes) == (4, 750)
+    assert (total.saved_files, total.saved_bytes) == (2, 300)
+    assert _total_line(total) == ("2 courses: about 4 files left to download, 750 B, less than a minute. "
+                                  "Already in your folder: 2 files (300 B).")
+    assert setup.for_parts(items[0], setup.SYNC_PARTS).estimated_seconds > now[0].estimated_seconds
+
+
+def test_a_course_with_every_file_saved_has_nothing_left_to_download(tmp_path):
+    _save(tmp_path, "FAKE-1", 100, 200)
+    [item] = setup.with_saved([_course(1, file_count=2, total_bytes=999)], tmp_path)
+    line = _total_line(setup.total_for([setup.for_parts(item, setup.SYNC_PARTS)]))
+    assert line == ("1 course: no new files to download, less than a minute. "
+                    "Already in your folder: 2 files (999 B).")
+
+
+def test_two_courses_with_one_code_never_count_a_saved_file_twice(tmp_path):
+    _save(tmp_path, "SAME", 10, 10, 10)
+    old, now = (setup.ScannedEstimate(course=Course(course_id=n, course_name="A", code="SAME", term="T"),
+                                      file_count=2, total_bytes=20) for n in (1, 2))
+    old, now = setup.with_saved([old, now], tmp_path, first={2})
+    assert (old.saved_files, now.saved_files) == (1, 2)
+
+
+def test_the_terms_page_says_what_is_already_saved_without_a_rescan(user):  # noqa: F811
+    with FakeCanvas() as fc:
+        _canvas(fc)
+        assert user.connect_canvas(URL, TOKEN)
+        server, client = _server(user)
+        server.setup_job = job = SetupJob(user)
+        _post(server, client, "scan")
+        assert job.wait(WAIT)
+    row = next(row for row in job.rows if row.current and row.file_count)
+    assert "already saved" not in _page(server, client, step="terms")
+    _save(user.storage_path, row.code, *[1] * row.file_count)
+    page = _page(server, client, step="terms")
+    assert "Already in your folder: " in page and "<td>Already saved</td>" in page

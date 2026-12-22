@@ -19,6 +19,7 @@ from pathlib import Path
 
 from .models import OCR_HEADER, PAGES_NOT_READ, FileStatus
 from .names import APP_NAME, SLUG
+from .study import STUDY_STEPS
 
 PRODUCT_NAME = APP_NAME
 CLI = SLUG  # the command line
@@ -48,8 +49,10 @@ CONNECTOR_TOOLS: dict[str, str] = {
     "list_announcements": "announcements, optionally for one course",
     "search": "search by words and by meaning; returns real passages with their source",
     "read_document": "read one file by its path inside this folder",
+    "view_page": "see one page of a PDF, or an image, as a picture",
     "course_materials": "one course's modules, in Canvas order",
     "get_syllabus": "one course's syllabus, if one was saved",
+    "study_overview": "one course at a glance for studying: past work, scores, what is next",
     "list_files": "saved files, with a `saved` or `unreadable` status",
     "archive_status": "last sync and counts, with a note on what the counts cannot show",
 }
@@ -60,6 +63,7 @@ def guide_text() -> str:
     p, cli = PRODUCT_NAME, CLI
     partly = PAGES_NOT_READ.rstrip(": ")  # "pages not read"
     statuses = "\n".join(f"- `{s.value}`: {STATUS_MEANINGS[s]}" for s in FileStatus)
+    study = "\n".join(f"- {step}" for step in STUDY_STEPS)
     tools = "\n".join(f"- `{name}`: {what}" for name, what in CONNECTOR_TOOLS.items())
     return f"""# README for AI tools
 
@@ -113,7 +117,26 @@ index.db                  search index (SQLite); rebuilt from the files, never e
 - `-<id>` is the Canvas id. It keeps two items with the same title apart, and it is how
   modules point at items.
 - Characters that are not allowed in file names on Windows, macOS or Linux become `_`.
-- Read the `.md` copies first; open an original only when you need its layout or images.
+- Read the `.md` copies first; open an original when you need its layout or images, or when its
+  text was read from a scan (see below).
+
+## Scans, handwriting and pictures
+
+Text read from a scan is often wrong, above all for handwriting and equations. Use it to find the
+right page, then look at that page yourself before quoting or relying on it. In a text copy of a
+PDF, a `[page N]` line comes before each page when the page numbers are known.
+
+- With the connector: `view_page` shows one page as a picture. Each picture uses more of the
+  student's limit than text, so open only the pages you need.
+- Reading this folder directly: open the original PDF page (or image) beside the `.md` copy.
+  A PDF with no `.md` copy is usually a scan with no text: open it the same way.
+
+## When the student wants help studying
+
+With the connector, call `study_overview` for the course first. Reading this folder directly, start
+with the syllabus, the announcements and the course's `grades.md` if there is one. Then:
+
+{study}
 
 ## Modules
 

@@ -1,7 +1,12 @@
 """OCR: text from scanned PDFs and images of text, read on the user's computer (S3-12).
 
-One engine: Xiaomi-OCR-0, a small open vision model (0.9B parameters, Apache-2.0) run with
-`transformers` on the CPU. Team decision, 2026-12-06: most scans students need read are
+Two engines, and the student picks one (#136). OCR stays off until they pick.
+- **Light** (recommended for laptops): RapidOCR on ONNX Runtime. Its three small models come
+  inside the `rapidocr` package (`pip install .[ocr-light]`, always in the installer), so there is
+  nothing to download. A few seconds a page; weaker on handwriting.
+- **Accurate** (for a desktop or server): Xiaomi-OCR-0, a small open vision model (0.9B
+  parameters, Apache-2.0) run with `transformers` on the CPU. In a Python install it needs
+  `.[ocr]`; the installed app does not have it yet (a later update). Team decision, 2026-12-06: most scans students need read are
 handwritten, and in the round-2 bake-off (specs/features/S3-12-ocr/bakeoff-2/notes.md) it read
 87.5% of handwritten words, against 59% for RapidOCR and about 10% for Tesseract.
 
@@ -9,7 +14,7 @@ The model (about 1.7 GB) is downloaded once, by `canvas-getter ocr download`, an
 sync or a search (mission rules 2 and 6): a sync only loads it from the local cache, and a sync
 on a computer without it says how to get it.
 
-OCR is optional (`pip install .[ocr]`). Nothing here imports an OCR package at the top of the
+OCR is optional. Nothing here imports an OCR package at the top of the
 file, so Canvas Getter imports and runs normally without them; find_engine() then returns MissingOcr.
 
 The layers, top to bottom:
@@ -17,26 +22,33 @@ The layers, top to bottom:
   PDF pages with pypdfium2, and enforces the page and time limits.
 - LazyEngine: builds the real engine the first time a page needs it, so a sync with no scans
   never loads the model (it takes about 4 GB of memory and up to a minute to load).
+- RapidOcrEngine: reads a page image with the light engine.
 - XiaomiOcrEngine: reads a page image, or a whole batch of them in one model call (S3-12, #117).
 Tests replace OcrReader with a fake (tests/fakes.py), so most need no OCR install.
 """
 
 from __future__ import annotations
 
+import hashlib
+import json
+import os
 import re
+import tempfile
 import time
 from collections.abc import Callable
+from pathlib import Path
 from typing import TYPE_CHECKING, Any, Protocol
 
-if TYPE_CHECKING:
-    from pathlib import Path
+from canvas_getter import semantic
 
+if TYPE_CHECKING:
     from PIL.Image import Image
 
-MAX_OCR_PAGES = 50  # per file: a file with more pages to OCR is unreadable, not half-read
-# Per file. About 20-45 s a page on a laptop CPU, so this fits a long handwritten scan; the
-# team chose accurate over fast (2026-12-06).
+# One call of the engine may take this long at most (a page that never ends). How long a whole
+# sync spends reading is the student's time limit below; what is left is read by the next one.
 MAX_OCR_SECONDS = 1800
+TIME_LIMITS = {60: "1 hour", 180: "3 hours", 0: "No limit"}  # minutes, as saved
+DEFAULT_LIMIT = 60
 # #117: pages read in one model call. On a 24-core and a 4-thread CPU, 4 pages a call read
 # 2.0 to 2.5 times as fast as one page a call, with the same text; a bigger batch costs more
 # memory and loses more work to a time-out.
@@ -58,6 +70,22 @@ OCR_PROMPT = (
     "formulas in the document should be represented using LATEX format, and the parsing should be "
     "organized according to the reading order.")
 
+# #136: the light engine. The exact files that ship inside rapidocr 3.10.1 (pinned in
+# pyproject.toml) and their SHA-256, checked before they are loaded. Passing each path keeps
+# RapidOCR from ever downloading anything itself.
+LIGHT, ACCURATE = "light", "accurate"  # the two picks, as saved
+ENGINE_CHOICES = (LIGHT, ACCURATE)
+LIGHT_ENGINE_NAME = "rapidocr"
+LIGHT_MODELS = {
+    "Det": ("PP-OCRv6_det_small.onnx", "090f04abcd9d9a7498bc4ebf677e4cb9bdce1fe4197ddb7e529f1ef44e1ff94f"),
+    "Cls": ("ch_ppocr_mobile_v2.0_cls_mobile.onnx",
+            "e47acedf663230f8863ff1ab0e64dd2d82b838fceb5957146dab185a89d6215c"),
+    "Rec": ("PP-OCRv6_rec_small.onnx", "6f327246b50388f3c176ae304bd95767ea6dc0c9ae92153ef8cbe210b3c14884"),
+}
+LIGHT_THREADS = 4  # the trial's 2.4 s a page was with 4 threads
+NOT_SET_UP_HINT = ("reading scanned files is not set up yet: open Canvas Getter's Setup page, "
+                   "Settings, and click Download")
+
 OCR_HINT = 'OCR is not installed, see `pip install ".[ocr]"`, then `canvas-getter ocr download`'
 MODEL_HINT = "the OCR model is not downloaded yet, run `canvas-getter ocr download` once"
 # #130: OCR is off unless the user turns it on (installing it never does), so a sync without it
@@ -65,8 +93,9 @@ MODEL_HINT = "the OCR model is not downloaded yet, run `canvas-getter ocr downlo
 LAPTOP_WARNING = "not recommended on laptops: it is slow and keeps the CPU busy"
 # #132: the page is how most people change settings, so it is named first; the commands stay
 # for people who use the terminal.
-OCR_OFF_HINT = ("OCR is turned off, turn it on in Canvas Getter's Setup page under Settings (or with "
-                f"`canvas-getter ocr on`, or `canvas-getter sync --ocr` for one sync); {LAPTOP_WARNING}")
+OCR_OFF_HINT_LIGHT = ("OCR is turned off, turn it on in Canvas Getter's Setup page under Settings (or with "
+                      "`canvas-getter ocr on`, or `canvas-getter sync --ocr` for one sync)")
+OCR_OFF_HINT = f"{OCR_OFF_HINT_LIGHT}; {LAPTOP_WARNING}"  # when only the accurate engine is here
 MODEL_DOWNLOAD_SIZE = "about 1.7 GB"  # what the Setup page and `canvas-getter ocr download` say first
 MODEL_DOWNLOAD_MB = 1700  # the same, for the page's "640 of about 1700 MB" progress (#132)
 RETRY_COMMAND = "Run `canvas-getter ocr download` again; it picks up where it stopped."
@@ -277,21 +306,52 @@ class LazyEngine:
         return self._engine.read_image(image, timeout)
 
 
+class RapidOcrEngine:
+    """The light engine (#136): RapidOCR with ONNX Runtime, on this computer. One page is one
+    call of a few seconds, so there is no time limit inside it: OcrReader checks the file's."""
+
+    name = LIGHT_ENGINE_NAME
+
+    def __init__(self) -> None:
+        import rapidocr  # only with the [ocr-light] extra
+
+        folder = Path(rapidocr.__file__).parent / "models"
+        params: dict[str, Any] = {
+            "Global.log_level": "critical",  # no chatter in a sync's output
+            "EngineConfig.onnxruntime.intra_op_num_threads": min(LIGHT_THREADS, os.cpu_count() or 1),
+        }
+        for part, (name, digest) in LIGHT_MODELS.items():
+            path = folder / name
+            if hashlib.sha256(path.read_bytes()).hexdigest() != digest:
+                raise ValueError(f"{name} is not the file Canvas Getter was tested with")
+            params[f"{part}.model_path"] = str(path)
+        self._run = rapidocr.RapidOCR(params=params)
+
+    def read_image(self, image: Image, timeout: float | None = None) -> str:
+        return "\n".join(self._run(image.convert("RGB")).txts or ())
+
+
 class OcrReader:
     """Reads a PDF's pages or an image file with `engine`, within the page and time limits.
 
     Every read returns (result, "") or (None, reason), the same shape as CourseFile's own
     readers, so the caller can put the reason straight into the file's status."""
 
-    def __init__(self, engine: OcrEngine, max_pages: int = MAX_OCR_PAGES,
-                 max_seconds: float = MAX_OCR_SECONDS, clock: Callable[[], float] = time.monotonic,
-                 batch_pages: int = OCR_BATCH_PAGES):
+    def __init__(self, engine: OcrEngine, max_seconds: float = MAX_OCR_SECONDS,
+                 clock: Callable[[], float] = time.monotonic, batch_pages: int = OCR_BATCH_PAGES,
+                 budget: float | None = None):
         self.engine = engine
         self.name = engine.name
-        self.max_pages = max_pages
         self.max_seconds = max_seconds
-        self.batch_pages = max(1, batch_pages)
+        # an engine that reads one page at a time is asked for one, so each is kept at once
+        self.batch_pages = max(1, batch_pages) if hasattr(engine, "read_images") else 1
+        self.budget = budget  # seconds of reading this sync may spend; None: no limit
+        self.spent = 0.0
+        self.pages_read = 0
         self._clock = clock
+
+    def _time_is_up(self) -> bool:
+        return self.budget is not None and self.spent >= self.budget
 
     def _limit_reason(self) -> str:
         return f"OCR took longer than the {self.max_seconds:g} s limit"
@@ -303,47 +363,213 @@ class OcrReader:
             return "OCR stopped: a page has more text than it can read in one go"
         return f"OCR failed ({type(error).__name__})"
 
-    def read_pdf(self, path: Path, pages: list[int]) -> tuple[list[str] | None, str]:
-        """OCR the given pages of the PDF at `path` (0 is the first page): one text per page,
-        in the same order. The page limit is checked before anything is drawn. Pages are drawn
-        and read OCR_BATCH_PAGES at a time, each chunk in one batched call (S3-12, #117), so a
-        long file never holds 50 page images in memory at once. Each chunk gets the time that is
-        left and stops when it runs out, so the whole read stays inside the file's time limit."""
-        if len(pages) > self.max_pages:
-            return None, f"too many pages to read with OCR ({len(pages)}, the limit is {self.max_pages})"
-        try:
-            import pypdfium2  # only with the [ocr] extra
+    def read_pdf(self, path: Path, pages: list[int]) -> tuple[list[str | None] | None, str]:
+        """OCR the given pages of the PDF at `path` (0 is the first page): one text per page, in
+        the same order, or None for a page with no text yet: left for the next sync because the
+        time limit ran out, or one the engine failed on (then the second value says why). Each
+        finished or failed page is noted beside the file (`pages_file`), so none is read twice,
+        also after a kill. (None, why) if no page could be read at all. The caller calls
+        clear_pages() once the text is saved."""
+        record = _record(path) or {}
+        done: dict[int, str] = record.get("done", {})
+        failed: set[int] = set(record.get("failed", []))
+        why: str = record.get("why", "")
+        todo = [number for number in pages if number not in done and number not in failed]
+        if todo:
+            try:
+                import pypdfium2  # only with an OCR extra
 
-            pdf = pypdfium2.PdfDocument(str(path))
-        except Exception:
-            return None, "OCR could not open this PDF"
-        start = self._clock()
-        texts: list[str] = []
-        try:
-            for at in range(0, len(pages), self.batch_pages):
-                images = []
-                for number in pages[at:at + self.batch_pages]:
-                    page = pdf[number]
-                    images.append(page.render(scale=render_scale(*page.get_size())).to_pil())
-                left = self.max_seconds - (self._clock() - start)
-                if left <= 0:
-                    return None, self._limit_reason()
-                texts.extend(batched_read(self.engine, images, timeout=left))
-        except Exception as e:
-            return None, self._failed(e)
-        finally:
-            pdf.close()
-        return texts, ""
+                pdf = pypdfium2.PdfDocument(str(path))
+            except Exception:
+                return None, "OCR could not open this PDF"
+            try:
+                save_pages(path, pages, done, failed, why)
+                for at in range(0, len(todo), self.batch_pages):
+                    if self._time_is_up():
+                        break
+                    chunk = todo[at:at + self.batch_pages]
+                    start = self._clock()
+                    try:
+                        images = []
+                        for number in chunk:
+                            page = pdf[number]
+                            images.append(page.render(scale=render_scale(*page.get_size())).to_pil())
+                        texts = batched_read(self.engine, images, timeout=self.max_seconds)
+                        done.update(zip(chunk, texts, strict=True))
+                        self.pages_read += len(chunk)
+                    except Exception as e:  # these pages only; the others are still read
+                        failed.update(chunk)
+                        why = self._failed(e)
+                    finally:
+                        self.spent += self._clock() - start  # a time-out costs its time too
+                    save_pages(path, pages, done, failed, why)
+            finally:
+                pdf.close()
+        if why and not done and all(number in failed for number in pages):
+            clear_pages(path)  # nothing to keep: the file is not tried again until it changes
+            return None, why
+        return [done.get(number) for number in pages], why
 
     def read_image_file(self, path: Path) -> tuple[str | None, str]:
+        if self._time_is_up():
+            save_pages(path, [0], {})  # counted as one page waiting
+            return None, WAITING
         try:
-            from PIL import Image as PILImage  # only with the [ocr] extra
+            from PIL import Image as PILImage  # only with an OCR extra
 
+            start = self._clock()
             with PILImage.open(path) as image:
                 image.load()
-                return self.engine.read_image(image, timeout=self.max_seconds), ""
+                text = self.engine.read_image(image, timeout=self.max_seconds)
+            self.spent += self._clock() - start
+            self.pages_read += 1
         except Exception as e:
+            clear_pages(path)
             return None, self._failed(e)
+        clear_pages(path)
+        return text, ""
+
+
+# ---------------------------------------------------------- pages read so far, and waiting
+
+WAITING = "waiting for the next sync"
+PAGES_DIR = ".ocr-pages"  # hidden, beside the files; only there while a file is unfinished
+
+
+def pages_file(path: Path) -> Path:
+    return path.parent / PAGES_DIR / f"{path.name}.json"
+
+
+def _stamp(path: Path) -> list[int]:
+    stat = path.stat()
+    return [stat.st_size, stat.st_mtime_ns]
+
+
+def _record(path: Path) -> dict[str, Any] | None:
+    """The unfinished-pages record of `path`, if it is for the file as it is now."""
+    try:
+        record = json.loads(pages_file(path).read_text(encoding="utf-8"))
+        if record["file"] != _stamp(path):
+            return None
+        record["done"] = {int(number): str(text) for number, text in record["done"].items()}
+        record["pages"] = [int(number) for number in record["pages"]]
+        record["failed"] = [int(number) for number in record.get("failed", [])]
+        record["why"] = str(record.get("why", ""))
+    except (OSError, ValueError, KeyError, TypeError, AttributeError):
+        return None
+    return record
+
+
+def load_pages(path: Path) -> dict[int, str]:
+    record = _record(path)
+    return record["done"] if record else {}
+
+
+def pages_left(path: Path) -> int:
+    """Pages of `path` still to try."""
+    record = _record(path)
+    if record is None:
+        return 0
+    return len(set(record["pages"]) - set(record["done"]) - set(record["failed"]))
+
+
+def unfinished(path: Path) -> int:
+    """pages_left(), but at least 1 while the record is there: a file whose last page was tried
+    and whose text is not saved yet still has to be finished."""
+    return 0 if _record(path) is None else max(1, pages_left(path))
+
+
+def save_pages(path: Path, pages: list[int], done: dict[int, str], failed: set[int] = frozenset(),
+               why: str = "") -> None:
+    where = pages_file(path)
+    where.parent.mkdir(exist_ok=True)
+    part = where.with_name(where.name + ".part")
+    part.write_text(json.dumps({"file": _stamp(path), "pages": pages, "done": done,
+                                "failed": sorted(failed), "why": why}), encoding="utf-8")
+    os.replace(part, where)
+
+
+def clear_pages(path: Path) -> None:
+    where = pages_file(path)
+    where.unlink(missing_ok=True)
+    try:
+        where.parent.rmdir()
+    except OSError:
+        pass  # other files are still unfinished, or it was never there
+
+
+def waiting_in(archive: Path) -> tuple[int, int]:
+    """(files, pages) still to read anywhere in the coursework folder."""
+    files = pages = 0
+    for record in Path(archive).rglob(f"{PAGES_DIR}/*.json"):
+        left = pages_left(record.parent.parent / record.name.removesuffix(".json"))
+        files += 1 if left else 0
+        pages += left
+    return files, pages
+
+
+def waiting_line(files: int, pages: int) -> str:
+    if not pages:
+        return ""
+    return (f"Reading scans: {pages:,} page{'' if pages == 1 else 's'} in {files:,} "
+            f"file{'' if files == 1 else 's'} still to read. Your files are saved; the next sync "
+            "continues where this one stopped.")
+
+
+def saved_limit(config_file: str | os.PathLike) -> int:
+    """The minutes each sync may spend reading scans (0: no limit)."""
+    try:
+        minutes = int(Path(config_file).with_name("ocr-limit").read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return DEFAULT_LIMIT
+    return minutes if minutes in TIME_LIMITS else DEFAULT_LIMIT
+
+
+def save_limit(config_file: str | os.PathLike, minutes: int) -> None:
+    if minutes in TIME_LIMITS:
+        Path(config_file).with_name("ocr-limit").write_text(f"{minutes}\n", encoding="utf-8")
+
+
+# Seconds a page on this computer: timed by the self-check, then by the pages a sync reads.
+DEFAULT_RATES = {LIGHT: 2.4, ACCURATE: 30.0}
+
+
+def page_seconds(engine: str) -> float:
+    try:
+        rate = float((semantic.model_dir() / f"ocr-rate-{engine}").read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return DEFAULT_RATES[engine]
+    return rate if 0 < rate < 3600 else DEFAULT_RATES[engine]
+
+
+def record_rate(engine: str, seconds: float) -> None:
+    if seconds >= 0.05:
+        path = semantic.model_dir() / f"ocr-rate-{engine}"
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(f"{seconds:.2f}\n", encoding="utf-8")
+
+
+def full_page() -> Image:
+    """A drawn page full of text, to time the engine on something like a real scan."""
+    from PIL import Image as PILImage
+    from PIL import ImageDraw, ImageFont
+
+    image = PILImage.new("RGB", (1700, 2200), "white")
+    draw, font = ImageDraw.Draw(image), ImageFont.load_default(size=34)
+    for line in range(36):
+        draw.text((120, 120 + line * 54), f"{line + 1}. Cells divide, then each new cell grows and copies "
+                  "its parts again.", fill="black", font=font)
+    return image
+
+
+def _time_page(engine: OcrEngine, name: str) -> None:
+    """Never fails the check: without a timing, the usual speed is assumed."""
+    try:
+        start = time.monotonic()
+        engine.read_image(full_page(), timeout=600)
+        record_rate(name, time.monotonic() - start)
+    except Exception:
+        pass
 
 
 def render_scale(width_pt: float, height_pt: float) -> float:
@@ -388,14 +614,88 @@ def model_downloaded() -> bool:
     return True
 
 
-def find_engine() -> OcrReader | MissingOcr:
-    """What OCR this computer can do. Cheap: it checks that the [ocr] extra imports and the model
-    is on disk, but loads nothing. The model is loaded when the first scan needs it."""
-    if not _extra_installed():
-        return MissingOcr()
-    if not model_downloaded():
-        return MissingOcr(MODEL_HINT)
-    return OcrReader(LazyEngine(lambda: XiaomiOcrEngine(), ENGINE_NAME))
+def _light_installed() -> bool:
+    try:
+        import onnxruntime  # noqa: F401
+        import PIL  # noqa: F401
+        import pypdfium2  # noqa: F401
+        import rapidocr  # noqa: F401
+    except Exception:
+        return False
+    return True
+
+
+# The self-check's result, per engine, kept beside the models: True passed, False failed or
+# not finished (written before a download starts, so a closed app leaves it), None never run.
+def _check_file(engine: str) -> Path:
+    return semantic.model_dir() / f"ocr-check-{engine}"
+
+
+def checked(engine: str) -> bool | None:
+    try:
+        return _check_file(engine).read_text(encoding="utf-8").strip() == "passed"
+    except (OSError, UnicodeError):
+        return None
+
+
+def record_check(engine: str, passed: bool) -> None:
+    path = _check_file(engine)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text("passed\n" if passed else "not passed\n", encoding="utf-8")
+
+
+def light_usable() -> bool:
+    return _light_installed() and checked(LIGHT) is not False
+
+
+def accurate_ready() -> bool:
+    return _extra_installed() and model_downloaded() and checked(ACCURATE) is not False
+
+
+def chosen_engine(saved: str = "") -> str:
+    """The engine a sync reads with: LIGHT, ACCURATE or "" (none can now). `saved` is what the
+    student picked, and a pick that exists here is kept to: scans wait while it is not set up,
+    rather than being read by the other one. With no pick, or a pick this copy cannot have, the
+    one that works (accurate first, what a Python install used before)."""
+    if saved == LIGHT and _light_installed():
+        return LIGHT if light_usable() else ""
+    if saved == ACCURATE and _extra_installed():
+        return ACCURATE if accurate_ready() else ""
+    if accurate_ready():
+        return ACCURATE
+    return LIGHT if light_usable() else ""
+
+
+def _choice_file(config_file: str | os.PathLike) -> Path:
+    # its own small file, so it outlives a new access key and older versions ignore it
+    return Path(config_file).with_name("ocr-engine")
+
+
+def saved_engine(config_file: str | os.PathLike) -> str:
+    """The engine picked in Settings, or "" (none picked, or a damaged file)."""
+    try:
+        choice = _choice_file(config_file).read_text(encoding="utf-8").strip()
+    except (OSError, UnicodeError):
+        return ""
+    return choice if choice in ENGINE_CHOICES else ""
+
+
+def save_engine(config_file: str | os.PathLike, choice: str) -> None:
+    if choice in ENGINE_CHOICES:
+        _choice_file(config_file).write_text(choice + "\n", encoding="utf-8")
+
+
+def find_engine(saved: str = "") -> OcrReader | MissingOcr:
+    """What OCR this computer can do, with the engine `saved` names. Cheap: it checks imports and
+    files, but loads nothing. The model is loaded when the first scan needs it."""
+    name = chosen_engine(saved)
+    if name == LIGHT:
+        return OcrReader(LazyEngine(lambda: RapidOcrEngine(), LIGHT_ENGINE_NAME))
+    if name == ACCURATE:
+        return OcrReader(LazyEngine(lambda: XiaomiOcrEngine(), ENGINE_NAME))
+    if saved:
+        return MissingOcr(NOT_SET_UP_HINT)
+    return MissingOcr(MODEL_HINT) if _extra_installed() else MissingOcr()
 
 
 def download_model() -> str:
@@ -423,8 +723,11 @@ def download_and_check(say: Callable[[str], None] = print, again: str = RETRY_CO
     works on this computer. 0 if it works, 1 if not (with a plain-words reason). `again` is what
     a failed download tells the user to do (#132: the page says its own button, not a command)."""
     if not _extra_installed():
+        if _light_installed():
+            return check_light(say)  # its models came with it: nothing to download
         say(OCR_HINT)
         return 1
+    record_check(ACCURATE, False)  # until the check below passes
     say(f"Downloading the OCR model ({OCR_MODEL}, about 1.7 GB, only this once)...")
     try:
         folder = download_model()
@@ -433,14 +736,44 @@ def download_and_check(say: Callable[[str], None] = print, again: str = RETRY_CO
         return 1
     say(f"Saved in {folder}. Checking that it reads (up to a minute)...")
     try:
-        text = XiaomiOcrEngine().read_image(check_image(), timeout=300)
+        engine = XiaomiOcrEngine()
+        text = engine.read_image(check_image(), timeout=300)
     except Exception as e:
         say(f"The model was downloaded, but it could not read the check image ({type(e).__name__}).")
         return 1
     if "OCR" not in text.upper():
         say(f"The model was downloaded, but it read the check image as {text!r}.")
         return 1
+    _time_page(engine, ACCURATE)
+    record_check(ACCURATE, True)
     say(f"OCR is ready. It read the check image as: {text}")
+    return 0
+
+
+def check_light(say: Callable[[str], None] = print) -> int:
+    """Set up the light engine: prove it reads here, a drawn image and then the same drawing as a
+    scanned PDF (so a build without the PDF renderer fails too). 0 if both work, 1 if not."""
+    try:
+        engine = RapidOcrEngine()
+        reader = OcrReader(engine)
+        with tempfile.TemporaryDirectory() as folder:
+            image_file, pdf_file = Path(folder) / "check.png", Path(folder) / "check.pdf"
+            check_image().save(image_file)
+            check_image().save(pdf_file, "PDF", resolution=100)
+            text, why = reader.read_image_file(image_file)
+            pages, why_pdf = reader.read_pdf(pdf_file, [0])
+    except Exception as e:
+        record_check(LIGHT, False)
+        say(f"OCR could not be checked ({type(e).__name__}: {e}).")
+        return 1
+    worked = "OCR" in (text or "").upper() and "OCR" in "".join(p or "" for p in pages or []).upper()
+    if worked:
+        _time_page(engine, LIGHT)
+    record_check(LIGHT, worked)
+    if not worked:
+        say(f"OCR did not read the check page. {why or why_pdf or repr(text)}")
+        return 1
+    say(f"OCR is ready, with nothing to download. It read the check image as: {text}")
     return 0
 
 

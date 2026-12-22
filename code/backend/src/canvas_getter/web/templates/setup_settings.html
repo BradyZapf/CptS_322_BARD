@@ -65,49 +65,78 @@
     <li><strong>Worth it</strong> if your courses have lots of scans (the
     <a href="{{ base }}/coverage">Coverage</a> page lists files that could not be read), and you have
     a desktop or a computer that stays on and plugged in.</li>
-    <li><strong>What it costs:</strong> a one-time download of {{ ocr.size }}. It is slow and keeps
-    the computer busy: about 20 to 45 seconds a page. On a laptop it runs the fan and drains the
-    battery, and a first sync with many scans can take hours. Later syncs only read new scans.</li>
+    <li><strong>What it costs:</strong> time. A first sync with many scans can take hours on a
+    laptop, and the computer works hard meanwhile. Later syncs only read new scans.</li>
     <li><strong>Still experimental:</strong> it can misread handwriting, tables and math. What it
     reads is a best guess; the original file is always kept.</li>
   </ul>
   <p><a href="{{ ocr.read_more }}" target="_blank" rel="noopener noreferrer">Read more about OCR on GitHub</a></p>
   </details>
 
-  <h3>1. Download</h3>
-  {% if ocr.status == "ready" %}
-  <p class="notice">Downloaded and ready.</p>
-  {% else %}
-  <p><button type="submit" form="ocr-download"{% if ocr.download.state == "running" %} disabled{% endif %}>Download ({{ ocr.size }})</button></p>
-  <p class="muted">Downloads once ({{ ocr.size }}) and keeps it on this computer. Downloading does not turn it on.</p>
-  {% endif %}
-  <div class="download-progress" data-kind="ocr" data-state="{{ ocr.download.state }}"
+  <p>Now: <strong id="ocr-now">{{ "on" if ocr.on else "off" }}</strong></p>
+  <p><label for="ocr-off"><input id="ocr-off" type="radio" name="ocr" value="off"{% if not ocr.on %} checked{% endif %}>
+    Off (the usual choice)</label></p>
+  {% for engine in ocr.engines %}
+  <div class="ocr-engine" id="ocr-{{ engine.name }}">
+    <p><label for="ocr-pick-{{ engine.name }}"><input id="ocr-pick-{{ engine.name }}" type="radio" name="ocr" value="{{ engine.name }}"{% if ocr.on and ocr.picked == engine.name %} checked{% endif %}>
+      <strong>{{ engine.label }}</strong>{% if engine.name == "light" %} (recommended for laptops){% else %} (for a desktop or a server left running){% endif %}</label>
+      {% if engine.name == "accurate" %}<span class="tag status">{{ laptop_warning }}</span>{% endif %}</p>
+    {% if engine.name == "light" %}
+    <p>Light (best for laptops): Quickly makes your scans searchable. It often misreads
+    handwriting, but it catches enough words to find the right page. An AI app connected to Canvas
+    Getter can then open that page and read it for itself.</p>
+    <p class="muted">Opening a page needs an AI app that uses the connector and can read pictures;
+    see <a href="{{ base }}/ai">Use it with AI</a>.</p>
+    <p class="muted">It comes with Canvas Getter, so there is nothing to download. A few seconds a
+    page. In our trial it got about 56% of handwritten words right, and Accurate about 87%.</p>
+    {% else %}
+    <p>Accurate (best for a desktop or server): Reads handwriting much better, but it is far
+    slower.</p>
+    <p class="muted">About 20 to 45 seconds a page and about 4.5 GB of memory while it reads.
+    Downloads {{ ocr.size }} once, from Hugging Face.</p>
+    {% endif %}
+    {% if engine.state == "ready" %}
+    <p class="notice">Ready.</p>
+    {% else %}
+    <p><button type="submit" form="ocr-setup-{{ engine.name }}"{% if ocr.download.state == "running" %} disabled{% endif %}>
+      {%- if engine.name == "light" %}Set up Light (nothing to download){% else %}Download ({{ ocr.size }}){% endif %}</button></p>
+    {% if engine.state == "failed" and ocr.download.state != "running" %}<p class="status-reason">The last setup did not finish. Your saved files are safe. Click the button to try again.</p>{% endif %}
+    {% endif %}
+  </div>
+  {% endfor %}
+  {% if ocr.accurate_later %}<p class="muted">Accurate, a second reader that does much better on handwriting, is coming in a later update.</p>{% endif %}
+  <label for="ocr-limit">How long may each sync spend reading scans?
+    <select id="ocr-limit" name="ocr_limit">
+      {% for minutes, label in ocr.limits.items() %}<option value="{{ minutes }}"{% if minutes == ocr.limit %} selected{% endif %}>{{ label }}</option>{% endfor %}
+    </select></label>
+  <p class="muted">When the time is up the sync finishes as usual, and the next one carries on with
+  the pages left.</p>
+  {% if ocr.estimate %}<p id="ocr-estimate">{{ ocr.estimate }}</p>{% endif %}
+  <p class="muted">Off by default, and nothing is downloaded until you click. The button saves your
+  pick, turns reading scans on, and checks that it works; the next sync then uses it. Changing
+  your pick keeps everything already read.</p>
+  <div class="download-progress" data-kind="ocr" data-engine="{{ ocr.running }}" data-state="{{ ocr.download.state }}"
        data-status-url="{{ base }}/setup/download/status?kind=ocr"{% if not ocr.download.lines and ocr.download.state == "idle" %} hidden{% endif %}>
     <p class="download-state" role="status" aria-live="polite">
-      {%- if ocr.download.state == "running" %}Downloading<span class="download-line" data-prefix=": " data-empty=": starting">{% if ocr.download.progress %}: {{ ocr.download.progress }}{% else %}: starting{% endif %}</span>&#8230;
-      {%- elif ocr.download.state == "done" %}Download finished.
-      {%- elif ocr.download.state == "failed" %}The download did not finish.{% endif -%}
+      {%- if ocr.download.state == "running" %}Setting up<span class="download-line" data-prefix=": " data-empty=": starting">{% if ocr.download.progress %}: {{ ocr.download.progress }}{% else %}: starting{% endif %}</span>&#8230;
+      {%- elif ocr.download.state == "done" %}Ready.
+      {%- elif ocr.download.state == "failed" %}The setup did not finish.{% endif -%}
     </p>
     <details><summary>Details</summary>
     <pre class="sync-log download-log">{{ ocr.download.lines | join("\n") }}</pre>
     </details>
   </div>
-
-  <h3>2. On or off</h3>
-  <p>Now: <strong id="ocr-now">{{ "on" if ocr.on else "off" }}</strong>
-    <span class="tag status">{{ laptop_warning }}</span></p>
-  <p><label for="ocr-on"><input id="ocr-on" type="checkbox" name="ocr" value="on"{% if ocr.on %} checked{% endif %}>
-    Read scanned files on each sync</label></p>
-  <p class="muted">Off by default. Downloading does not turn it on. Turn it on only if you need
-  your scans searchable, ideally on a desktop or while plugged in.</p>
   {% if ocr.on and ocr.status != "ready" %}<p class="status-reason">It is on, but it cannot run until it is downloaded.</p>{% endif %}
   {% endif %}
 </section>
 </form>
-<form id="ocr-download" method="post" action="{{ base }}/setup/download">
+{% for engine in ocr.engines %}
+<form id="ocr-setup-{{ engine.name }}" method="post" action="{{ base }}/setup/download">
   <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
   <input type="hidden" name="kind" value="ocr">
+  <input type="hidden" name="engine" value="{{ engine.name }}">
 </form>
+{% endfor %}
 
 <section class="setup-section" aria-label="Search by meaning">
 {% include "_meaning_line.html" %}

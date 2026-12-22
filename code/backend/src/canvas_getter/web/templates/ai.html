@@ -1,70 +1,157 @@
 {% extends "base.html" %}
-{# "Use it with AI": three ways to let your own AI tool read the saved coursework. Canvas Getter
-   sends nothing itself. Copy buttons are static/js/copy.js (the CSP blocks inline script). The
-   copied text never holds this page's private address. #}
+{# "Use it with AI": hand the saved coursework to your own AI tool. Canvas Getter sends nothing
+   itself. Downloads and links work without JavaScript; the Copy buttons are static/js/copy.js (the
+   CSP blocks inline script). Nothing offered here holds this page's private address. #}
 {% macro copy_block(id, text, label) %}
 <pre id="{{ id }}" class="sync-report" tabindex="0">{{ text }}</pre>
 <p><button type="button" class="secondary" data-copy="{{ id }}">{{ label }}</button>
 <span id="{{ id }}-status" role="status" aria-live="polite"></span></p>
 {% endmacro %}
+{% macro unavailable() %}
+{% if temporary %}
+<p>Move Canvas Getter to your Applications folder first, open it from there, then come back to this page.</p>
+{% elif installed %}
+<p>The connector this needs was not found next to Canvas Getter, so this way is not available here.
+Your saved files are safe. Use "Any chatbot" above, or install the newest version (link at the bottom).</p>
+{% else %}
+<p>This copy of Canvas Getter runs from the code, not from the installed app, and the connector this
+needs is not here. The installed app has it.</p>
+{% endif %}
+{% endmacro %}
 {% block content %}
 <h1>Use it with AI</h1>
-<p class="status-reason"><strong>Canvas Getter has no AI.</strong> Whatever an AI tool reads is sent to
-the company that makes it. Discussions can hold classmates' names. Check your class's rules first.</p>
+<p class="status-reason"><strong>Canvas Getter has no AI and sends nothing itself.</strong> Whatever an AI tool
+reads is sent to the company that makes it. Discussions can hold classmates' names. Check your
+class's rules first.</p>
+
+<section class="setup-section" aria-labelledby="ai-chat-h">
+  <h2 id="ai-chat-h">1. Any chatbot</h2>
+  <p>For ChatGPT, Gemini, Claude, Copilot, NotebookLM and others. Each course becomes one text file
+  you can upload.</p>
+  {% if courses %}
+  <ol>
+    <li>Click <strong>Download</strong> next to a course.</li>
+    <li>Attach the file in a chat or a project.</li>
+    <li>Ask your question.</li>
+  </ol>
+  <form method="get" action="{{ base }}/ai/download">
+    <p><label><input type="checkbox" name="discussions" value="1"{% if choices.discussions %} checked{% endif %}>
+      Include discussions (they hold classmates' names)</label><br>
+    <label><input type="checkbox" name="mine" value="1"{% if choices.mine %} checked{% endif %}>
+      Include the files I handed in (my submitted work)</label></p>
+    <ul>
+    {% for code, name in courses %}
+      <li><p>{{ code }}{% if name and name != code %}: {{ name }}{% endif %}
+        <button type="submit" name="course" value="{{ code }}">Download<span class="visually-hidden"> {{ code }}</span></button></p></li>
+    {% endfor %}
+    </ul>
+  </form>
+  {% if parts > 1 %}
+  <div id="ai-parts" class="notice" role="status">
+    <p>{{ split }} is too big for one file, so it is in {{ parts }} parts. Download each one and attach them all.</p>
+    <form method="get" action="{{ base }}/ai/download">
+      <input type="hidden" name="course" value="{{ split }}">
+      {% if choices.discussions %}<input type="hidden" name="discussions" value="1">{% endif %}
+      {% if choices.mine %}<input type="hidden" name="mine" value="1">{% endif %}
+      {% for n in range(1, parts + 1) %}
+      <p><button type="submit" name="part" value="{{ n }}">Download part {{ n }} of {{ parts }}</button></p>
+      {% endfor %}
+    </form>
+  </div>
+  {% endif %}
+  <p>The file holds assignments, pages, announcements and the text of your PDF and Word files.
+  Slides and scans that could not be read are listed in it by name: attach those yourself from your
+  coursework folder. Free ChatGPT allows only a few uploads a day. NotebookLM takes many files. A
+  chatbot may read only part of a very big file.</p>
+  {% else %}
+  <p>No courses are saved yet. Run a <a href="{{ base }}/sync">sync</a> first, then come back.</p>
+  {% endif %}
+</section>
 
 <section class="setup-section" aria-labelledby="ai-app-h">
-  <h2 id="ai-app-h">1. The Claude app on this computer</h2>
+  <h2 id="ai-app-h">2. Claude app</h2>
   {% if connector %}
-  <p>Claude can then search and read your saved coursework itself.</p>
+  <p>The Claude app on this computer can then search and read your saved coursework itself.</p>
+  <p>A connected app can also open the picture of a page to read handwriting itself, if the app can
+  read pictures. The picture then goes to the company that makes that AI.</p>
+  <form method="get" action="{{ base }}/ai/canvas-getter.mcpb">
+    <button type="submit">Download the Claude extension (canvas-getter.mcpb)</button>
+  </form>
   <ol>
-    <li>Open the Claude app's menu in your computer's menu bar (not the settings inside the chat window) and choose <strong>Settings</strong>.</li>
-    <li>Open <strong>Developer</strong>, then click <strong>Edit Config</strong>. Open the file it shows in a text editor.</li>
-    <li>If the file is empty or only has <code>{}</code>, replace it with this:
-      {{ copy_block("ai-config", config, "Copy settings") }}
-      If the file already has entries under <code>mcpServers</code>, keep them. Add only this part beside them, with a comma between:
-      {{ copy_block("ai-entry", entry, "Copy only this part") }}
-      If it has other settings but no <code>mcpServers</code>, add the whole <code>"mcpServers"</code> part inside the outer brackets, with a comma between.</li>
-    <li>Save the file.</li>
-    <li>Quit the Claude app completely (closing its window may not be enough), then open it again.</li>
+    <li>Download the file above.</li>
+    <li>Double-click it. Or in the Claude app open <strong>Settings</strong>, then
+      <strong>Extensions</strong>, and drag the file in.</li>
+    <li>Click <strong>Install</strong>.</li>
     <li>Ask it something, for example:
       {{ copy_block("ai-question", "Use Canvas Getter. What is due in the next two weeks? Name the file you used.", "Copy question") }}</li>
   </ol>
-  {% elif temporary %}
-  <p>Move Canvas Getter to your Applications folder first, open it from there, then come back to this page.</p>
+  <p>If you move Canvas Getter or install it somewhere else, download the file again.</p>
+  <details class="scans">
+    <summary>If that does not work</summary>
+    <ol>
+      <li>Open the Claude app's menu in your computer's menu bar (not the settings inside the chat window) and choose <strong>Settings</strong>.</li>
+      <li>Open <strong>Developer</strong>, then click <strong>Edit Config</strong>. Open the file it shows in a text editor.</li>
+      <li>If the file is empty or only has <code>{}</code>, replace it with this:
+        {{ copy_block("ai-config", config, "Copy settings") }}
+        If the file already has entries under <code>mcpServers</code>, keep them. Add only this part beside them, with a comma between:
+        {{ copy_block("ai-entry", entry, "Copy only this part") }}
+        If it has other settings but no <code>mcpServers</code>, add the whole <code>"mcpServers"</code> part inside the outer brackets, with a comma between.</li>
+      <li>Save the file.</li>
+      <li>Quit the Claude app completely (closing its window may not be enough), then open it again.</li>
+    </ol>
+  </details>
   {% else %}
-  <p>The connector this needs was not found next to Canvas Getter, so this way is not available here.
-  Your saved files are safe. Use one of the ways below, or install the newest version (link at the bottom).</p>
+  {{ unavailable() }}
   {% endif %}
 </section>
 
-<section class="setup-section" aria-labelledby="ai-agent-h">
-  <h2 id="ai-agent-h">2. Claude Code or another agent that opens folders</h2>
-  <p>Open your coursework folder in it:</p>
-  {{ copy_block("ai-folder", storage, "Copy folder address") }}
-  {% if folder_note %}<p class="notice" role="status">{{ folder_note }}</p>{% endif %}
-  <form method="post" action="{{ base }}/open-folder">
-    <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
-    <input type="hidden" name="then" value="ai">
-    <button type="submit" class="secondary">Open folder</button>
-  </form>
-  <p>Then tell it:</p>
-  {{ copy_block("ai-prompt", prompt, "Copy prompt") }}
+<section class="setup-section" aria-labelledby="ai-gpt-h">
+  <h2 id="ai-gpt-h">3. ChatGPT desktop app</h2>
   {% if connector %}
-  <p>Claude Code can also use the connector. This line adds it:</p>
-  {{ copy_block("ai-add", add_line, "Copy line") }}
+  <p>It can run the connector on this computer. This may depend on your ChatGPT plan.</p>
+  <ol>
+    <li>Copy the program address:
+      {{ copy_block("ai-program", command, "Copy program address") }}</li>
+    <li>In the ChatGPT app open <strong>Settings</strong>, then <strong>MCP servers</strong>.</li>
+    <li>Click <strong>Add server</strong> and choose <strong>STDIO</strong>.</li>
+    <li>Paste the address, click <strong>Save</strong>, then <strong>Restart</strong>.</li>
+  </ol>
+  {% else %}
+  {{ unavailable() }}
   {% endif %}
 </section>
 
-<section class="setup-section" aria-labelledby="ai-chat-h">
-  <h2 id="ai-chat-h">3. Any chatbot</h2>
-  <ol>
-    <li>Open a course from <a href="{{ base }}/">Courses</a>.</li>
-    <li>Click <strong>Export this course</strong>.</li>
-    <li>Tick the items you want, or tick nothing to include them all.</li>
-    <li>Click <strong>Copy</strong>. A long course has one button for each part.</li>
-    <li>Paste into the chat and ask your question.</li>
-  </ol>
-  <p>Files such as PDFs are not in the export. Attach them from your coursework folder.</p>
+<section class="setup-section" aria-labelledby="ai-code-h">
+  <h2 id="ai-code-h">4. Coding tools</h2>
+  <details class="scans"{% if folder_note %} open{% endif %}>
+    <summary>VS Code, Cursor, LM Studio, Claude Code, Codex and others</summary>
+    {% if connector %}
+    <p>These links ask the tool to add the connector. The tool must be installed, and it asks you
+    before adding.</p>
+    <ul>
+      <li><a href="{{ links.vscode }}">Add to VS Code</a></li>
+      <li><a href="{{ links.cursor }}">Add to Cursor</a></li>
+      <li><a href="{{ links.lmstudio }}">Add to LM Studio</a></li>
+    </ul>
+    <p>For Claude Code, run this line in its terminal:</p>
+    {{ copy_block("ai-add", add_line, "Copy line") }}
+    <p>For Codex:</p>
+    {{ copy_block("ai-codex", codex_line, "Copy line") }}
+    {% else %}
+    {{ unavailable() }}
+    {% endif %}
+    <h3>Or open your coursework folder in an agent</h3>
+    <p>This needs no connector. Open this folder in the tool:</p>
+    {{ copy_block("ai-folder", storage, "Copy folder address") }}
+    {% if folder_note %}<p class="notice" role="status">{{ folder_note }}</p>{% endif %}
+    <form method="post" action="{{ base }}/open-folder">
+      <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+      <input type="hidden" name="then" value="ai">
+      <button type="submit" class="secondary">Open folder</button>
+    </form>
+    <p>Then tell it:</p>
+    {{ copy_block("ai-prompt", prompt, "Copy prompt") }}
+  </details>
 </section>
 <script src="{{ url_for('static', filename='js/copy.js') }}"></script>
 {% endblock %}

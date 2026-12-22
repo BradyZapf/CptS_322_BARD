@@ -102,14 +102,19 @@ class SyncOutcome:
             for what, reason in self.missed)
 
 
-def sync_ocr(use_ocr: bool) -> ocr.OcrReader | ocr.MissingOcr:
+def sync_ocr(use_ocr: bool, saved: str = "") -> ocr.OcrReader | ocr.MissingOcr:
     """#130. The OCR a sync reads scans with. Off (the default): none, and a scan's reason says
     how to turn it on; the engine is not even looked for. On: what this computer has (S3-12),
-    checked once per sync. Nothing is ever installed or downloaded here."""
-    can_run = ocr._extra_installed()  # the same check the Setup page makes
+    checked once per sync. Nothing is ever installed or downloaded here. `saved` is the engine
+    picked in Settings (#136)."""
+    light = ocr._light_installed()
+    can_run = light or ocr._extra_installed()  # the same check the Setup page makes
     if not can_run and (not use_ocr or getattr(sys, "frozen", False)):
         return ocr.MissingOcr("")  # nothing to turn on here, so a scan's reason suggests nothing
-    return ocr.find_engine() if use_ocr else ocr.MissingOcr(ocr.OCR_OFF_HINT)
+    if not use_ocr:
+        picked_light = light and ocr.chosen_engine(saved) == ocr.LIGHT
+        return ocr.MissingOcr(ocr.OCR_OFF_HINT_LIGHT if picked_light else ocr.OCR_OFF_HINT)
+    return ocr.find_engine(saved) if saved else ocr.find_engine()
 
 
 def run_sync(user: User, progress: Callable[[str], None] | None = None,
@@ -129,7 +134,10 @@ def run_sync(user: User, progress: Callable[[str], None] | None = None,
     with last_sync.recording(user.config_file) as record:
         from .web.browse import first_seen_times
         synced_before = bool(first_seen_times(user.storage_path))  # asked before this sync adds any
-        engine = sync_ocr(choices.ocr if use_ocr is None else use_ocr)
+        engine = sync_ocr(choices.ocr if use_ocr is None else use_ocr,
+                          ocr.saved_engine(user.config_file))
+        if isinstance(engine, ocr.OcrReader):  # #136: the time limit for this sync
+            engine.budget = ocr.saved_limit(user.config_file) * 60 or None
         report = SyncCoursework(conn, user.storage_path, progress=progress,
                                 choices=choices, ocr=engine).sync(term)
         rejected = any(reason == TOKEN_REJECTED for _, reason in report.missed)
@@ -156,6 +164,11 @@ def run_sync(user: User, progress: Callable[[str], None] | None = None,
     outcome.coverage = render(build_coverage(report.courses, report.missed, report.sync_date,
                                              report.part_outcomes, synced_before))
     outcome.summary = report.summarize()
+    if isinstance(engine, ocr.OcrReader) and engine.pages_read >= 3:
+        ocr.record_rate(ocr.LIGHT if engine.name == ocr.LIGHT_ENGINE_NAME else ocr.ACCURATE,
+                        engine.spent / engine.pages_read)
+    if line := ocr.waiting_line(*ocr.waiting_in(user.storage_path)):
+        outcome.summary += "\n" + line
     return outcome
 
 
@@ -376,11 +389,13 @@ def ocr_setting(user: User, action: str) -> int:
     is on. Turning it on installs and downloads nothing: if the engine or model is missing, it
     says how to get them, and syncs report scans with that hint until they are there."""
     choices = user.load_choices()
+    saved = ocr.saved_engine(user.config_file)
+    light = ocr.chosen_engine(saved) == ocr.LIGHT
     if action == "status":
-        state = "on" if choices.ocr else f"off ({ocr.OCR_OFF_HINT})"
+        state = "on" if choices.ocr else f"off ({ocr.OCR_OFF_HINT_LIGHT if light else ocr.OCR_OFF_HINT})"
         print(f"OCR on sync is {state}.")
         if choices.ocr:
-            engine = ocr.find_engine()
+            engine = ocr.find_engine(saved) if saved else ocr.find_engine()
             if isinstance(engine, ocr.MissingOcr):
                 print(f"But it cannot run yet: {engine.hint}.")
         return 0
@@ -393,9 +408,11 @@ def ocr_setting(user: User, action: str) -> int:
     if not choices.ocr:
         print("OCR on sync is off. Scans are listed as unreadable in the report.")
         return 0
+    cost = ("It uses the light engine, a few seconds a page." if light
+            else f"OCR is {ocr.LAPTOP_WARNING} (about 20 to 45 s a page).")
     print("OCR on sync is on. The next sync reads scans, including ones skipped before.\n"
-          f"OCR is {ocr.LAPTOP_WARNING} (about 20 to 45 s a page). Turn it off with: canvas-getter ocr off")
-    engine = ocr.find_engine()
+          f"{cost} Turn it off with: canvas-getter ocr off")
+    engine = ocr.find_engine(saved) if saved else ocr.find_engine()
     if isinstance(engine, ocr.MissingOcr):
         print(f"But it cannot run yet: {engine.hint}.")
     return 0

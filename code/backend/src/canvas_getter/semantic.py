@@ -35,6 +35,7 @@ MAX_PASSAGE_CHARS = 1000  # well under the model's 512-token limit, and precise 
 SPLITTER_VERSION = "1"  # change it when splitting changes, so every item is embedded again
 
 _HEADING = re.compile(r"^#{1,6}\s+\S")
+_PAGE_LINE = re.compile(r"^\[page \d+\]$")  # #136: every passage keeps its page's number
 _SENTENCE_END = re.compile(r"(?<=[.!?])\s+(?=\S)")
 
 
@@ -129,10 +130,15 @@ def split_text(text: str, limit: int = MAX_PASSAGE_CHARS) -> list[str]:
             sections[-1][1].append(" ".join(line.strip() for line in block))
             block.clear()
 
+    page = ""
     for line in text.splitlines():
-        if _HEADING.match(line.strip()):
+        if _PAGE_LINE.match(line.strip()):
             end_block()
-            sections.append((line.strip().lstrip("#").strip(), []))
+            page = line.strip()
+            sections.append((page, []))
+        elif _HEADING.match(line.strip()):
+            end_block()
+            sections.append((f"{page} {line.strip().lstrip('#').strip()}".strip(), []))
         elif not line.strip():
             end_block()
         else:

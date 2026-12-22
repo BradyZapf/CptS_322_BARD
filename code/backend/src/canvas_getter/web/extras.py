@@ -6,18 +6,19 @@ background, as soon as the user has connected to Canvas (the page starts it on c
 any setup step while it is missing), so it is ready for the first sync. If the download fails,
 syncs and keyword search still work, and the Settings step says so with a retry.
 
-**OCR** stays opt-in, because it needs PyTorch (gigabytes, never bundled):
-- **Downloaded or not.** The model is fetched once, on request, by the same function
-  `canvas-getter ocr download` uses (`ocr.download_and_check`), in the background, with its
-  progress in MB and the time left. The page cannot install OCR's Python packages: without them
-  (always in the installed app) it says in one sentence that OCR is not available in this version, with a
-  Read more link, and never shows terminal steps; it cannot be downloaded or turned on there.
-- **On or off.** A saved setting (`SyncChoices.ocr`), off by default. Downloading never turns
-  it on, and the page says it is not recommended on laptops (#130).
+**OCR** is off until the student picks an engine (#136), and one click then sets it up:
+- **Light** comes with Canvas Getter (`ocr.RapidOcrEngine`): nothing to download, only the check.
+- **Accurate** needs a Python install with `.[ocr]`: its model downloads in the background
+  (`ocr.download_and_check`), with progress in MB and the time left. The installed app does not
+  have it yet and says it comes in a later update.
+- The click saves the pick and turns OCR on. "Ready" only once the check on a drawn image passed.
+- With neither engine, one sentence says OCR is not available, with a Read more link, and never
+  terminal steps.
 """
 
 from __future__ import annotations
 
+import shutil
 import sys
 import threading
 import time
@@ -60,11 +61,68 @@ def ocr_unavailable_text(app: bool) -> str:
 SIZES = {"ocr": ocr.MODEL_DOWNLOAD_SIZE, "meaning": semantic.MODEL_DOWNLOAD_SIZE}
 
 
-def ocr_status() -> str:
-    """NO_EXTRA, NO_MODEL or READY. Looks on disk only; loads nothing."""
-    if not ocr._extra_installed():
-        return NO_EXTRA
-    return READY if ocr.model_downloaded() else NO_MODEL
+ENGINE_LABELS = {ocr.LIGHT: "Light", ocr.ACCURATE: "Accurate"}
+
+
+def ocr_status(saved: str = "") -> str:
+    """NO_EXTRA, NO_MODEL or READY, for whether a sync can read scans now with the engine
+    `saved` names. Looks on disk only; loads nothing."""
+    if ocr.chosen_engine(saved):
+        return READY
+    if ocr._extra_installed() or ocr._light_installed():
+        return NO_MODEL
+    return NO_EXTRA
+
+
+def engine_offers() -> list[str]:
+    """The engines this copy can use or download, the light one first."""
+    return [name for name, there in ((ocr.LIGHT, ocr._light_installed()),
+                                     (ocr.ACCURATE, ocr._extra_installed())) if there]
+
+
+def engine_state(engine: str) -> str:
+    """"ready" (its check passed and its parts are here), "failed" (the last setup did not
+    finish) or "needed"."""
+    passed = ocr.checked(engine)
+    if passed is False:
+        return "failed"
+    here = ocr._light_installed() if engine == ocr.LIGHT else ocr.accurate_ready()
+    return "ready" if passed and here else "needed"
+
+
+def _hours(seconds: float) -> str:
+    if seconds < 3600:
+        minutes = max(1, round(seconds / 60))
+        return f"{minutes} minute{'' if minutes == 1 else 's'}"
+    hours = round(seconds / 3600)
+    return f"{hours} hour{'' if hours == 1 else 's'}"
+
+
+def estimate(pages: int, engine: str, limit_minutes: int, schedule: str) -> str:
+    """#136: how long the scans will take on this computer, apart from the sync's own estimate."""
+    rate = ocr.page_seconds(engine)
+    if not pages:
+        return (f"No scanned pages are known to be waiting yet; the number shows after a sync that reads "
+                f"scans. This computer reads 100 pages in about {_hours(100 * rate)}.")
+    total = pages * rate
+    text = f"About {pages:,} page{'' if pages == 1 else 's'} waiting, about {_hours(total)} of reading"
+    if limit_minutes:
+        syncs = -(-int(total) // (limit_minutes * 60)) or 1
+        unit = "week" if schedule == "weekly" else "day"
+        each = ocr.TIME_LIMITS[limit_minutes]
+        if schedule == "off":
+            text += f": about {syncs:,} sync{'' if syncs == 1 else 's'} of {each} each"
+        else:
+            text += f": about {syncs:,} {unit}{'' if syncs == 1 else 's'} at {each} a {unit}"
+        too_long = syncs * (7 if schedule == "weekly" else 1) > 7
+    else:
+        too_long = total > 24 * 3600
+    text += "."
+    if too_long:
+        other = "" if engine == ocr.LIGHT else "Light, "
+        text += (f" This computer is probably not a good fit for this. Think about {other}fewer courses, "
+                 "a desktop or server left on, or leaving reading scans off.")
+    return text
 
 
 def meaning_status() -> str:
@@ -141,7 +199,32 @@ def _watch(progress: Say, count_mb: Callable[[], int], total_mb: int,
     return done
 
 
+def setup_light(say: Say, progress: Say) -> bool:
+    """The light engine has nothing to download: only its check."""
+    return ocr.check_light(say) == 0
+
+
+def _check_space(needed_bytes: int, where: Path) -> None:
+    """Raise OSError, in plain words, if `where`'s disk cannot take `needed_bytes`."""
+    while not where.exists():
+        where = where.parent
+    free = shutil.disk_usage(where).free
+    if free < needed_bytes:
+        raise OSError(f"not enough free disk space: this needs about {needed_bytes / 1e9:.1f} GB and "
+                      f"there is {free / 1e9:.1f} GB. Free some space")
+
+
 def _download_ocr(say: Say, progress: Say, every: float = 1.0) -> bool:
+    """The accurate engine (Python installs): its model, then the check, as one progress line."""
+    ocr.record_check(ocr.ACCURATE, False)  # a closed app must not leave it looking set up
+    try:
+        if not ocr.model_downloaded():
+            from huggingface_hub import constants
+
+            _check_space(ocr.MODEL_DOWNLOAD_MB * 1_000_000, Path(constants.HF_HUB_CACHE))
+    except (ImportError, OSError) as error:
+        say(f"The download stopped: {error}. Your saved files are safe. {RETRY_BUTTON}")
+        return False
     done = _watch(progress, ocr_downloaded_mb, ocr.MODEL_DOWNLOAD_MB, every)
     try:
         return ocr.download_and_check(say, again=RETRY_BUTTON) == 0
@@ -182,19 +265,23 @@ class DownloadJob:
         self.state = {kind: IDLE for kind in KINDS}
         self.lines: dict[str, list[str]] = {kind: [] for kind in KINDS}
         self.progress: dict[str, str] = {kind: "" for kind in KINDS}
+        self.engine = ""  # which OCR engine the last "ocr" download was for
 
     def busy(self) -> bool:
         """True while any model is downloading (the page must not shut down then)."""
         with self._guard:
             return any(state == RUNNING for state in self.state.values())
 
-    def start(self, kind: str) -> bool:
-        """Start downloading `kind` unless it is already running. True if it started."""
+    def start(self, kind: str, run: Downloader | None = None, engine: str = "") -> bool:
+        """Start downloading `kind` unless it is already running. True if it started. `run`
+        replaces the usual downloader (the light engine's check)."""
         with self._guard:
             if self.state[kind] == RUNNING:
                 return False
             self.state[kind], self.lines[kind], self.progress[kind] = RUNNING, [], ""
-            thread = threading.Thread(target=self._work, args=(kind,),
+            if kind == "ocr":
+                self.engine = engine
+            thread = threading.Thread(target=self._work, args=(kind, run or self._downloaders[kind]),
                                       name=f"canvas-getter-web-download-{kind}", daemon=True)
             self._threads[kind] = thread
             thread.start()
@@ -230,10 +317,10 @@ class DownloadJob:
         with self._guard:
             self.progress[kind] = line
 
-    def _work(self, kind: str) -> None:
+    def _work(self, kind: str, run: Downloader) -> None:
         try:
-            worked = self._downloaders[kind](lambda line: self._say(kind, line),
-                                             lambda line: self._set_progress(kind, line))
+            worked = run(lambda line: self._say(kind, line),
+                         lambda line: self._set_progress(kind, line))
         except Exception as error:  # never leave it "running" forever
             self._say(kind, f"The download stopped because of an unexpected error ({type(error).__name__}).")
             worked = False

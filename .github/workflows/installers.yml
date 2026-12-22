@@ -44,7 +44,7 @@ jobs:
         with:
           python-version: "3.11"
       - name: Install Canvas Getter with the build tools
-        run: python -m pip install ".[build]"
+        run: python -m pip install ".[build,ocr-light]"
 
       - name: Linux bundle
         if: runner.os == 'Linux'
@@ -62,6 +62,8 @@ jobs:
           mkdir -p "$T/home/DEMO-101"
           echo "# Made-up page" > "$T/home/DEMO-101/page.md"
           CANVAS_GETTER_HOME="$T/home" CANVAS_GETTER_CONFIG="$T/cfg/config.json" python packaging/check_connector.py "$T/data/canvas-getter-app/CanvasGetter/canvas-getter-mcp"
+          # #136: the light OCR engine reads a made-up scan in the built app, set up and synced
+          python packaging/check_ocr.py "$T/data/canvas-getter-app/CanvasGetter/CanvasGetter"
 
       - name: Windows installer
         if: runner.os == 'Windows'
@@ -123,6 +125,11 @@ jobs:
           python packaging/windows/check_folder_step.py
           if ($LASTEXITCODE -ne 0) { throw "the Folder step does not work" }
           taskkill /F /IM CanvasGetter.exe | Out-Null
+
+          # #136: the light OCR engine reads a made-up scan in the installed app, set up and synced
+          python packaging/check_ocr.py "$app\CanvasGetter.exe"
+          if ($LASTEXITCODE -ne 0) { throw "reading scans does not work" }
+          Get-Process CanvasGetter -ErrorAction SilentlyContinue | Stop-Process -Force
 
           # automatic sync on the real Task Scheduler, from a folder whose name needs escaping
           $env:CANVAS_GETTER_CONFIG = "$env:RUNNER_TEMP\Zoë & Jo\config.json"

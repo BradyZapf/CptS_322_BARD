@@ -130,7 +130,7 @@ The token, sync choices and folder choice are kept outside the archive, in `~/.c
 - Pages use GET. Actions such as sync, connect and erase use POST and need a form token that is new each time the server starts.
 - The public demo listens on the network, shows made-up data only, and has no actions.
 
-**AI connector.** MCP over stdin and stdout, with no network port. It has nine read-only tools: `list_courses`, `list_assignments`, `list_announcements`, `search`, `read_document`, `course_materials`, `get_syllabus`, `list_files` and `archive_status`. Paths outside the archive are refused.
+**AI connector.** MCP over stdin and stdout, with no network port. It has eleven read-only tools: `list_courses`, `list_assignments`, `list_announcements`, `search`, `read_document`, `view_page`, `course_materials`, `get_syllabus`, `study_overview`, `list_files` and `archive_status`. Paths outside the archive are refused.
 
 **Between modules.** The search index and the exporter call `CourseItem.to_text()`, so they work on every kind of item. The command line, web page and connector all search through `SearchIndex.search()`.
 

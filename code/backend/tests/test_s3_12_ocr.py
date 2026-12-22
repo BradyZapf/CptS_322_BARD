@@ -135,35 +135,27 @@ def test_a_huge_scanned_page_reaches_the_engine_capped_at_3000_pixels(tmp_path):
 # ---------------------------------------------------------------- limits
 
 
-def test_the_page_limit_is_checked_before_anything_is_opened_or_drawn(tmp_path):
-    engine = FakeEngine("xiaomi-ocr", "text")
-    reader = OcrReader(engine, max_pages=3)
-    text, reason = reader.read_pdf(tmp_path / "does-not-exist.pdf", [0, 1, 2, 3])
-    assert text is None
-    assert reason == "too many pages to read with OCR (4, the limit is 3)"
-    assert engine.calls == 0
+def test_a_long_pdf_is_read_whole_however_many_pages(tmp_path):
+    # #136: no page cap per file any more; the student's time limit paces the reading
+    path = _scan_with_pages(tmp_path, 60)
+    texts, reason = OcrReader(FakeEngine("xiaomi-ocr", "page text")).read_pdf(path, list(range(60)))
+    assert reason == "" and texts == ["page text"] * 60
 
 
-def test_the_time_limit_is_checked_before_the_batch_is_read(tmp_path):
-    # S3-12 (#117): pages are read in one batched call, so the time left is checked once, after
-    # the pages are drawn and before the batch runs, not between pages in a loop.
+def test_when_the_time_is_up_the_pages_not_started_are_left(tmp_path):
     path = _scan_with_pages(tmp_path, 3)
-    times = iter([0.0, 1900.0])  # start, then after drawing (past the limit)
+    times = iter([0.0, 100.0])  # one page takes 100 s
     engine = FakeEngine("xiaomi-ocr", "Page text")
-    reader = OcrReader(engine, clock=lambda: next(times))
-    text, reason = reader.read_pdf(path, [0, 1, 2])
-    assert text is None
-    assert reason == "OCR took longer than the 1800 s limit"
-    assert engine.calls == 0  # the batch never ran
+    reader = OcrReader(engine, budget=60, clock=lambda: next(times))
+    assert reader.read_pdf(path, [0, 1, 2]) == (["Page text", None, None], "")
+    assert engine.calls == 1
 
 
-def test_the_batch_gets_the_time_that_is_left_after_drawing(tmp_path):
-    # S3-12 (#117): the whole batch shares one timeout, the seconds left once the pages are drawn.
+def test_each_read_gets_the_same_guard_against_a_page_that_never_ends(tmp_path):
     path = _scan_with_pages(tmp_path, 2)
-    times = iter([0.0, 250.0])  # start, then after drawing
     engine = Recorder()
-    OcrReader(engine, max_seconds=600, clock=lambda: next(times)).read_pdf(path, [0, 1])
-    assert engine.timeouts == [350.0, 350.0]  # both pages read in one call with the same timeout
+    OcrReader(engine, max_seconds=600).read_pdf(path, [0, 1])
+    assert engine.timeouts == [600, 600]
 
 
 def test_a_pdf_reads_one_text_per_page_in_order(tmp_path):
@@ -277,6 +269,7 @@ def test_a_batched_read_of_n_pages_matches_n_serial_reads_in_the_same_order(tmp_
 
     serial_texts, _ = OcrReader(SerialEngine()).read_pdf(path, order)
 
+    ocr.clear_pages(path)  # as the caller does once the text is saved
     batched = OcrReader(BatchRecorder(pages={i: by_page[page] for i, page in enumerate(order)}))
     batched_texts, reason = batched.read_pdf(path, order)
 
@@ -305,11 +298,11 @@ def test_a_long_pdf_is_read_in_chunks_of_ocr_batch_pages(tmp_path):
 
 def test_the_time_limit_is_checked_before_each_chunk(tmp_path):
     path = _scan_with_pages(tmp_path, 3)
-    times = iter([0.0, 10.0, 1900.0])  # start, before chunk 1, before chunk 2 (past the limit)
+    times = iter([0.0, 1900.0])  # the first chunk takes longer than the budget
     engine = BatchRecorder()
-    reader = OcrReader(engine, batch_pages=2, clock=lambda: next(times))
-    assert reader.read_pdf(path, [0, 1, 2]) == (None, "OCR took longer than the 1800 s limit")
-    assert engine.batches == [2] and engine.timeouts == [1790.0]
+    reader = OcrReader(engine, batch_pages=2, budget=1800, clock=lambda: next(times))
+    assert reader.read_pdf(path, [0, 1, 2]) == (["page text", "page text", None], "")
+    assert engine.batches == [2]
 
 
 def test_a_single_page_file_still_reads_in_one_call(tmp_path):
@@ -647,7 +640,7 @@ def test_a_scanned_pdf_read_with_ocr_gets_a_md_that_starts_with_the_ocr_line(tmp
 
     md = md_beside(path).read_text(encoding="utf-8")
     assert md.startswith(OCR_HEADER + "\n\n") and SCAN_TEXT in md
-    assert f.text == SCAN_TEXT  # what search indexes: the text, not the header
+    assert f.text == f"[page 1]\n{SCAN_TEXT}"  # #136: the page number and the text, not the header
     assert (f.status, f.status_reason) == (FileStatus.SAVED, OCR_REASON)
     assert path.exists()  # the original is always kept
     assert fake.calls == [("pdf", "scan.pdf", (0,))]
@@ -1082,6 +1075,7 @@ def handout_md(user: User) -> Path:
 
 
 def test_with_the_setting_off_the_engine_is_never_called_even_when_installed(cli_user, monkeypatch, capsys):
+    monkeypatch.setattr(ocr, "_extra_installed", lambda: True)
     fake = FakeOcr()
     looked = counting_engine(monkeypatch, fake)
 

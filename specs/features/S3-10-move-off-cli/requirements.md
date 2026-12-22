@@ -178,23 +178,31 @@ The issue suggests splitting the story. Each slice is one pull request on top of
   until it is downloaded, shows why, and offers **Retry download** (a failure is not retried by
   itself). The First sync step shows the same line.
 - **OCR**, written for a student who is not technical: why it is valuable (scans and photos of
-  notes and slides become searchable; otherwise search cannot see inside them; most people
-  skip it), and, folded under "Is it worth it for me?", when to consider it (lots of scans; a
-  desktop or always-on computer), the cost (one size: a one-time download of about 1.7 GB; slow
-  and CPU-heavy, a big first sync can take hours on a laptop), that it is still experimental, and a **Read more** link to the README's "Reading scanned files (OCR)"
-  section on GitHub. Then two separate halves:
-  - **Download:** a button that says the size first (about 1.7 GB, the one size the page gives)
-    and runs `canvas-getter ocr download`'s own function (`ocr.download_and_check`) in the
-    background, with live progress in MB and the time left (bytes in the Hugging Face cache, like
-    search by meaning's), and a failure that says to click Download again, never a command
-    (`static/js/settings.js`, text only).
-  - **On/off:** a saved setting, off by default and labelled "not recommended on laptops"
-    (`ocr.LAPTOP_WARNING`). Downloading never turns it on.
-  - Without OCR's Python packages (always so in the installed app, `sys.frozen`) there is no
-    download button and no on/off box (409 if either is forced; a saved "on" can still be turned
-    off). The page says in one sentence that reading scanned files is not available in this
-    version (or, in a Python install, this copy) of Canvas Getter, with a Read more link. It never
-    shows terminal or pip steps (#132 walkthrough).
+  notes and slides become searchable; most people skip it), and, folded under "Is it worth it for
+  me?", when to consider it, the cost in time, that it is experimental, and a **Read more** link to
+  `docs/guide/ocr.md`. Then **Off** (the default) or an engine (#136):
+  - **Light (best for laptops)**: RapidOCR, inside the installer, nothing to download. The page
+    says it often misreads handwriting but finds the right page, which a connected AI app that can
+    read pictures can then open itself.
+  - **Accurate (best for a desktop or server)**: offered only where its packages are installed
+    (a Python install). The installed app says it is coming in a later update.
+  - **One click sets up** ("Set up Light" / "Download"): saves the pick (`ocr-engine` beside the
+    config) and turns OCR on, downloads if needed (saying first if there is no room), and checks on
+    a drawn page. "Ready" only if the check passed; an unfinished or failed setup says so and offers
+    the button again. Nothing is downloaded without the click and never during a sync. (This
+    replaces "downloading never turns it on".) The First sync step names the engine and, while a
+    setup still runs, says to wait or start without reading scans.
+  - **Time limit** per sync: 1 hour (default), 3 hours, no limit. When it is up the sync finishes
+    normally; finished pages are kept (`.ocr-pages/` beside the file) and the next sync continues,
+    also inside one PDF, never reading a page twice. No page cap per file. Current courses are read
+    before past ones, and a past course with pages left is visited again. The sync report and
+    Coverage say how many pages are left, not as an error.
+  - **Estimate**, apart from the sync estimate, only with OCR on: pages waiting, hours at this
+    computer's measured speed, and days or weeks at the time limit; more than about a week says
+    this computer is probably not a good fit and names the alternatives. Before any scan is
+    queued it gives the time per 100 pages.
+  - With neither engine there is no button and no switch (409 if forced; a saved "on" can still be
+    turned off), one sentence, Read more, never terminal steps.
 - OCR's off reason (`ocr.OCR_OFF_HINT`) names the Setup page's Settings step first, and the
   commands second.
 - `canvas-getter setup` keeps the saved schedule and OCR setting when it saves.
@@ -358,6 +366,25 @@ No step moves on by itself, and nothing happens out of nowhere without visible f
   Canvas Getter's. After an erase the default folder is back in use.
 - On a drive that cannot limit who reads a folder, the step says so.
 - The demo only accepts folders inside its throwaway home. The public demo has no Folder step.
+
+### R12: "Use it with AI", for any AI tool
+
+- The page (`/<secret>/ai`, only the user's own page) says first that Canvas Getter has no AI and
+  sends nothing itself, that what an AI tool reads goes to its maker, and to check class rules.
+  It offers, in this order: any chatbot, the Claude app, the ChatGPT desktop app, coding tools.
+- **Any chatbot**: each saved course downloads as one `.txt` file that starts with an instruction
+  to the AI, holds assignments, pages, announcements and the text of PDF and Word files (each
+  under a heading naming its source) and lists the files with no readable text. Discussions and
+  the student's submitted files are only in it when ticked. Over 30 MB or 500,000 words it comes
+  as numbered parts with a button each. No JavaScript is needed, the file name is safe on
+  Windows, and the file holds no token, page address or Canvas file-link key.
+- **Claude app**: a `canvas-getter.mcpb` made when asked for (manifest 0.3, a Node starter for
+  the installed connector by its full path, which says so if the program has moved). The
+  settings to paste stay, folded under "If that does not work".
+- **ChatGPT desktop app**: the program address to copy and the steps. **Coding tools**: links for
+  VS Code, Cursor and LM Studio, lines for Claude Code and Codex, and the open-the-folder way.
+- Without the connector, the last three say why (run from code, broken install, or a Mac app
+  not yet in Applications).
 
 ## Known limits of this slice
 

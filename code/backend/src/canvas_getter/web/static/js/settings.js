@@ -28,16 +28,23 @@
     setTimeout(function () { announce.textContent = name + ': download started.'; }, 100);
 
     var finish = function (done) {
-      var button = ocr ? document.querySelector('button[form="ocr-download"]') : null;
+      var first = box.closest('#ocr-waiting');  // the First sync step: the sync can read scans now
+      if (done && first) {
+        first.textContent = 'Reading scanned files is ready. Press Start sync.';
+        document.getElementById('sync-button').textContent = 'Start sync';
+        return;
+      }
+      var engine = box.getAttribute('data-engine');
+      var button = ocr && engine ? document.querySelector('button[form="ocr-setup-' + engine + '"]') : null;
       if (done) {
-        stateEl.textContent = ocr ? 'Download finished.'
+        stateEl.textContent = ocr ? 'Ready.'
           : 'Search by meaning: ready. Searching "late work" also finds "extension policy".';
-        if (button) { button.parentNode.textContent = 'Downloaded and ready.'; }
+        if (button) { button.parentNode.textContent = 'Ready.'; }
         var waiting = ocr ? document.querySelector('#ocr > p.status-reason') : null;
         if (waiting) { waiting.remove(); }  // "It is on, but it cannot run until..."
       } else {
         stateEl.textContent = ocr
-          ? 'The download did not finish. Your saved files are safe. Click Download to try again.'
+          ? 'The setup did not finish. Your saved files are safe. Click the button to try again.'
           : 'Search by meaning: the download failed. Your saved files are safe and syncs still ' +
             'work. To try again, save any choices you made, then reload this page.';
         if (button) { button.disabled = false; }

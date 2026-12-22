@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import os
 from collections.abc import Callable, Iterable
-from dataclasses import dataclass, field, replace
+from dataclasses import dataclass, field, fields, replace
 from pathlib import Path
 from time import perf_counter
 from typing import Protocol
@@ -103,6 +103,54 @@ class ScannedEstimate(CourseEstimate):
     """A scanned course that also knows how many of each part it has, e.g. {"pages": 3}."""
 
     items: dict[str, int] = field(default_factory=dict)
+    saved_files: int = 0  # how many of its files the coursework folder already holds
+    saved_bytes: int = 0
+
+
+def with_saved(estimates: list[CourseEstimate], archive_dir: str | os.PathLike,
+               first: set[int] | None = None) -> list[CourseEstimate]:
+    """The estimates, each knowing how many of its files are already in the folder at
+    `archive_dir`, so the time and size left are only for the rest. Looks at the disk now, so it
+    is right for a folder chosen after the scan. A sync skips a file it already has.
+
+    A count, not a file-by-file match: a file changed in Canvas since is counted as saved. Two
+    courses with the same code share a folder: its files count for a course in `first` (the
+    current ones) before any other, and never twice."""
+    from .sync import safe_name  # here, because sync.py imports this module
+
+    left: dict[str, tuple[int, int]] = {}
+    result = list(estimates)
+    order = sorted(range(len(result)), key=lambda i: (
+        result[i].course is None or result[i].course.course_id not in (first or set())))
+    for i in order:
+        item = result[i]
+        if item.course is None or item.reason or item.stored or not item.file_count:
+            continue
+        name = safe_name(item.course.code)
+        if name not in left:
+            left[name] = _saved_in(Path(archive_dir) / name / "files")
+        count, size = left[name]
+        files = min(count, item.file_count)
+        saved = item.total_bytes if files == item.file_count else min(size, item.total_bytes)
+        left[name] = (count - files, max(size - saved, 0))
+        known = {f.name: getattr(item, f.name) for f in fields(item)}
+        result[i] = ScannedEstimate(**{**known, "saved_files": files, "saved_bytes": saved})
+    return result
+
+
+def _saved_in(folder: Path) -> tuple[int, int]:
+    """How many files, and bytes, a course's files folder holds. The .md text Canvas Getter
+    writes beside a file is not a file from Canvas."""
+    count = size = 0
+    try:
+        with os.scandir(folder) as entries:
+            sizes = {entry.name: entry.stat().st_size for entry in entries if entry.is_file()}
+    except OSError:
+        return 0, 0  # not saved yet, or not readable: nothing to take off
+    for name, length in sizes.items():
+        if not (name.endswith(".md") and name[:-3] in sizes):
+            count, size = count + 1, size + length
+    return count, size
 
 
 def for_parts(item: CourseEstimate, parts: set[str]) -> CourseEstimate:
@@ -113,7 +161,8 @@ def for_parts(item: CourseEstimate, parts: set[str]) -> CourseEstimate:
         return item
     if item.stored:
         return replace(item, file_count=0, total_bytes=0, estimated_seconds=None)
-    files, size = (item.file_count, item.total_bytes) if "files" in parts else (0, 0)
+    have, have_bytes = getattr(item, "saved_files", 0), getattr(item, "saved_bytes", 0)
+    files, size = (item.file_count - have, item.total_bytes - have_bytes) if "files" in parts else (0, 0)
     items = getattr(item, "items", {})
     requests = (items.get("assignments", 0) if "submissions" in parts else 0) \
         + (items.get("discussions", 0) if "discussions" in parts else 0)
@@ -360,6 +409,8 @@ def total_for(estimates: list[CourseEstimate],
             continue
         total.file_count += item.file_count
         total.total_bytes += item.total_bytes
+        total.saved_files += getattr(item, "saved_files", 0)
+        total.saved_bytes += getattr(item, "saved_bytes", 0)
         if item.estimated_seconds is not None:
             total.estimated_seconds = (total.estimated_seconds or 0.0) + item.estimated_seconds
     return total

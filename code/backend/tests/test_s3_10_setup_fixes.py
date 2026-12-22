@@ -51,7 +51,9 @@ def lock_home(tmp_path, monkeypatch):
 
 @pytest.fixture(autouse=True)
 def no_real_models(monkeypatch):
-    monkeypatch.setattr(extras, "ocr_status", lambda: extras.NO_MODEL)
+    monkeypatch.setattr(extras, "ocr_status", lambda saved="": extras.NO_MODEL)
+    monkeypatch.setattr(extras, "engine_offers", lambda: ["accurate"])  # as a Python install
+    monkeypatch.setattr(extras, "engine_state", lambda engine: "needed")
     monkeypatch.setattr(extras, "meaning_status", lambda: extras.READY)
 
 
@@ -287,6 +289,8 @@ def test_progress_text_gives_mb_and_the_time_left():
 
 def test_the_ocr_download_reports_mb_and_a_web_retry(monkeypatch):
     sizes = iter([0, 300, 600, 900, 900, 900, 900, 900])
+    monkeypatch.setattr(ocr, "_extra_installed", lambda: True)
+    monkeypatch.setattr(ocr, "model_downloaded", lambda: True)
     monkeypatch.setattr(extras, "ocr_downloaded_mb", lambda: next(sizes, 900))
     told: dict[str, str] = {}
 

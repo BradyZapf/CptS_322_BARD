@@ -36,6 +36,7 @@ from __future__ import annotations
 
 import hmac
 import html
+import io
 import json
 import mimetypes
 import os
@@ -53,12 +54,12 @@ from pathlib import Path
 from socketserver import TCPServer
 from urllib.parse import quote
 
-from flask import Flask, Response, abort, jsonify, redirect, render_template, send_file
+from flask import Flask, Response, abort, jsonify, redirect, render_template, send_file, url_for
 from markupsafe import Markup
 from werkzeug.datastructures import MultiDict
 from werkzeug.serving import ThreadedWSGIServer
 
-from canvas_getter import __version__, archive_folder, last_sync, schedule
+from canvas_getter import __version__, archive_folder, last_sync, ocr, schedule
 from canvas_getter import setup as canvas_getter_setup
 from canvas_getter.cli import (
     REVOKE_HINT,
@@ -71,11 +72,11 @@ from canvas_getter.cli import (
 from canvas_getter.exporter import Exporter
 from canvas_getter.models import split_posted_header
 from canvas_getter.names import APP_NAME, FEEDBACK_EMAIL, RELEASES_URL, SLUG
-from canvas_getter.ocr import LAPTOP_WARNING
+from canvas_getter.ocr import LAPTOP_WARNING, LIGHT, chosen_engine, save_engine, saved_engine
 from canvas_getter.search_index import WEB_MEANING_OFF, SearchIndex
 from canvas_getter.semantic import Embedder
 from canvas_getter.user import User
-from canvas_getter.web import extras, folder_dialog
+from canvas_getter.web import ai_files, extras, folder_dialog
 from canvas_getter.web.archive import course_folders
 from canvas_getter.web.browse import (
     KIND_LABELS,
@@ -301,7 +302,7 @@ _SETUP_NOTES = {
     "saved": "Choices saved. The next sync, from this page or on its schedule, uses them.",
     "settings-saved": "Saved. Nothing on this page changes until you save again.",
     "download": "Download started. Its progress shows below; you can keep using the page meanwhile.",
-    "ocr-on": f"OCR is on. The next sync reads scanned files. It is {LAPTOP_WARNING}.",
+    "ocr-on": "OCR is on. The next sync reads scanned files.",
     "ocr-off": "OCR is off. Scanned files are listed as unreadable in the sync report.",
 }
 _SETUP_PROBLEMS = {
@@ -399,9 +400,13 @@ def _ai_page_context(storage: Path) -> dict[str, object]:
     entry = f'"canvas-getter": {json.dumps({"command": command}, indent=2, ensure_ascii=False)}'
     config = json.dumps({"mcpServers": {"canvas-getter": {"command": command}}}, indent=2,
                         ensure_ascii=False)
-    return {"connector": path.is_file() and not temporary, "temporary": temporary,
+    connector = path.is_file() and not temporary
+    return {"connector": connector, "temporary": temporary,
+            "installed": bool(getattr(sys, "frozen", False)), "command": command,
+            "links": ai_files.install_links(command) if connector else {},
+            "codex_line": f'codex mcp add canvas-getter -- "{command}"',
             "config": config, "entry": entry, "storage": str(storage),
-            "add_line": f'claude mcp add canvas-getter -- "{command}"',
+            "add_line": f'claude mcp add --scope user canvas-getter -- "{command}"',
             "prompt": "Read README-for-AI.md first, then answer from these files and name the "
                       "file you used. Do not change anything."}
 
@@ -420,29 +425,15 @@ def _page(template: str, title: str, base: str, active: str = "",
 _SPARE_BYTES = 10**9  # left free on the coursework folder's disk
 
 
-def _saved_bytes(folder: Path) -> int:
-    """The size of the course files already saved in the coursework folder."""
-    total = 0
-    for path in folder.glob("*/files/*"):
-        try:
-            total += path.stat().st_size
-        except OSError:
-            continue  # gone or not readable: count nothing for it
-    return total
-
-
 def _space_warning(total: canvas_getter_setup.StorageTotal, folder: Path) -> str:
     """Why the chosen courses will not fit on the folder's disk, or "" when they do, or when
-    the size or the free space is unknown. What the folder already holds is taken off, so a
-    student who has synced before is not warned about files that are already there."""
+    the size or the free space is unknown. The total leaves out what the folder already
+    holds, so a student who has synced before is not warned about files that are already there."""
     free = archive_folder.free_space(folder)
     if free is None or not total.total_bytes or total.total_bytes + _SPARE_BYTES <= free:
         return ""
-    needed = total.total_bytes - _saved_bytes(folder)
-    if needed + _SPARE_BYTES <= free:
-        return ""
     at_least = "" if total.complete else "at least "
-    return (f"Not enough free space. These courses need {at_least}{size_text(needed)} and "
+    return (f"Not enough free space. These courses need {at_least}{size_text(total.total_bytes)} and "
             f"the disk with your coursework folder has {size_text(free)} free (1 GB is kept spare).")
 
 
@@ -453,6 +444,8 @@ def _total_line(total: canvas_getter_setup.StorageTotal, with_count: bool = True
     if total.course_count == 0:
         return "No courses chosen."
     courses = f"{total.course_count} course{'' if total.course_count == 1 else 's'}"
+    if total.saved_files:
+        return _part_saved_line(total, courses if with_count else "")
     files = f"{total.file_count} file{'' if total.file_count == 1 else 's'}"
     files = f"about {files}" if total.file_count and total.complete else files
     line = f"{courses}: {files}, {size_text(total.total_bytes)}" if with_count else \
@@ -465,6 +458,22 @@ def _total_line(total: canvas_getter_setup.StorageTotal, with_count: bool = True
         line += ", nothing new to download"
     if not total.complete:
         line = "At least " + line[0].lower() + line[1:] + ". Some courses could not be counted, so it may take longer."
+    return line
+
+
+def _part_saved_line(total: canvas_getter_setup.StorageTotal, courses: str) -> str:
+    """The running total when the folder already holds some of it: what is left comes first."""
+    have = f"{total.saved_files} file{'' if total.saved_files == 1 else 's'} ({size_text(total.saved_bytes)})"
+    took = f", {time_text(total.estimated_seconds)}" if total.estimated_seconds is not None else ""
+    if total.file_count:
+        size = f", {size_text(total.total_bytes)}" if total.total_bytes else ""
+        left = f"about {total.file_count} file{'' if total.file_count == 1 else 's'} left to download{size}{took}"
+    else:
+        left = f"no new files to download{took}"
+    line = f"{courses}: {left}" if courses else left
+    line += f". Already in your folder: {have}."
+    if not total.complete:
+        line += " Some courses could not be counted, so it may take longer."
     return line
 
 
@@ -639,6 +648,14 @@ class WebServer:
         if job.finished_at is not None and last.when <= job.finished_at:
             return None
         return last.state, last.when
+
+    def _ocr_estimate(self, user: User, choices: canvas_getter_setup.SyncChoices) -> str:
+        """#136: "" when reading scans is off or cannot run."""
+        name = chosen_engine(saved_engine(user.config_file)) if choices.ocr else ""
+        if not name:
+            return ""
+        return extras.estimate(ocr.waiting_in(self.storage_path)[1], name,
+                               ocr.saved_limit(user.config_file), choices.schedule)
 
     def saved_result(self) -> last_sync.SyncResult | None:
         """The saved result of the last finished sync, when it is newer than what this page
@@ -888,12 +905,57 @@ class WebServer:
             anchor = "#setup-complete" if then == "first-sync" else ""
             return redirect(f"{base}/{back}?folder={'opened' if opened else 'not-opened'}{anchor}", 303)
 
+        def _ai_choices() -> dict[str, bool]:
+            from flask import request as flask_request
+            return {key: flask_request.args.get(key) == "1" for key in ("discussions", "mine")}
+
+        def _saved_courses() -> list[str]:
+            return [c for c in course_folders(self.storage_path) if not c.startswith(".")]
+
+        @app.route(f"{base}/ai/download")
+        def ai_course_file() -> Response:
+            from flask import request as flask_request
+            course = flask_request.args.get("course", "")
+            if self.setup_job is None or course not in _saved_courses():
+                abort(404)
+            choices = _ai_choices()
+            parts = ai_files.course_parts(self.storage_path, course, choices["discussions"],
+                                          choices["mine"])
+            number = flask_request.args.get("part", type=int)
+            if number is None and len(parts) > 1:  # several: the page shows a button for each
+                return redirect(url_for("use_with_ai", split=course,
+                                        **{k: "1" for k, on in choices.items() if on})
+                                + "#ai-parts", 303)
+            number = 1 if number is None else number
+            if not 1 <= number <= len(parts):
+                abort(404)
+            return send_file(io.BytesIO(parts[number - 1].encode("utf-8")),
+                             mimetype="text/plain; charset=utf-8", as_attachment=True,
+                             download_name=ai_files.file_name(course, number, len(parts)))
+
+        @app.route(f"{base}/ai/canvas-getter.mcpb")
+        def ai_extension() -> Response:
+            context = _ai_page_context(self.storage_path)
+            if self.setup_job is None or not context["connector"]:
+                abort(404)
+            return send_file(io.BytesIO(ai_files.extension(str(context["command"]), sys.platform)),
+                             mimetype="application/octet-stream", as_attachment=True,
+                             download_name="canvas-getter.mcpb")
+
         @app.route(f"{base}/ai")
         def use_with_ai() -> str:
             from flask import request as flask_request
             if self.setup_job is None:
                 abort(404)  # the public demo: its paths are not the visitor's
+            courses = _saved_courses()
+            split = flask_request.args.get("split", "")
+            choices = _ai_choices()
+            parts = len(ai_files.course_parts(self.storage_path, split, choices["discussions"],
+                                              choices["mine"])) if split in courses else 0
+            names = _names_and_sync_times()[0]
             return _page("ai.html", "Use it with AI", base, active="ai", csrf_token=self.csrf_token,
+                         courses=[(code, names.get(code, "")) for code in courses],
+                         split=split, parts=parts, choices=choices,
                          folder_note=_FOLDER_NOTES.get(flask_request.args.get("folder", ""), ""),
                          **_ai_page_context(self.storage_path))
 
@@ -1074,7 +1136,8 @@ class WebServer:
                 dropped = result.missed_total - len(result.missed)
             return _page("coverage.html", "Coverage", base, active="coverage", crumbs=crumbs,
                          courses=views, rows=rows, kinds=kinds, problems=problems,
-                         result=result, reasons=reasons, dropped=dropped)
+                         result=result, reasons=reasons, dropped=dropped,
+                         scans_waiting=ocr.waiting_line(*ocr.waiting_in(self.storage_path)))
 
         @app.route(f"{base}/sync", methods=["GET"])
         def sync_page() -> str:
@@ -1294,7 +1357,7 @@ class WebServer:
                 "setup_terms.html", "terms", "Terms",
                 connected=job.user.config_file.exists(), snapshot=snapshot,
                 scanning=snapshot["state"] == SCAN_RUNNING, done=done, scanned_at=job.scanned_at,
-                terms=_by_term(snapshot["courses"]),
+                terms=_by_term(job.rows_now() if done else snapshot["courses"]),
                 scope="chosen" if choices.courses is not None else "everything" if choices.past_terms else "all",
                 # picked courses plus every past term (an older choice): the same as ticking them all
                 ticked=set(choices.courses or []) | ({row["course_id"] for row in snapshot["courses"]
@@ -1313,9 +1376,18 @@ class WebServer:
             if flask_request.args.get("done") not in ("schedule", "settings-saved"):
                 schedule_worked, schedule_line = True, ""
             assert self.download_job is not None
-            ocr_status = extras.ocr_status()
+            saved = saved_engine(job.user.config_file)
+            ocr_status = extras.ocr_status(saved)
+            offers = extras.engine_offers()
             ocr_part = {"status": ocr_status, "size": extras.SIZES["ocr"], "on": choices.ocr,
-                        "available": ocr_status != extras.NO_EXTRA,
+                        "engines": [{"name": name, "label": extras.ENGINE_LABELS[name],
+                                     "state": extras.engine_state(name)} for name in offers],
+                        "picked": saved if saved in offers else (offers[0] if offers else ""),
+                        "running": self.download_job.engine,
+                        "accurate_later": extras.installed_app() and "accurate" not in offers,
+                        "limit": ocr.saved_limit(job.user.config_file), "limits": ocr.TIME_LIMITS,
+                        "estimate": self._ocr_estimate(job.user, choices),
+                        "available": ocr_status != extras.NO_EXTRA and bool(offers),
                         "unavailable": extras.ocr_unavailable_text(extras.installed_app()),
                         "read_more": extras.OCR_READ_MORE,
                         "download": self.download_job.snapshot("ocr")}
@@ -1341,7 +1413,12 @@ class WebServer:
                 total = _total_line(job.total(choices.courses, choices.past_terms),
                                     with_count=False)  # the choices above already count the courses
                 total = total[:1].upper() + total[1:]
-            ocr_status = extras.ocr_status()
+            saved = saved_engine(job.user.config_file)
+            ocr_status = extras.ocr_status(saved)
+            assert self.download_job is not None
+            download = self.download_job.snapshot("ocr")
+            ocr_waiting = download if choices.ocr and download["state"] == "running" else None
+            ocr_engine = (chosen_engine(saved) if ocr_status == extras.READY else "") or saved
             ocr_now = ("on" if choices.ocr and ocr_status == extras.READY
                        else "on, but it cannot run until it is downloaded (Settings)" if choices.ocr
                        else "off")
@@ -1374,6 +1451,8 @@ class WebServer:
                 chosen=_chosen_summary(job, choices), total=total,
                 parts_text=", ".join(label for value, label in _PART_LABELS if value in choices.parts),
                 schedule_now=change_schedule(job.user, "status")[1], ocr_now=ocr_now,
+                ocr_engine=ocr_engine, ocr_waiting=ocr_waiting,
+                ocr_estimate=self._ocr_estimate(job.user, choices),
                 storage=str(self.storage_path), complete=complete,
                 key_rejected=self.key_stopped(),
                 folder_note=_FOLDER_NOTES.get(folder, ""),
@@ -1483,12 +1562,27 @@ class WebServer:
             # starts that one by itself). Never installs Python packages: the page cannot.
             # Downloading never turns OCR on.
             from flask import request as flask_request
-            _setup_job()
+            job = _setup_job()
             assert self.download_job is not None
             kind = _kind(flask_request.form.get("kind", ""))
             if extras.status(kind) == extras.NO_EXTRA:
                 abort(409)
-            self.download_job.start(kind)
+            if kind == "ocr":
+                offers = extras.engine_offers()
+                engine = flask_request.form.get("engine", "") or (offers[-1] if offers else "")
+                if engine not in offers:
+                    abort(409)
+                # #136: this click is the opt-in: the pick is saved and OCR turned on
+                choices = job.user.load_choices()
+                choices.ocr = True
+                try:
+                    job.user.save_choices(choices)
+                except ValueError:
+                    return redirect(f"{base}/setup/settings?problem=not-connected", 303)
+                save_engine(job.user.config_file, engine)
+                self.download_job.start(kind, extras.setup_light if engine == LIGHT else None, engine)
+            else:
+                self.download_job.start(kind)
             return redirect(f"{base}/setup/settings?done=download#{kind}", 303)
 
         @app.route(f"{base}/setup/download/status")
@@ -1498,7 +1592,8 @@ class WebServer:
             assert self.download_job is not None
             kind = _kind(flask_request.args.get("kind", ""))
             snapshot = self.download_job.snapshot(kind)
-            snapshot["ready"] = snapshot["state"] != "running" and extras.status(kind) == extras.READY
+            snapshot["ready"] = (snapshot["state"] == "done" if kind == "ocr" else
+                                 snapshot["state"] != "running" and extras.status(kind) == extras.READY)
             response = jsonify(snapshot)
             response.headers["Cache-Control"] = "no-store"
             return response
@@ -1535,7 +1630,8 @@ class WebServer:
             if not parts:
                 return redirect(f"{base}/setup/settings?problem=no-parts", 303)
             saved = job.user.load_choices()
-            want_ocr = form.get("ocr") == "on"
+            pick = form.get("ocr", "")  # "off", an engine, or "on" (keep the pick)
+            want_ocr = pick not in ("", "off")
             problem = ""
             if want_ocr and not saved.ocr and extras.ocr_status() == extras.NO_EXTRA:
                 want_ocr, problem = False, "ocr-unavailable"
@@ -1545,6 +1641,10 @@ class WebServer:
                     past_terms=saved.past_terms))
             except ValueError:
                 return redirect(f"{base}/setup/settings?problem=not-connected", 303)
+            if form.get("ocr_limit", "").isdigit():
+                ocr.save_limit(job.user.config_file, int(form["ocr_limit"]))
+            if want_ocr:
+                save_engine(job.user.config_file, pick)  # "on" is not an engine: nothing saved
             # Only a changed schedule goes to the computer's scheduler (it rewrites an entry).
             self.schedule_result = (True, "")
             if every != saved.schedule:

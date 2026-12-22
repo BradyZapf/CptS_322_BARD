@@ -73,10 +73,10 @@
             {{ row.code }} <span class="muted">{{ row.name }}</span>{% if row.current %} <span class="tag">Current</span>{% endif %}</label></td>
           {% if row.reason %}
           <td colspan="3" class="status-reason">Unknown: {{ row.reason }}</td>
-          {% elif row.stored %}
+          {% elif row.stored or (row.file_count and row.saved_files == row.file_count) %}
           <td>{{ row.file_count }}</td><td>{{ row.size }}</td><td>Already saved</td>
           {% else %}
-          <td>{{ row.file_count }}</td><td>{{ row.size }}</td><td>{{ row.time or "-" }}</td>
+          <td>{{ row.file_count }}</td><td>{{ row.size }}</td><td>{{ row.time or "-" }}{% if row.saved_files %} <span class="muted">({{ row.saved_files }} already saved)</span>{% endif %}</td>
           {% endif %}
         </tr>
       {% endfor %}
@@ -86,7 +86,7 @@
     </div>
     {% endfor %}
     </div>
-    <p class="muted">Times are a rough guess from your courses and the number and size of files.</p>
+    <p class="muted">Times are a rough guess. Files already in your folder are kept, and only new or changed ones are downloaded.</p>
     <p id="setup-total" class="setup-total" role="status" aria-live="polite">{{ total }}</p>
     <div role="status" aria-live="polite">
       <p id="setup-space" class="status-reason"{% if not space %} hidden{% endif %}><span id="setup-space-text">{{ space }}</span>

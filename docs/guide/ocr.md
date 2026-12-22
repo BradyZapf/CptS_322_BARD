@@ -4,54 +4,60 @@
 
 **Why it is valuable.** Some of your coursework is really a picture: scanned PDFs of readings,
 photos of notes, whiteboards or slides, handouts that were printed and scanned. Canvas Getter saves
-those files either way, but without OCR it cannot read them. They never show up when you
-search, and an AI tool you point at your saved folder cannot see what is in them either. With
-OCR, Canvas Getter reads them on your computer and they become searchable like everything else.
+those files either way, but without OCR it cannot search inside them. With OCR, it reads them on
+your computer and they become searchable like everything else.
 
-**When to consider it.**
-- Your courses have lots of scans. Some instructors post nearly everything as scans. The
-  **Coverage** page and each sync's report list the files that could not be read.
-- You have a desktop, or a computer that stays on and plugged in. Automatic sync can then do
-  the slow part overnight.
+It is **off** until you turn it on.
 
-**What it costs.**
-- A big download: about 2.5 GB in all. The reading model is about 1.7 GB, and the PyTorch
-  libraries it runs on add the rest.
-- It is slow and works the processor hard: about 20 to 45 seconds a page and about 4.5 GB of
-  memory. On a laptop it runs the fan and drains the battery, and a first sync with many scans
-  can take hours. Later syncs only read new scans.
-- It is still experimental. It can misread handwriting, tables and math, and it may change.
-  What it reads is a best guess; the original file is always kept beside it.
+## Light or Accurate
 
-**How to turn it on (Python install of Canvas Getter).** On the Setup page's **Settings** step,
-click **Download (about 1.7 GB)** and wait for it to finish (the page shows how many MB and the
-time left), then tick **Read scanned files on each sync** and click **Save**. Downloading never
-turns it on. The next sync reads your scans, including ones skipped earlier, without downloading
-them from Canvas again. You can turn it off the same way at any time.
+- **Light (best for laptops).** Quickly makes your scans searchable. It often misreads
+  handwriting, but it catches enough words to find the right page. An AI app connected to Canvas
+  Getter can then open that page and read it for itself. It comes with Canvas Getter, so there is
+  nothing to download. A few seconds a page. In our trial it got about 56% of handwritten words
+  right.
+- **Accurate (best for a desktop or server).** Reads handwriting much better (about 87% in the
+  same trial), but it is far slower: about 20 to 45 seconds a page and about 4.5 GB of memory.
+  **In the installed app, Accurate is coming in a later update.** Today it needs the Python
+  version (below) and a one-time download of about 1.7 GB.
 
-**The installed app cannot run OCR yet.** Its Settings step says so and offers nothing to click.
-The libraries OCR needs are too big to put in the installer, and nothing can be added to the
-installed app. To use OCR today, run the Python version of Canvas Getter instead (for people
-comfortable with a terminal). It uses the same saved coursework and settings. It takes about 15
-minutes and a terminal:
+Opening a page needs an AI app that uses the connector and can read pictures; see
+[Use it with AI](ai-tools.md).
 
-1. Install Python 3.11, 3.12 or 3.13 from [python.org](https://www.python.org/downloads/). On
-   Windows, tick **Add python.exe to PATH**. OCR does not work with newer Python versions yet.
-2. Download Canvas Getter's code: on [the project page](https://github.com/BradyZapf/CptS_322_BARD), click **Code → Download
-   ZIP**, and unzip it.
-3. Open a terminal in the unzipped folder and make a Python environment:
-   ```
-   python -m venv .venv
-   .venv\Scripts\activate          # Windows
-   source .venv/bin/activate       # macOS / Linux
-   ```
-4. Linux only: `pip install torch torchvision --index-url https://download.pytorch.org/whl/cpu`
-   (this gets the smaller CPU build; the default one is about 2.5 GB bigger).
-5. `pip install ".[ocr]"`
-6. Close the installed Canvas Getter: close its browser tab and wait about 5 minutes until it
-   stops by itself. Then start the Python version with `canvas-getter-launch`.
-7. In its Setup page, open **Settings**: OCR now has its **Download** button and on/off
-   switch. If you use automatic sync, save the schedule there again, so automatic syncs use the
-   Python version too.
+## Turning it on
+
+On the Setup page's **Settings** step, click **Set up Light** (or **Download** for Accurate). That
+one click saves your pick, turns reading scans on and checks that it works. The next sync then
+uses it, including automatic syncs, and reads scans saved earlier without downloading them from
+Canvas again. To turn it off, pick **Off** and click **Save**. What was already read stays.
+
+## Time limit
+
+**How long may each sync spend reading scans?** 1 hour (the usual choice), 3 hours, or no limit.
+When the time is up the sync finishes as usual. Everything read so far is saved and searchable,
+and the next sync carries on with the pages left, also in the middle of a long file. No page is
+read twice. Downloads and typed text never wait for scans, and current courses are read first.
+
+The page shows how many pages are waiting and about how long they will take on your computer.
+If that is more than about a week, this computer is probably not a good fit: try Light, choose
+fewer courses, use a desktop or server that stays on, or leave reading scans off.
+
+## What it writes
+
+The text goes in a `.md` file beside the original. Its first line says it was read with OCR and
+by which reader. Each page starts with a line like `[page 14]`, the page's number in the PDF.
+OCR can misread handwriting, tables and math; the original file is always kept.
+
+## Python version
+
+For people comfortable with a terminal. In the Canvas Getter code folder:
+
+1. Install Python 3.11, 3.12 or 3.13 from [python.org](https://www.python.org/downloads/).
+2. `python -m venv .venv`, then activate it (`.venv\Scripts\activate` on Windows,
+   `source .venv/bin/activate` elsewhere).
+3. For Light: `pip install ".[ocr-light]"`. For Accurate: `pip install ".[ocr]"` (on Linux, first
+   `pip install torch torchvision --index-url https://download.pytorch.org/whl/cpu`).
+4. Start it with `canvas-getter-launch`, then pick on the Settings step. If you use automatic
+   sync, save the schedule there again.
 
 [Back to the README](../../README.md)

@@ -6,41 +6,57 @@ Optional. Canvas Getter has no AI inside, but your own AI tool can read what it 
 classmates' names and replies, and course materials may be copyrighted. Share only what you need,
 and check your class's rules on AI.
 
-In Canvas Getter, click **Use it with AI** in the top menu. It shows the settings and addresses for
-your computer, with Copy buttons. There are three ways.
+In Canvas Getter, click **Use it with AI** in the top menu. It has the files, buttons and
+addresses for your computer.
 
-## 1. The Claude app on this computer
+## 1. Any chatbot
 
-Claude can then search and read your saved coursework itself. The installed app includes the
-connector (MCP) this needs, so there is nothing else to install.
+For ChatGPT, Gemini, Claude, Copilot, NotebookLM and others.
 
-1. Open the Claude app's menu in your computer's menu bar and choose **Settings**, then
-   **Developer**, then **Edit Config**.
-2. Paste the settings from the **Use it with AI** page into that file and save it. If the file
-   already has entries, keep them and add the Canvas Getter part beside them.
-3. Quit the Claude app completely, open it again, and ask a question.
+1. Click **Download** next to a course. You get one text file.
+2. Attach the file in a chat or a project.
+3. Ask your question.
 
-Other AI apps that support MCP can use the same program as their server command.
+The file holds the course's assignments, pages, announcements and the text of its PDF and Word
+files, each under the name of its source, after a short instruction to the AI. Discussions and the
+files you handed in are left out unless you tick them. Canvas Getter does not save grades. Files
+with no readable text (such as slides) are listed by name; attach those yourself. A very big course
+comes as numbered parts, each under 30 MB and 500,000 words. Free ChatGPT allows only a few
+uploads a day; NotebookLM takes many files. A chatbot may read only part of a very big file.
 
-## 2. Claude Code or another agent that opens folders
+To send only some items instead, open a course and click **Export this course**.
 
-Open your coursework folder in the agent and say:
+## 2. Claude app
+
+The Claude app can then search and read your saved coursework itself, through the connector (MCP)
+that comes with the installed app.
+
+1. Click **Download the Claude extension** (`canvas-getter.mcpb`).
+2. Double-click the file, or in the Claude app open **Settings**, **Extensions** and drag it in.
+3. Click **Install**.
+
+The file only says where the connector is on this computer, so download it again if you move or
+reinstall Canvas Getter somewhere else. If it does not work, the page has the settings to paste
+under **If that does not work** (Claude app **Settings**, **Developer**, **Edit Config**).
+
+A connected app (this one or the ones below) can also open the picture of a page to read
+handwriting itself, if the app can read pictures. The picture then goes to that AI's maker.
+
+## 3. ChatGPT desktop app
+
+Copy the program address from the page. In ChatGPT open **Settings**, **MCP servers**, **Add
+server**, choose **STDIO**, paste the address, click **Save**, then **Restart**
+([OpenAI's steps](https://learn.chatgpt.com/docs/extend/mcp)). This may depend on your plan.
+
+## 4. Coding tools
+
+The page has links that add the connector to VS Code, Cursor and LM Studio, and lines to copy for
+Claude Code and Codex. Or open your coursework folder in an agent and say:
 
 > Read README-for-AI.md first, then answer from these files and name the file you used. Do not
 > change anything.
 
-`README-for-AI.md` appears in the folder after a sync. Claude Code can also use the connector; the
-page shows the one line that adds it.
-
-## 3. Any chatbot
-
-1. Open a course and click **Export this course**.
-2. Tick the items you want, or tick nothing to include them all. Click **Copy** (a long course has
-   one button for each part).
-3. Paste into the chat and ask your question.
-
-The export is text from **assignments, pages and announcements only**. Attach PDFs and other files
-yourself from your coursework folder. If the chatbot says the text is too long, tick fewer items.
+`README-for-AI.md` appears in the folder after a sync.
 
 ## If you run the Python version
 

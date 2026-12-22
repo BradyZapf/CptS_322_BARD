@@ -279,6 +279,18 @@ class SetupJob:
                 "message": self.message,
             }
 
+    def rows_now(self) -> list[dict[str, object]]:
+        """The finished scan's rows with what the folder already holds: `saved_files`, and the
+        time for the rest of the course's files."""
+        with self._guard:
+            now = setup.with_saved(self.estimates, self.user.storage_path, self._current)
+            shown = []
+            for row, item in zip(self.rows, now, strict=True):
+                seconds = setup.for_parts(item, setup.SYNC_PARTS).estimated_seconds
+                shown.append(row.as_dict() | {"saved_files": getattr(item, "saved_files", 0),
+                                              "time": time_text(seconds)})
+            return shown
+
     def known_ids(self) -> set[int]:
         """The ids of the courses the last scan listed: the only ids a saved choice may hold."""
         with self._guard:
@@ -296,7 +308,8 @@ class SetupJob:
                            if row.course_id not in self._current and row.course_id not in chosen]
             saved = setup.stored_courses(self.user.storage_path, active_ids=self._current)
             estimates = [setup.for_parts(replace(e, stored=True) if e.course.course_id in saved else e,
-                                         parts) for e in self.estimates]
+                                         parts)
+                         for e in setup.with_saved(self.estimates, self.user.storage_path, self._current)]
             return setup.total_for(estimates, selected=chosen)
 
     def _progress(self, estimate: CourseEstimate, number: int, count: int) -> None:

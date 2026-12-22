@@ -4,6 +4,7 @@
 <p class="muted">What your archive holds now, course by course. Files Canvas would not give
 (blocked, locked or failed) are not saved{% if reasons or dropped %}; why is listed under "What could not be saved" below{% endif %}.
 Files that a module lists but that are not saved are shown too.</p>
+{% if scans_waiting %}<p class="notice">{{ scans_waiting }}</p>{% endif %}
 {% if courses %}
 <div class="table-wrap">
 <table>

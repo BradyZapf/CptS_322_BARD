@@ -175,7 +175,11 @@ def test_files_already_saved_do_not_count_as_space_needed(user, monkeypatch):  #
     need = server.setup_job.total(None).total_bytes
     monkeypatch.setattr(archive_folder, "free_space", lambda folder: need + SPARE - 1)
     assert _space(server, client)
-    saved = server.storage_path / "FAKE-101" / "files" / "notes-1.pdf"
+    other = server.storage_path / "FAKE-101" / "files" / "notes-1.pdf"  # a course not chosen
+    other.parent.mkdir(parents=True, exist_ok=True)
+    other.write_bytes(b"x")
+    assert _space(server, client)
+    saved = server.storage_path / "FAKE-202" / "files" / "notes-1.pdf"
     saved.parent.mkdir(parents=True, exist_ok=True)
     saved.write_bytes(b"x")
     assert _space(server, client) == ""

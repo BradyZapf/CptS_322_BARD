@@ -10,7 +10,7 @@
 {% if note %}<p class="notice" role="status">{{ note }}</p>{% endif %}
 <p class="muted">Downloads new and changed coursework from Canvas, using the courses and parts
 you chose in <a href="{{ base }}/setup">Setup</a>. Canvas Getter only reads from Canvas; it never
-changes anything there.</p>
+submits, edits or deletes anything there.</p>
 {% if not connected %}
 <p class="status-reason">Not connected to Canvas yet. <a href="{{ base }}/setup/connect">Connect to Canvas</a> first.</p>
 {% endif %}

@@ -28,7 +28,6 @@ from .canvas_connection import (
     TokenRejected,
 )
 from .models import (
-    OCR_HEADER,
     SAVING_PREFIX,
     Assignment,
     Course,
@@ -38,9 +37,10 @@ from .models import (
     FileStatus,
     Submission,
     is_partly_read,
+    split_ocr_header,
     write_atomic,
 )
-from .ocr import MissingOcr
+from .ocr import MissingOcr, unfinished
 from .search_index import SearchIndex, item_key
 from .semantic import INSTALL_HINT, Embedder, UpdateResult, VectorIndex, load_embedder
 from .sync_progress import SyncProgress
@@ -314,7 +314,8 @@ class SyncCoursework:
                     f"course {course_id}",
                     "chosen course is no longer available in Canvas",
                 )
-        return selected
+        # #136: current courses first, so their scans are read before the time limit runs out
+        return sorted(selected, key=lambda course: course.course_id not in active_ids)
 
     def _fully_stored(self, course: Course, report: SyncReport) -> bool:
         """S3-14. True if this run stored `course` completely enough to never fetch it again: no
@@ -626,9 +627,7 @@ class SyncCoursework:
             text = md.read_text(encoding="utf-8")
         except UnicodeDecodeError:
             return True
-        from_ocr = text.startswith(OCR_HEADER + "\n")
-        if from_ocr:
-            text = text.removeprefix(OCR_HEADER + "\n\n")
+        from_ocr, text = split_ocr_header(text)
         if self._indexed is None:
             self._indexed = self.index.indexed_hashes()
         indexed = self._indexed.get(item_key(f))
@@ -653,6 +652,8 @@ class SyncCoursework:
             f.text_path = f.local_path + ".md"
             self.index.add_item(f)
         self._remember_ocr_results(f, path)
+        if unfinished(path):  # S3-14: visit this course again until every page is read
+            self._text_failures.add(f.course_code)
         if f.status == FileStatus.UNREADABLE or is_partly_read(f):
             report.record_missed(f.file_name or f.title, f.status_reason)
 

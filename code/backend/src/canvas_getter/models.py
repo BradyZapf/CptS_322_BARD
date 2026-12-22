@@ -25,7 +25,15 @@ from typing import Any
 import docx
 from pypdf import PasswordType, PdfReader
 
-from .ocr import MIN_OCR_LETTERS, MissingOcr, count_letters
+from .ocr import (
+    MIN_OCR_LETTERS,
+    WAITING,
+    MissingOcr,
+    clear_pages,
+    count_letters,
+    pages_left,
+    unfinished,
+)
 
 # pypdf warns about fonts and slightly broken PDFs on almost every file; a sync of a real course
 # printed hundreds of lines. Real errors (ERROR and above) still show.
@@ -52,6 +60,34 @@ PAGES_NOT_READ = "pages not read: "  # e.g. "1 of 3 pages not read: OCR failed (
 # The first line of every .md made by OCR. It tells the reader the text may have mistakes, and
 # tells a later sync that this file was already OCR'd (check_still_readable).
 OCR_HEADER = "> Text read from a scan with OCR. It may contain mistakes."
+# #136: the header line may go on to say which engine read the file, so a reader can weigh it.
+_READ_BY = {"rapidocr": "Light", "xiaomi-ocr": "Accurate"}
+_OCR_HEADER_LINE = re.compile(re.escape(OCR_HEADER) + r"( Read by: (Light|Accurate)\.)?")
+
+
+def ocr_header(engine: str) -> str:
+    label = _READ_BY.get(engine)
+    return f"{OCR_HEADER} Read by: {label}." if label else OCR_HEADER
+
+
+def split_ocr_header(text: str) -> tuple[bool, str]:
+    """(True, the text under the header) for a .md made by OCR, else (False, `text`)."""
+    first, newline, rest = text.partition("\n")
+    if newline and _OCR_HEADER_LINE.fullmatch(first):
+        return True, rest.removeprefix("\n")
+    return False, text
+
+
+def pages_to_ocr(pages: list[str]) -> list[int]:
+    """Which pages of a PDF need OCR, given each page's own text: those with none. The one place
+    that decides."""
+    return [number for number, text in enumerate(pages) if not text.strip()]
+
+
+def page_marked(pages: list[str]) -> str:
+    """#136: the pages of a PDF that had OCR, each under its own `[page N]` line (1-based, the
+    PDF's page order), so a search hit says which page to open."""
+    return "\n".join(f"[page {number}]\n{text}" for number, text in enumerate(pages, start=1))
 
 
 @dataclass
@@ -102,6 +138,9 @@ class StorageTotal:
     total_bytes: int = 0
     estimated_seconds: float | None = None
     complete: bool = True
+    # files of these courses the coursework folder already holds; not in file_count or total_bytes
+    saved_files: int = 0
+    saved_bytes: int = 0
 
 
 class FileStatus(StrEnum):
@@ -365,8 +404,14 @@ class CourseFile(CourseItem):
         now that OCR is installed.
         """
         md = path.with_name(path.name + ".md")
+        if left := unfinished(path):  # the time limit stopped a sync partway through this file
+            if _can_ocr(ocr) and not tried:
+                return self.extract_text(path, ocr, on_ocr)
+            self.status_reason = _pages_waiting(left)
+            return False
         if _starts_with_ocr_header(md):
-            self.status, self.status_reason = FileStatus.SAVED, OCR_REASON
+            # pages OCR failed on are still missing: keep saying so
+            self.status, self.status_reason = FileStatus.SAVED, pages_not_read or OCR_REASON
             return False
         suffix = path.suffix.lower()
         if suffix in _IMAGE_SUFFIXES:
@@ -385,7 +430,7 @@ class CourseFile(CourseItem):
             return False  # every page was read, or its blank pages were OCR'd and are empty
         pages, reason = _pdf_pages(path)
         pages = pages or []
-        blank = sum(not p.strip() for p in pages)
+        blank = len(pages_to_ocr(pages))
         if not reason and blank == len(pages):  # no text on any page (or no pages at all)
             reason = SCANNED_REASON
         if blank and not tried and (_can_ocr(ocr) or (reason and isinstance(ocr, MissingOcr))):
@@ -401,9 +446,10 @@ class CourseFile(CourseItem):
             self.status, self.status_reason = FileStatus.UNREADABLE, reason
         return False
 
-    def _write_md(self, path: Path, text: str, from_ocr: bool = False) -> None:
+    def _write_md(self, path: Path, text: str, read_by: str | None = None) -> None:
+        """Save the text copy. `read_by` is the OCR engine's name when OCR made any of it."""
         self.text = text
-        body = f"{OCR_HEADER}\n\n{text}" if from_ocr else text
+        body = text if read_by is None else f"{ocr_header(read_by)}\n\n{text}"
         write_atomic(path.with_name(path.name + ".md"), body)
 
     def _save_pdf_text(self, path: Path, ocr: Any, on_ocr: Callable[[], None] | None) -> bool:
@@ -412,7 +458,7 @@ class CourseFile(CourseItem):
         if pages is None:
             self.status, self.status_reason = FileStatus.UNREADABLE, reason
             return False
-        blank = [i for i, text in enumerate(pages) if not text.strip()]
+        blank = pages_to_ocr(pages)
         if not blank:
             if not pages:  # a PDF with no pages at all
                 self.status, self.status_reason = FileStatus.UNREADABLE, SCANNED_REASON
@@ -423,14 +469,31 @@ class CourseFile(CourseItem):
             if on_ocr:
                 on_ocr()
             texts, why = ocr.read_pdf(path, blank)
-            if texts is not None and count_letters("".join(texts)) < MIN_OCR_LETTERS:
+            left = sum(text is None for text in texts or [])
+            if texts is not None and not left and count_letters("".join(texts)) < MIN_OCR_LETTERS:
                 texts, why = None, OCR_NO_TEXT_REASON
-            if texts is not None:
+            if texts is not None and left < len(blank):
                 for number, text in zip(blank, texts, strict=True):
-                    pages[number] = text
-                self._write_md(path, "\n".join(pages), from_ocr=True)
+                    pages[number] = text if text is not None else (
+                        "(not read yet)" if pages_left(path) else "(not read)")
+                self._write_md(path, page_marked(pages), read_by=getattr(ocr, "name", ""))
                 self.status, self.status_reason = FileStatus.SAVED, OCR_REASON
+                if waiting := pages_left(path):
+                    self.status_reason = _pages_waiting(waiting)
+                    return True
+                clear_pages(path)
+                if left:  # OCR failed on these
+                    self.ocr_tried = why
+                    self.status_reason = _pages_not_read(left, len(pages), why)
                 return True
+            if texts is not None:  # the time was up before a page was read: waiting, not an error
+                self.status = FileStatus.SAVED
+                self.status_reason = _pages_waiting(pages_left(path) or left)
+                if len(blank) == len(pages):
+                    return False
+                self._write_md(path, "\n".join(pages))
+                return True
+            clear_pages(path)
             self.ocr_tried = why
         else:
             why = _no_ocr_reason(ocr)
@@ -454,12 +517,15 @@ class CourseFile(CourseItem):
         if on_ocr:
             on_ocr()
         text, why = ocr.read_image_file(path)
+        if why == WAITING:
+            self.status_reason = _pages_waiting(1)
+            return False
         if text is not None and count_letters(text) < MIN_OCR_LETTERS:
             text, why = None, OCR_NO_TEXT_REASON
         if text is None:
             self.ocr_tried = why
             return False
-        self._write_md(path, text, from_ocr=True)
+        self._write_md(path, text, read_by=getattr(ocr, "name", ""))
         self.status, self.status_reason = FileStatus.SAVED, OCR_REASON
         return True
 
@@ -505,6 +571,10 @@ def _pages_not_read(blank: int, total: int, why: str) -> str:
     return f"{blank} of {total} {PAGES_NOT_READ}{why}"
 
 
+def _pages_waiting(left: int) -> str:
+    return f"{left} page{'' if left == 1 else 's'} {WAITING}"
+
+
 def is_partly_read(f: CourseFile) -> bool:
     """S3-12. True if `f` was saved, but some of its pages (scans) could not be read. The sync
     lists it in the report, like an unreadable file, so the missing pages are not hidden."""
@@ -528,7 +598,7 @@ def _can_ocr(ocr: Any) -> bool:
 def _starts_with_ocr_header(md: Path) -> bool:
     try:
         with md.open(encoding="utf-8") as f:
-            return f.readline().rstrip("\n") == OCR_HEADER
+            return _OCR_HEADER_LINE.fullmatch(f.readline().rstrip("\n")) is not None
     except (OSError, UnicodeDecodeError):
         return False
 

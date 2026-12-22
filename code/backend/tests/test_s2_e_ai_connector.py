@@ -4,7 +4,8 @@ Spec: specs/features/S2-E-ai-connector/
 The tests build a small archive on disk with hand-written data (mission rule 7: no real Canvas,
 no real coursework), run every connector tool, and check:
 
-  - each of the nine tools returns correct data read from the archive
+  - each of the eleven tools returns correct data read from the archive
+  - view_page returns the right page as a picture; scans carry a warning and a page number
   - read_document refuses any path outside the archive and returns no content
   - every tool run leaves the archive byte-for-byte unchanged (nothing is ever written)
   - the connector never imports or calls CanvasConnection
@@ -12,13 +13,15 @@ no real coursework), run every connector tool, and check:
   - list_assignments honours a due_within_days window, soonest first
   - archive_status says "unknown", not "zero", for what disk cannot prove
   - the tool methods run with the MCP SDK not installed (serve() imports it lazily)
-  - end to end: the real server, started over stdio as an AI app starts it, lists the nine
+  - end to end: the real server, started over stdio as an AI app starts it, lists the eleven
     tools and answers a tool call with real archive data (issue #129)
 """
 
 from __future__ import annotations
 
+import base64
 import hashlib
+import io
 import json
 import os
 import queue
@@ -30,8 +33,8 @@ from pathlib import Path
 
 import pytest
 
-from canvas_getter.ai_connector import AiConnector, PathOutsideArchive
-from canvas_getter.models import Announcement, Assignment, CourseFile, Module, ModuleItem, Page
+from canvas_getter.ai_connector import AiConnector, PageImage, PathOutsideArchive, _page_range
+from canvas_getter.models import OCR_HEADER, Announcement, Assignment, CourseFile, Module, ModuleItem, Page
 from canvas_getter.search_index import SearchIndex
 
 # ---------------------------------------------------------------------------
@@ -298,6 +301,7 @@ def test_read_document_refuses_symlink_out(archive: Path) -> None:
 # ---------------------------------------------------------------------------
 
 def test_every_tool_leaves_archive_unchanged(archive: Path) -> None:
+    page = _page_to_view(archive)
     before = _tree_hash(archive)
     conn = _connector(archive)
     conn.list_courses()
@@ -311,6 +315,8 @@ def test_every_tool_leaves_archive_unchanged(archive: Path) -> None:
     conn.get_syllabus("CPT_S-322")
     conn.list_files()
     conn.archive_status()
+    if page:
+        conn.view_page(page)
     assert _tree_hash(archive) == before
 
 
@@ -318,6 +324,7 @@ def test_connector_never_opens_a_file_for_writing(archive: Path, monkeypatch) ->
     """Guard the whole run: any write-mode open raises, so a tool that tried to write fails."""
     import builtins
     real_open = builtins.open
+    page = _page_to_view(archive)
 
     def guarded_open(file, mode="r", *args, **kwargs):  # noqa: ANN001
         if any(flag in mode for flag in ("w", "a", "x", "+")):
@@ -334,6 +341,8 @@ def test_connector_never_opens_a_file_for_writing(archive: Path, monkeypatch) ->
     conn.get_syllabus("CPT_S-322")
     conn.list_files()
     conn.archive_status()
+    if page:
+        conn.view_page(page)
 
 
 def test_connector_module_does_not_import_canvas(archive: Path) -> None:
@@ -394,9 +403,9 @@ def test_tools_work_without_mcp_installed(archive: Path, monkeypatch) -> None:
 # AI app sees and do not move when the SDK's client API changes. If serve() breaks (an SDK
 # upgrade renames its API, a handler crashes) the server dies or never answers, and they fail.
 
-_NINE_TOOLS = {"list_courses", "list_assignments", "list_announcements", "search",
-               "read_document", "course_materials", "get_syllabus", "list_files",
-               "archive_status"}
+_ALL_TOOLS = {"list_courses", "list_assignments", "list_announcements", "search",
+              "read_document", "view_page", "course_materials", "get_syllabus", "list_files",
+              "study_overview", "archive_status"}
 _REPO = Path(__file__).resolve().parents[3]
 
 
@@ -508,9 +517,9 @@ def _text(result: dict) -> str:
     return block["text"]
 
 
-def test_real_server_over_stdio_lists_the_nine_tools(live_server: _StdioServer) -> None:
+def test_real_server_over_stdio_lists_the_ten_tools(live_server: _StdioServer) -> None:
     tools = {t["name"]: t for t in live_server.request("tools/list")["result"]["tools"]}
-    assert set(tools) == _NINE_TOOLS
+    assert set(tools) == _ALL_TOOLS
     assert tools["read_document"]["inputSchema"]["required"] == ["path"]
     assert tools["search"]["inputSchema"]["properties"]["exact"]["type"] == "boolean"
 
@@ -546,3 +555,298 @@ def test_canvas_getter_mcp_console_script_runs_the_served_main() -> None:
 
     pyproject = tomllib.loads((_REPO / "pyproject.toml").read_text(encoding="utf-8"))
     assert pyproject["project"]["scripts"]["canvas-getter-mcp"] == "canvas_getter.ai_connector:main"
+
+
+# ---------------------------------------------------------------------------
+# view_page: the picture of a page, and the warning on text read from a scan
+# ---------------------------------------------------------------------------
+
+_NO_PICTURES = "page pictures need pypdfium2 and Pillow"
+_PAGE_COLOURS = [(255, 0, 0), (0, 255, 0), (0, 0, 255)]
+_FILES = "CPT_S-322/files"
+
+
+def _pictures():  # type: ignore[no-untyped-def]
+    pytest.importorskip("pypdfium2", reason=_NO_PICTURES)
+    return pytest.importorskip("PIL.Image", reason=_NO_PICTURES)
+
+
+def _page_to_view(archive: Path) -> str | None:
+    """For the read-only tests: an image to view, when this computer can draw one."""
+    try:
+        from PIL import Image
+    except ImportError:
+        return None
+    Image.new("RGB", (20, 20)).save(archive / _FILES / "view.png")
+    return f"{_FILES}/view.png"
+
+
+def _colour_pdf(path: Path) -> None:
+    """Three pages, each its own colour."""
+    image = _pictures()
+    first, *rest = [image.new("RGB", (300, 400), c) for c in _PAGE_COLOURS]
+    first.save(path, "PDF", save_all=True, append_images=rest)
+
+
+def _opened(shown: PageImage):  # type: ignore[no-untyped-def]
+    picture = _pictures().open(io.BytesIO(shown.data))
+    assert picture.get_format_mimetype() == shown.mime_type
+    return picture.convert("RGB")
+
+
+def test_view_page_shows_the_page_asked_for(archive: Path) -> None:
+    _colour_pdf(archive / _FILES / "hw.pdf")
+    before = _tree_hash(archive)
+    for number, colour in enumerate(_PAGE_COLOURS, start=1):
+        shown = _connector(archive).view_page(f"{_FILES}/hw.pdf", number)
+        assert (shown.page, shown.pages) == (number, 3)
+        picture = _opened(shown)
+        assert 1490 <= max(picture.size) <= 1501 and len(shown.data) <= 750_000
+        middle = picture.getpixel((picture.width // 2, picture.height // 2))
+        assert all(abs(a - b) < 30 for a, b in zip(middle, colour, strict=True))
+    assert _connector(archive).view_page(f"{_FILES}/hw.pdf").page == 1
+    assert _tree_hash(archive) == before
+
+
+@pytest.mark.parametrize("name", ["photo.png", "photo.jpg", "photo.JPEG"])
+def test_view_page_opens_an_image_and_ignores_page(archive: Path, name: str) -> None:
+    _pictures().new("RGB", (3000, 2000), (0, 0, 255)).save(archive / _FILES / name)
+    shown = _connector(archive).view_page(f"{_FILES}/{name}", page=9)
+    assert (shown.page, shown.pages) == (1, 1)
+    assert _opened(shown).size == (1500, 1000)
+
+
+def test_view_page_turns_a_photo_upright_and_puts_clear_parts_on_white(archive: Path) -> None:
+    image = _pictures()
+    exif = image.Exif()
+    exif[0x0112] = 6  # saved sideways, as phones do
+    image.new("RGB", (400, 200), "red").save(archive / _FILES / "side.jpg", exif=exif)
+    assert _opened(_connector(archive).view_page(f"{_FILES}/side.jpg")).size == (200, 400)
+    image.new("RGBA", (50, 50), (0, 0, 0, 0)).save(archive / _FILES / "clear.png")
+    clear = _opened(_connector(archive).view_page(f"{_FILES}/clear.png"))
+    assert clear.getpixel((5, 5)) == (255, 255, 255)
+
+
+def test_view_page_keeps_a_noisy_scan_small_enough(archive: Path) -> None:
+    noise = _pictures().frombytes("RGB", (1500, 1500), os.urandom(1500 * 1500 * 3))
+    noise.save(archive / _FILES / "noise.png")
+    shown = _connector(archive).view_page(f"{_FILES}/noise.png")
+    assert len(shown.data) <= 750_000
+    _opened(shown)
+
+
+def test_view_page_huge_page_and_huge_image_stay_within_limits(archive: Path) -> None:
+    image = _pictures()
+    import pypdfium2
+    pdf = pypdfium2.PdfDocument.new()
+    pdf.new_page(14400, 14400)  # 200 inches square
+    pdf.new_page(14400, 3)
+    pdf.save(archive / _FILES / "poster.pdf")
+    pdf.close()
+    for number in (1, 2):
+        picture = _opened(_connector(archive).view_page(f"{_FILES}/poster.pdf", number))
+        assert max(picture.size) <= 1501
+    image.new("1", (9000, 7000)).save(archive / _FILES / "vast.png")
+    with pytest.raises(ValueError, match="too many pixels"):
+        _connector(archive).view_page(f"{_FILES}/vast.png")
+
+
+@pytest.mark.parametrize("page", [0, -1, 4])
+def test_view_page_out_of_range_says_how_many_pages(archive: Path, page: int) -> None:
+    _colour_pdf(archive / _FILES / "hw.pdf")
+    with pytest.raises(ValueError, match=r"has 3 page\(s\)"):
+        _connector(archive).view_page(f"{_FILES}/hw.pdf", page)
+
+
+def test_view_page_locked_damaged_and_other_files(archive: Path) -> None:
+    _pictures()
+    from pypdf import PdfWriter
+    writer = PdfWriter()
+    writer.add_blank_page(100, 100)
+    writer.encrypt("made-up", algorithm="RC4-128")
+    writer.write(archive / _FILES / "locked.pdf")
+    (archive / _FILES / "bad.pdf").write_bytes(b"%PDF-1.4 nothing real")
+    (archive / _FILES / "bad.png").write_bytes(b"not a picture")
+    conn = _connector(archive)
+    for name, says in (("locked.pdf", "locked with a password"), ("bad.pdf", "damaged"),
+                       ("bad.png", "damaged"), ("notes-301.txt", "PDF, PNG and JPG")):
+        with pytest.raises(ValueError, match=says):
+            conn.view_page(f"{_FILES}/{name}")
+    with pytest.raises(FileNotFoundError):
+        conn.view_page(f"{_FILES}/absent.pdf")
+
+
+@pytest.mark.parametrize("bad", ["../outside.png", "CPT_S-322/../../outside.png"])
+def test_view_page_refuses_outside_path(archive: Path, bad: str) -> None:
+    _pictures().new("RGB", (10, 10)).save(archive.parent / "outside.png")
+    for asked in (bad, str(archive.parent / "outside.png")):
+        with pytest.raises(PathOutsideArchive):
+            _connector(archive).view_page(asked)
+
+
+def test_view_page_refuses_a_link_out(archive: Path) -> None:
+    _pictures().new("RGB", (10, 10)).save(archive.parent / "outside.png")
+    try:
+        (archive / _FILES / "out.png").symlink_to(archive.parent / "outside.png")
+    except OSError:
+        pytest.skip("this OS account cannot make symbolic links")
+    with pytest.raises(PathOutsideArchive):
+        _connector(archive).view_page(f"{_FILES}/out.png")
+
+
+@pytest.mark.parametrize("hidden", [".hidden/a.md", ".hidden/a.png", f"{_FILES}/.a.md"])
+def test_hidden_files_and_folders_are_refused(archive: Path, hidden: str) -> None:
+    _write(archive / hidden, "keep out")
+    for tool in (_connector(archive).read_document, _connector(archive).view_page):
+        with pytest.raises(PathOutsideArchive, match="hidden"):
+            tool(hidden)
+    assert ".a.md" not in [r["name"] for r in _connector(archive).list_files()]
+
+
+def test_a_link_to_a_hidden_file_is_refused(archive: Path) -> None:
+    _write(archive / _FILES / ".a.md", "keep out")
+    try:
+        (archive / _FILES / "in.md").symlink_to(archive / _FILES / ".a.md")
+    except OSError:
+        pytest.skip("this OS account cannot make symbolic links")
+    with pytest.raises(PathOutsideArchive, match="hidden"):
+        _connector(archive).read_document(f"{_FILES}/in.md")
+
+
+def test_hidden_files_are_not_listed(archive: Path) -> None:
+    (archive / _FILES / ".DS_Store").write_bytes(b"junk")
+    assert ".DS_Store" not in [r["name"] for r in _connector(archive).list_files()]
+
+
+@pytest.mark.parametrize("name, content, says", [
+    ("ascii.pdf", b"%PDF-1.4 all plain letters", "view_page"),
+    ("misnamed.txt", b"%PDF-1.4 all plain letters", "cannot be read"),
+    ("deck.pptx", b"PK\x03\x04 letters", "cannot be read"),
+    ("essay.docx", b"letters only", "cannot be read"),
+    ("data.bin", b"abc\0def", "cannot be read"),
+])
+def test_read_document_never_returns_raw_binary(archive: Path, name: str, content: bytes,
+                                                says: str) -> None:
+    (archive / _FILES / name).write_bytes(content)
+    with pytest.raises(ValueError, match=f"binary.*{says}"):
+        _connector(archive).read_document(f"{_FILES}/{name}")
+
+
+def test_without_the_libraries_view_page_says_so(archive: Path, monkeypatch) -> None:
+    for module in ("pypdfium2", "PIL", "PIL.Image"):
+        monkeypatch.setitem(sys.modules, module, None)
+    (archive / _FILES / "x.png").write_bytes(b"x")
+    for name in ("scan-302.pdf", "x.png"):
+        with pytest.raises(RuntimeError, match="not installed"):
+            _connector(archive).view_page(f"{_FILES}/{name}")
+
+
+def _scan(archive: Path, name: str, text: str, header: str = OCR_HEADER) -> str:
+    """A file and its OCR text copy, indexed as a sync does (without the header)."""
+    path = f"{_FILES}/{name}"
+    (archive / path).write_bytes(b"%PDF-1.4")
+    _write(archive / f"{path}.md", f"{header}\n\n{text}")
+    item = CourseFile(item_id=int(name.split("-")[1].split(".")[0]), title=name,
+                      course_code="CPT_S-322", text=text)
+    item.local_path = path
+    SearchIndex(archive / "index.db").add_item(item)
+    return path
+
+
+def _hit(archive: Path, query: str) -> dict:
+    (hit,) = _connector(archive).search(query, exact=True)
+    return hit
+
+
+def test_search_in_a_scan_warns_and_gives_the_page(archive: Path) -> None:
+    filler = " ".join(f"word{n}" for n in range(40))
+    text = f"[page 1]\n{filler}\n[page 2]\n{filler} zebra {filler}\n[page 3]\n{filler}"
+    path = _scan(archive, "hw-400.pdf", text, header=f"{OCR_HEADER} Read by: Light.")
+    hit = _hit(archive, "zebra")
+    assert hit["page"] == 2 and "page_end" not in hit and hit["path"] == path
+    assert hit["note"].startswith(f"{path}, page 2: read from a scan and may have mistakes")
+    assert "view_page" in hit["note"]
+
+
+def test_search_in_an_old_scan_warns_without_inventing_a_page(archive: Path) -> None:
+    path = _scan(archive, "old-401.pdf", "the quokka theorem")
+    hit = _hit(archive, "quokka")
+    assert "page" not in hit and hit["note"].startswith(f"{path}: read from a scan")
+
+
+@pytest.mark.parametrize("text, snippet, pages", [
+    ("[page 4]\nalpha beta\n[page 5]\ngamma", "alpha beta [page 5] gamma", (4, 5)),
+    ("[page 4]\nalpha beta\n[page 5]\ngamma", "...alpha beta [page...", (4, 4)),
+    ("[page 4]\nsame words\n[page 5]\nsame words", "same words", None),  # which one? unknown
+    ("[page 14]\nthe late policy is ten percent per day", "Grading the late policy is ten percent",
+     (14, 14)),  # a meaning hit carries its heading
+    ("intro text\n[page 2]\nmore", "intro text", None),
+    ("[page 1]\nabc", "not there at all", None),
+])
+def test_page_of_a_passage(text: str, snippet: str, pages: tuple | None) -> None:
+    assert _page_range(text, snippet) == pages
+
+
+def test_read_document_of_a_scan_starts_with_a_warning(archive: Path) -> None:
+    path = _scan(archive, "hw-402.pdf", "[page 1]\nsquiggle")
+    conn = _connector(archive)
+    for asked in (path, f"{path}.md"):
+        text = conn.read_document(asked)
+        first = text.splitlines()[0]
+        assert first.startswith(f"NOTE: {path} was read from a scan and may have mistakes")
+        assert "view_page" in first and "[page N] lines" in first and "squiggle" in text
+    old = _scan(archive, "old-403.pdf", "squiggle")
+    assert "[page N]" not in conn.read_document(old).splitlines()[0]
+
+
+def test_ordinary_files_get_no_warning(archive: Path) -> None:
+    conn = _connector(archive)
+    assert conn.read_document(f"{_FILES}/notes-301.txt") == "plain notes"
+    for hit in conn.search("plain notes") + conn.search("policy"):
+        assert "note" not in hit and "page" not in hit
+    assert "note" not in {r["name"]: r for r in conn.list_files()}["notes-301.txt"]
+
+
+def test_a_pdf_with_no_text_points_at_view_page(archive: Path) -> None:
+    conn = _connector(archive)
+    note = {r["name"]: r for r in conn.list_files()}["scan-302.pdf"]["note"]
+    assert "scan" in note and "view_page" in note
+    with pytest.raises(ValueError, match="scan.*view_page"):
+        conn.read_document(f"{_FILES}/scan-302.pdf")
+
+
+def test_a_text_copy_linking_out_is_not_read(archive: Path) -> None:
+    (archive.parent / "outside.md").write_text(f"{OCR_HEADER}\n\nkeep out", encoding="utf-8")
+    try:
+        (archive / _FILES / "scan-302.pdf.md").symlink_to(archive.parent / "outside.md")
+    except OSError:
+        pytest.skip("this OS account cannot make symbolic links")
+    with pytest.raises(ValueError, match="no extracted text"):
+        _connector(archive).read_document(f"{_FILES}/scan-302.pdf")
+
+
+def test_real_server_over_stdio_returns_a_picture(live_server: _StdioServer, archive: Path) -> None:
+    _colour_pdf(archive / _FILES / "hw.pdf")
+    tools = {t["name"]: t for t in live_server.request("tools/list")["result"]["tools"]}
+    for word in ("handwriting", "equations", "diagrams", "scans", "garbled", "limit"):
+        assert word in tools["view_page"]["description"]
+    result = live_server.call_tool("view_page", {"path": f"{_FILES}/hw.pdf", "page": 2})
+    assert not result.get("isError"), result
+    caption, picture = result["content"]
+    assert caption["text"] == f"Page 2 of 3 of {_FILES}/hw.pdf"
+    assert picture["type"] == "image" and len(picture["data"]) <= 1_000_000
+    data = base64.b64decode(picture["data"])
+    _opened(PageImage(data, picture["mimeType"], 2, 3))
+    missing = live_server.call_tool("view_page", {"path": f"{_FILES}/hw.pdf", "page": 7})
+    assert "has 3 page(s)" in _text(missing)
+
+
+@pytest.mark.parametrize("course", [".hidden", "../Other"])
+@pytest.mark.parametrize("tool", ["list_assignments", "list_announcements", "get_syllabus"])
+def test_a_named_course_cannot_be_hidden_or_outside(archive: Path, tool: str, course: str) -> None:
+    root = archive / course
+    _write(root / "assignments" / "Quiz-1.md", "# Quiz\n\nDue: no due date\n")
+    _write(root / "announcements" / "News-2.md", "# News\n\nkeep out\n")
+    _write(root / "pages" / "Syllabus-3.md", "# Syllabus\n\nkeep out\n")
+    with pytest.raises(PathOutsideArchive):
+        getattr(_connector(archive), tool)(course=course)
