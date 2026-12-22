@@ -335,6 +335,9 @@ def test_current_courses_are_read_before_past_ones():
     class Index:
         def done_courses(self):
             return {}
+
+        def graded_courses(self, version):
+            return set()
     sync = SyncCoursework.__new__(SyncCoursework)
     sync.connection, sync.index, sync._onetime_ids = Connection(), Index(), set()
     sync.choices = setup.SyncChoices(courses=[past.course_id, current.course_id])

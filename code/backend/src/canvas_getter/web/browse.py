@@ -49,6 +49,7 @@ KIND_LABELS: dict[str, str] = {
     "file": "File",
     "submission": "Your submission",
     "module": "Module",
+    "grades": "Grades",
 }
 # The folders the sync rewrites on every run, so their newest change is when it last ran.
 _REWRITTEN_EVERY_SYNC = ("assignments", "pages", "announcements", "discussions", "modules")
@@ -482,6 +483,8 @@ def upcoming(storage: Path, now: datetime) -> list[tuple[CourseView, ItemView]]:
 def kind_of_path(local_path: str) -> str:
     """The kind of an archive path from its folder: "CODE/pages/x.md" -> "page"."""
     parts = local_path.split("/")
+    if len(parts) == 2 and parts[1] in ("grades.md", "grades.json"):  # #148
+        return "grades"
     folder = parts[1] if len(parts) >= 3 else ""
     for name, kind, _ in KINDS:
         if folder == name:

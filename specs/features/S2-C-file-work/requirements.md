@@ -42,3 +42,45 @@ Items: S2-10 to S2-12, see `docs/ProjectManagement/SprintBacklog.md`. This part 
 - An assignment with no submission saves nothing and is not an error
 - A file that cannot be saved gets a status and a reason
 - The test fake (`tests/fakes.py`) covers a submission with a file and one without
+
+## #146 Save the student's scores with each assignment
+
+### Acceptance criteria
+
+- A graded assignment's .md has a `Score:` line under `Points:`, including work with no Canvas submission (an in-person exam)
+- A letter or complete/incomplete grade is kept as well as the number
+- Not graded yet, or graded with the score still hidden, is said in words and never written as 0; no line is written when Canvas says nothing about a submission
+- Excused, missing and late are kept when Canvas says so
+- A score posted or changed after the assignment was saved arrives on the next sync, even if nothing else changed, and unchanged files are not downloaded again (NFR-03)
+- The scores come with the assignment list BARD already reads: no extra requests, and only the user's own submission
+- `bard due`, the export and archives synced before this change still work
+
+**Known limit.** A finished past-term course is downloaded once (S3-14), so a score posted after that download is not picked up.
+
+## #148 and #149 Course grade, comments and rubric scores
+
+### Acceptance criteria
+
+- Each course has `grades.md` and `grades.json`: the current and final grade Canvas shows, the assignment groups with weights and drop rules, the grading scheme if readable, and every assignment. Nothing is calculated or predicted, and the file says that final counts ungraded work as zero
+- A total the instructor hides is "hidden by the instructor", never 0; a course without weights says so
+- Each assignment's .md names its group and has its comments and rubric under `## Grade and feedback (private)`, so search finds them
+- The student's own and the course staff's comments are saved with date and role. On group and peer-review work only the student, a listed teacher or the grader; others are counted, not saved. Comment files are listed by name
+- Work not handed in through Canvas (`none`, `on_paper`, `external_tool`, `not_graded`) is never "missing"
+- GET only, the student's own data only, and no request per assignment. A sync never asks for a single assignment (Canvas would mark it viewed) and never asks for `read_status`
+- A refused or failed grade read is said in words, keeps what was saved before, and never stops or noticeably slows a sync
+- A past course finished before this version gets its grades once, without downloading files again
+- Exports leave out scores, groups, comments and rubrics. `grades.md` is not a coursework item
+
+### grades.json, version 1
+
+Top level: `version`, `saved_at`, `note`, `course` {`id`, `code`, `name`, `term`}, `overall` {`status`, `text`, `current_score`, `current_grade`, `final_score`, `final_grade`}, `weighted` (true, false, or null when Canvas did not say), `grading_scheme` ({`title`, `levels`: [{`name`, `value`}]} or null), `grading_scheme_note`, `groups`, `assignments`, `notes` (sentences).
+
+- `overall.status`: `shown`, `hidden`, `none` (no grade yet), `not_given`, `not_student`
+- `groups[]`: `id`, `name`, `weight` (null in an unweighted course), `drop_lowest`, `drop_highest`, `never_drop` (assignment ids)
+- `assignments[]`: `id`, `title`, `path` (its .md, from the archive root), `group`, `group_id`, `points_possible`, `score`, `grade`, `percent` (null without a score or with 0 points), `due_date`, `graded_date`, `status` (`graded`, `not graded`, `missing`, `excused`, `hidden`), `late`, `omit_from_final_grade`, `collected_elsewhere`, `submission_types`, `has_comments`, `has_rubric`, `comments`, `comments_left_out`, `rubric`
+- `comments[]`: `author_role` (`you`, `instructor`, `course staff`), `author_name`, `date`, `text`, `attachments` (names), `audio_or_video`
+- `rubric[]`: `criterion`, `details`, `points_possible`, `points` (null when not scored), `rating`, `comment`
+
+A field that changes meaning or goes away raises `version`.
+
+**Known limits.** Not tried against a real course. A past course gets its grades once. A TA who is neither listed as a teacher nor the grader is left out on group and peer work.

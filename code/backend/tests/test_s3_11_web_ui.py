@@ -196,7 +196,8 @@ def test_every_form_control_has_a_label(synced):
 def test_course_list_shows_code_item_count_and_last_sync(synced):
     # Gherkin scenario 1 (the course name is not saved by the sync: plan.md, Known limits).
     newest = datetime(2026, 11, 30, 18, 5, tzinfo=timezone.utc)
-    md_files = [p for p in synced.rglob("*.md") if p.parent.name != "files"]
+    # grades.md (#148) is not an item, so it does not date a course
+    md_files = [p for p in synced.rglob("*.md") if p.parent.name != "files" and p.name != "grades.md"]
     for path in md_files:
         os.utime(path, (newest.timestamp() - 60, newest.timestamp() - 60))
     one = next(p for p in md_files if "FAKE-101" in p.parts)

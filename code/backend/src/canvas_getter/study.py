@@ -7,12 +7,13 @@ and STUDY_STEPS tells the student's own AI how it could use that. The student ch
 
 from __future__ import annotations
 
-import json
 import re
 from collections.abc import Callable
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
+
+from . import grades as course_grades
 
 # One list for the connector's instructions, the study_overview tool and README-for-AI.md.
 STUDY_STEPS = (
@@ -34,15 +35,6 @@ STUDY_STEPS = (
 
 _EXAM = re.compile(r"\b(exams?|midterms?|finals?|quiz(?:zes)?|tests?|practice|review|study guide)\b", re.I)
 _MOST = 60  # rows in one list, so an app does not cut the answer short
-
-
-def saved_grades(course_dir: Path) -> dict[str, Any]:
-    """The course's grades.json, or {} when there is none or it cannot be read."""
-    try:
-        data = json.loads((course_dir / "grades.json").read_text(encoding="utf-8"))
-    except (OSError, ValueError):
-        return {}
-    return data if isinstance(data, dict) and data.get("version") == 1 else {}
 
 
 def _when(value: str | None) -> datetime | None:
@@ -70,7 +62,7 @@ def overview(course: str, course_dir: Path, items: list[dict],
     """Everything below comes from the archive. `items` are the course's saved items and `due_of`
     reads the due date out of an assignment's .md, for a course with no saved grades."""
     now = now or datetime.now(timezone.utc)
-    grades = saved_grades(course_dir)
+    grades = course_grades.load(course_dir)
     notes = [str(n) for n in grades.get("notes") or []]
 
     rows = grades.get("assignments") or []

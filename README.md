@@ -1,8 +1,8 @@
 # Canvas Getter
 
-**Keep your Canvas coursework after the course closes.** Canvas Getter saves your assignments,
-pages, announcements, discussions, modules and files to a folder on your own computer, where you
-can search all of it and see what is due.
+**Keep your Canvas coursework after the course closes.** Canvas Getter saves your assignments
+with your scores, pages, announcements, discussions, modules and files to a folder on your own
+computer, where you can search all of it and see what is due.
 
 ![The course list in Canvas Getter, with made-up courses](docs/images/courses.png)
 

@@ -93,6 +93,9 @@ def serve_course(c, assignments=(), pages=(), announcements=(), files=(), module
     responses.get(f"{base}/discussion_topics",
                   status=403 if "discussions" in switched_off else 200, json=[])
     responses.get(f"{base}/groups", json=[])
+    # #148/#149: the two grade reads, empty here
+    responses.get(f"{base}/students/submissions", json=[])
+    responses.get(f"{base}/assignment_groups", json=[])
 
 
 def serve_file_details(*files):

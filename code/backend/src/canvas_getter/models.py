@@ -100,6 +100,10 @@ class Course:
     term: str  # e.g. "2026 Fall"
     syllabus: str = ""
     items: list[CourseItem] = field(default_factory=list)  # composition: Course 1 -- 0..* CourseItem
+    # #148: what the course list said about the user's grade ({} when it said nothing), and what
+    # get_course_items read to work out grades.json ({} when it read nothing). Private.
+    canvas_grade: dict[str, Any] = field(default_factory=dict)
+    grade_data: dict[str, Any] = field(default_factory=dict)
 
     def upcoming_work(self, now: datetime) -> list[Assignment]:
         """FR-07. Assignments in this course due after `now`, soonest first."""
@@ -172,6 +176,43 @@ class CourseItem(ABC):
         """The readable text of this item, as saved in its .md file."""
 
 
+# #148/#149: everything under this heading in an assignment's .md is private (comments and rubric
+# scores). So are the Score and Group lines above the description.
+PRIVATE_HEADING = "## Grade and feedback (private)"
+_HEADER_LINES = ("# ", "Due: ", "Points: ", "Score: ", "Group: ")
+# Canvas's submission types for work that is not handed in through Canvas.
+_ELSEWHERE = {"none", "on_paper", "external_tool", "not_graded"}
+
+
+def without_private(text: str) -> str:
+    """An assignment's text with the score, group, comments and rubric taken out, for anything
+    that leaves this computer. It cuts at the first private heading, so a doubt removes more."""
+    lines = text.split(f"\n{PRIVATE_HEADING}\n", 1)[0].split("\n")
+    start = 0
+    while start < len(lines) and (not lines[start].strip() or lines[start].startswith(_HEADER_LINES)):
+        start += 1
+    header = [x for x in lines[:start] if not x.startswith(("Score: ", "Group: "))]
+    return "\n".join(header + lines[start:])
+
+
+def split_saved_description(text: str) -> str:
+    """The description inside an assignment's saved .md: after the header, before the private
+    section."""
+    lines = text.split(f"\n{PRIVATE_HEADING}\n", 1)[0].split("\n")
+    start = 0
+    while start < len(lines) and (not lines[start].strip() or lines[start].startswith(_HEADER_LINES)):
+        start += 1
+    return "\n".join(lines[start:]).strip("\n")
+
+
+def _same_number(grade: str, score: float) -> bool:
+    """True if Canvas's grade text only repeats the score ("17.5" for 17.5)."""
+    try:
+        return abs(float(grade) - score) < 0.01
+    except ValueError:
+        return False
+
+
 @dataclass
 class Submission:
     """The user's own submission to an assignment (an assignment has at most one)."""
@@ -182,6 +223,42 @@ class Submission:
     score: float | None = None
     # The files the user handed in. Filled by the submission download (S2-12); empty until then.
     attachments: list[CourseFile] = field(default_factory=list)
+    # #146: what Canvas says about it, so the saved text can tell "not graded yet" from zero.
+    workflow_state: str = ""  # Canvas's own word: "unsubmitted", "submitted", "graded", ...
+    excused: bool = False
+    missing: bool = False
+    late: bool = False
+    graded_at: datetime | None = None  # #148
+
+    def status(self, elsewhere: bool = False) -> str:
+        """#148. One of "excused", "graded", "hidden", "missing", "not graded". Work collected
+        outside Canvas (`elsewhere`) is never "missing": Canvas cannot know."""
+        if self.excused:
+            return "excused"
+        if self.score is not None or self.grade:
+            return "graded"
+        if self.workflow_state == "graded":
+            return "hidden"
+        return "missing" if self.missing and not elsewhere else "not graded"
+
+    def score_text(self, elsewhere: bool = False) -> str:
+        """#146. The result in words: "17.5", "5.0 (complete)", "excused", "not graded yet".
+        Never 0 unless the score really is 0 (mission rule 8)."""
+        if self.excused:
+            return "excused"
+        if self.score is not None:
+            result = str(round(self.score, 4))  # Canvas can send 2.3000000000000003
+            if self.grade and not _same_number(self.grade, self.score):
+                result += f" ({self.grade})"
+        elif self.grade:
+            result = self.grade
+        elif self.workflow_state == "graded":
+            result = "graded, but Canvas does not show the score yet"
+        else:
+            result = "not graded yet"
+        missing = self.missing and not elsewhere
+        flags = [name for name, on in (("late", self.late), ("missing", missing)) if on]
+        return ", ".join([result, *flags])
 
     def is_late(self, due_date: datetime | None) -> bool:
         return bool(due_date and self.submitted_at and self.submitted_at > due_date)
@@ -198,6 +275,17 @@ class Assignment(CourseItem):
     submission_types: list[str] = field(default_factory=list)
     description: str = ""
     submission: Submission | None = None
+    group_id: int | None = None  # #148: its assignment group
+    omit_from_final_grade: bool = False  # #148
+    rubric: list[dict[str, Any]] = field(default_factory=list)  # #149: Canvas's criteria
+    shared_feedback: bool = False  # #149: group or peer-review work, where classmates can comment
+    group_text: str = ""  # #148: "Homework (30% of the course grade)"
+    feedback: str = ""  # #149: private comments and rubric scores, written under the description
+
+    @property
+    def collected_elsewhere(self) -> bool:
+        """True when Canvas is not where this work is handed in."""
+        return bool(self.submission_types) and set(self.submission_types) <= _ELSEWHERE
 
     def is_graded(self) -> bool:
         return bool(self.submission and self.submission.score is not None)
@@ -208,7 +296,13 @@ class Assignment(CourseItem):
 
     def to_text(self) -> str:
         due = self.due_date.isoformat() if self.due_date else "no due date"
-        return f"# {self.title}\n\nDue: {due}\nPoints: {self.points_possible}\n\n{self.description}\n"
+        # #146: no Score line when Canvas said nothing about a submission (unknown is not zero)
+        score = (f"Score: {self.submission.score_text(self.collected_elsewhere)}\n"
+                 if self.submission else "")
+        group = f"Group: {self.group_text}\n" if self.group_text else ""
+        private = f"\n{PRIVATE_HEADING}\n\n{self.feedback}\n" if self.feedback else ""
+        return (f"# {self.title}\n\nDue: {due}\nPoints: {self.points_possible}\n{score}{group}"
+                f"\n{self.description}\n{private}")
 
 
 # The header line Announcement.to_text() writes under the title. Strict, so that a message which
