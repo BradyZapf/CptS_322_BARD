@@ -3,7 +3,7 @@
     python deploy/make_demo_archive.py /app/demo-archive
 
 The public deployment must never hold anyone's real coursework (mission rules 2 and 7), so
-the Dockerfile runs this at build time. It runs BARD's real sync (SyncCoursework) against a
+the Dockerfile runs this at build time. It runs Canvas Getter's real sync (SyncCoursework) against a
 connection that answers from the hand-written courses below instead of Canvas, so the archive
 on disk and its search index are exactly what a real sync would make. Nothing is fetched from
 the network.
@@ -20,9 +20,9 @@ import sys
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
-from bard import ocr
-from bard.models import Announcement, Assignment, Course, CourseFile, CourseItem, Page
-from bard.sync import SyncCoursework
+from canvas_getter import ocr
+from canvas_getter.models import Announcement, Assignment, Course, CourseFile, CourseItem, Page
+from canvas_getter.sync import SyncCoursework
 
 TERM = "Demo Term"
 SCAN_ID = 5

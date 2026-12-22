@@ -26,7 +26,7 @@ jobs:
           # no requirements.txt, so we point at pyproject.toml.
           cache: pip
           cache-dependency-path: pyproject.toml
-      - run: pip install -e ".[dev]"                  # install BARD plus ruff and pytest
+      - run: pip install -e ".[dev]"                  # install Canvas Getter plus ruff and pytest
       - run: ruff check .                              # code style / common mistakes
       - run: python scripts/check_traceability.py     # every feature and test file is in the matrix
 
@@ -63,23 +63,24 @@ jobs:
         with:
           path: ~/.cache/huggingface/hub
           key: ocr-model-${{ runner.os }}-xiaomi-ocr-0-bbd8cf8d
-      - run: python -m bard ocr download
+      - run: python -m canvas_getter ocr download
       # pytest's own config (pyproject.toml) adds -rs, coverage and
       # --cov-fail-under=92; conftest.py fails the run on an unexpected skip.
-      # BARD_REQUIRE_OCR makes a missing OCR model fail the real-OCR tests instead of skipping.
+      # CANVAS_GETTER_REQUIRE_OCR makes a missing OCR model fail the real-OCR tests instead of skipping.
       - run: pytest -q
         env:
-          BARD_REQUIRE_OCR: "1"
+          CANVAS_GETTER_REQUIRE_OCR: "1"
 
   # Search by meaning (S3-13) with the real model, on one OS. The other jobs use the
   # hand-written FakeEmbedder; this one downloads the model the way a user can
-  # (bard semantic download; fastembed comes with BARD itself, #132), and runs the tests marked real_model plus the
-  # evaluation script, so a model that stops finding paraphrases fails the build.
+  # (canvas-getter semantic download; fastembed comes with Canvas Getter itself, #132), and
+  # runs the tests marked real_model plus the evaluation script, so a model that stops finding
+  # paraphrases fails the build.
   semantic:
     needs: lint
     runs-on: ubuntu-latest
     env:
-      BARD_MODEL_DIR: ${{ github.workspace }}/.bard-models
+      CANVAS_GETTER_MODEL_DIR: ${{ github.workspace }}/.canvas-getter-models
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
@@ -89,10 +90,10 @@ jobs:
           cache-dependency-path: pyproject.toml
       - uses: actions/cache@v4             # the ~67 MB model, so it is not downloaded every run
         with:
-          path: .bard-models
-          key: bard-model-bge-small-en-v1.5
+          path: .canvas-getter-models
+          key: canvas-getter-model-bge-small-en-v1.5
       - run: pip install -e ".[dev]"
-      - run: bard semantic download
+      - run: canvas-getter semantic download
       - run: pytest -m real_model --no-cov -q
       - run: python scripts/eval_search.py
 
@@ -124,7 +125,7 @@ jobs:
           cache: pip
           cache-dependency-path: pyproject.toml
       # Current build tools so the runner's own bundled pip/setuptools are not
-      # audited as stale; then install BARD's real dependencies.
+      # audited as stale; then install Canvas Getter's real dependencies.
       - run: python -m pip install --upgrade pip setuptools
       - run: pip install -e ".[dev]"
       - run: python scripts/check_pip_audit.py

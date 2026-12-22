@@ -7,12 +7,12 @@ from pathlib import Path
 
 import pytest
 
-from bard import cli
-from bard.user import User
+from canvas_getter import cli
+from canvas_getter.user import User
 
 
 def test_erase_removes_archive_and_token(tmp_path):
-    user = User(tmp_path / "BARD", tmp_path / "cfg" / "config.json")
+    user = User(tmp_path / "Canvas Getter", tmp_path / "cfg" / "config.json")
     (user.storage_path / "FAKE-101").mkdir(parents=True)
     (user.storage_path / "FAKE-101" / "syllabus.md").write_text("x")
     user.config_file.parent.mkdir()
@@ -24,7 +24,7 @@ def test_erase_removes_archive_and_token(tmp_path):
 
 def test_erase_reports_what_it_could_not_remove(tmp_path, monkeypatch):
     # simulate a file another program has open
-    user = User(tmp_path / "BARD", tmp_path / "cfg" / "config.json")
+    user = User(tmp_path / "Canvas Getter", tmp_path / "cfg" / "config.json")
     (user.storage_path).mkdir()
     (user.storage_path / "open.pdf").write_text("x")
 
@@ -36,7 +36,7 @@ def test_erase_reports_what_it_could_not_remove(tmp_path, monkeypatch):
     assert user.delete_all_data() is False
 
 
-# Safety: a wrong BARD_HOME must never delete unrelated files. In these tests rmtree is replaced
+# Safety: a wrong CANVAS_GETTER_HOME must never delete unrelated files. In these tests rmtree is replaced
 # by a function that fails the test, so a broken check can never really delete anything.
 
 def _forbid_rmtree(monkeypatch):
@@ -78,7 +78,7 @@ def test_erase_refuses_the_top_of_a_drive(tmp_path, monkeypatch, capsys):
 
 
 def _cli_user(tmp_path, monkeypatch):
-    user = User(tmp_path / "BARD", tmp_path / "cfg" / "config.json")
+    user = User(tmp_path / "Canvas Getter", tmp_path / "cfg" / "config.json")
     (user.storage_path / "FAKE-101").mkdir(parents=True)
     user.config_file.parent.mkdir()
     user.config_file.write_text('{"url": "u", "token": "t"}')
@@ -129,7 +129,7 @@ def _locked_archive(monkeypatch):
 
 def _no_prompts(monkeypatch):
     def asked(prompt=""):
-        raise AssertionError(f"BARD asked: {prompt}")
+        raise AssertionError(f"Canvas Getter asked: {prompt}")
     monkeypatch.setattr("builtins.input", asked)
 
 
@@ -160,7 +160,7 @@ def test_a_token_file_that_cannot_be_removed_is_named(tmp_path, monkeypatch, cap
 
 def test_an_archive_that_is_already_gone_still_removes_the_token(tmp_path):
     # #14 test 6
-    user = User(tmp_path / "BARD", tmp_path / "cfg" / "config.json")
+    user = User(tmp_path / "Canvas Getter", tmp_path / "cfg" / "config.json")
     user.config_file.parent.mkdir()
     user.config_file.write_text('{"url": "u", "token": "t"}')
 
@@ -263,7 +263,7 @@ def test_cli_erase_that_cannot_remove_the_token_shows_the_revoke_hint_and_exits_
 
 
 def test_cli_erase_with_nothing_to_erase_exits_0(tmp_path, monkeypatch, capsys):
-    user = User(tmp_path / "BARD", tmp_path / "cfg" / "config.json")
+    user = User(tmp_path / "Canvas Getter", tmp_path / "cfg" / "config.json")
     monkeypatch.setattr(cli, "User", lambda: user)
     _no_prompts(monkeypatch)
 
@@ -279,13 +279,13 @@ def _make_link(link: Path, target: Path) -> None:
         pytest.skip(f"this OS account cannot make symbolic links: {e}")
 
 
-def test_erase_refuses_a_bard_home_that_is_a_link_and_says_so_readably(tmp_path, monkeypatch, capsys):
+def test_erase_refuses_a_canvas_getter_home_that_is_a_link_and_says_so_readably(tmp_path, monkeypatch, capsys):
     # #14 smaller: a link to a folder gave an unreadable error; never follow it
     _forbid_rmtree(monkeypatch)
     target = tmp_path / "somewhere-else"
     target.mkdir()
     (target / "keep.txt").write_text("x")
-    link = tmp_path / "BARD"
+    link = tmp_path / "Canvas Getter"
     _make_link(link, target)
     config = tmp_path / "cfg" / "config.json"
     config.parent.mkdir()

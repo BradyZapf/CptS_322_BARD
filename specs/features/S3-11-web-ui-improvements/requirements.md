@@ -30,9 +30,9 @@ what the archive already holds; the sync is not changed (see "Known limits").
   screen readers (`role="status"`). It comes from the page's own `static/js/loading.js`, which
   only shows or hides an element in the layout, and it skips links that send a file (`/file/`,
   `/export/`), new tabs and modified clicks. Without JavaScript the pages work as before.
-- When `bard-web` starts, it checks the archive's files in a background process, so the first
-  course view or Coverage visit usually finds the answers ready, and no other page is slowed by
-  the check. A failed check never stops the page.
+- When `canvas-getter-web` starts, it checks the archive's files in a background process, so the
+  first course view or Coverage visit usually finds the answers ready, and no other page is slowed
+  by the check. A failed check never stops the page.
 
 ### R2: Course list
 
@@ -59,7 +59,7 @@ what the archive already holds; the sync is not changed (see "Known limits").
 ### R4: Item view
 
 - Shows the item's type, its due date (assignments), its posted date (discussions), and when
-  BARD first saved it. Its breadcrumb names the module that lists it.
+  Canvas Getter first saved it. Its breadcrumb names the module that lists it.
 - A text copy links to its original. Opening an original through the item address sends the
   browser to the file address instead of showing binary as text.
 

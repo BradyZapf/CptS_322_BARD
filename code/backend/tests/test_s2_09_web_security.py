@@ -26,18 +26,18 @@ from __future__ import annotations
 from pathlib import Path
 
 import pytest
-from bard_web.server import WebServer
 
-from bard.models import Page
-from bard.search_index import SearchIndex
+from canvas_getter.models import Page
+from canvas_getter.search_index import SearchIndex
+from canvas_getter.web.server import WebServer
 
 # ---------------------------------------------------------------------------
 # Shared helpers
 # ---------------------------------------------------------------------------
 
 def _make_server(tmp_path: Path) -> tuple[WebServer, object]:
-    """A WebServer pointed at tmp_path/BARD, with its test client."""
-    storage = tmp_path / "BARD"
+    """A WebServer pointed at tmp_path/Canvas Getter, with its test client."""
+    storage = tmp_path / "Canvas Getter"
     storage.mkdir()
     server = WebServer(storage)
     return server, server.app.test_client()

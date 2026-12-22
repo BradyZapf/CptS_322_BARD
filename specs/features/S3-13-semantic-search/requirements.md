@@ -25,13 +25,13 @@ inside `index.db`, hybrid search behind the existing `SearchIndex.search()`, and
    approved the dependency):** `fastembed` (which brings ONNX Runtime and NumPy) is a main
    dependency and the installer bundles it: search by meaning is always included and always
    on, with no setting. Without fastembed or its model (a broken install, or before the model
-   is downloaded), BARD still works, keyword only, and says why.
+   is downloaded), Canvas Getter still works, keyword only, and says why.
 4. **Mission rule 4:** an embedding model turns text into numbers; it does not generate text,
    and search still returns real passages. `mission.md` rule 4 says so.
 5. **Rules 2 and 6:** the model runs on the user's computer. It is downloaded once into
-   `~/.bard/models` (`BARD_MODEL_DIR` to change it), never during a sync or a search: by the
-   web page's first-time setup, in the background, right after connecting (#132, S3-10 R6), or
-   by `bard semantic download`. Embedding never calls a network service.
+   `~/.canvas-getter/models` (`CANVAS_GETTER_MODEL_DIR` to change it), never during a sync or a
+   search: by the web page's first-time setup, in the background, right after connecting (#132,
+   S3-10 R6), or by `canvas-getter semantic download`. Embedding never calls a network service.
 6. **Roadmap:** search by meaning moves out of the Icebox.
 
 ## S3-13a Choose the model and store (spike)
@@ -64,10 +64,11 @@ inside `index.db`, hybrid search behind the existing `SearchIndex.search()`, and
 - Vectors of an item that is no longer in the keyword index are removed (no orphan vectors)
 - The index records which model built it. A different model rebuilds the whole index
   instead of mixing vectors
-- `bard semantic rebuild` rebuilds the vector index from the archive
-- Without fastembed or the model, the sync works as before, and its report ends with one
-  line saying search by meaning is off and how to fix it (#132: the model comes from the Setup
-  page, which downloads it after connecting and retries on request, or `bard semantic download`)
+- `canvas-getter semantic rebuild` rebuilds the vector index from the archive
+- Without fastembed or the model, the sync works as before, and its report ends with one line
+  saying search by meaning is off and how to fix it (#132: the model comes from the Setup page,
+  which downloads it after connecting and retries on request, or
+  `canvas-getter semantic download`)
 - #132: there is no setting to turn search by meaning off; a sync embeds whenever the model is
   there
 - With the model, the report says how many items were embedded
@@ -88,12 +89,12 @@ inside `index.db`, hybrid search behind the existing `SearchIndex.search()`, and
   snippet is the real passage text, shortened at a word. Nothing is generated (rule 4)
 - `Passage.match` says how a result matched: `exact words`, `similar meaning`, or
   `exact words + meaning`
-- The query is embedded on the user's computer. Nothing is sent anywhere
+- The query is embedded on the user's computer. Canvas Getter sends it nowhere
 - With no model or no vector index, hybrid search falls back to keyword search, and
   `SearchIndex.meaning_off_reason()` gives the one-line reason the CLI and web page show
 - Odd queries (empty, a lone quote, `AND`, SQL-injection text) behave as S2-08 and S2-09
   require, in every mode
-- `bard search` is hybrid by default, with `--exact` and `--meaning`
+- `canvas-getter search` is hybrid by default, with `--exact` and `--meaning`
 - NFR-04: a hybrid search over 5,000 passages answers in under one second
 
 ## S3-13e The web page and the MCP connector
@@ -121,6 +122,6 @@ inside `index.db`, hybrid search behind the existing `SearchIndex.search()`, and
 ## Rules (from the mission)
 
 - No AI generation: search returns real passages only (rule 4)
-- Nothing leaves the computer; no network call during a sync or a search (rules 2 and 6)
+- Canvas Getter sends nothing anywhere; no network call during a sync or a search, except the sync's own calls to Canvas (rules 2 and 6)
 - Tests use a hand-written fake embedder; no test downloads a model unless it is marked
   `real_model` (rule 7, and fast CI)

@@ -2,8 +2,8 @@
 
 import time
 
-from bard.models import Announcement, Page
-from bard.search_index import SearchIndex
+from canvas_getter.models import Announcement, Page
+from canvas_getter.search_index import SearchIndex
 from fakes import FakeCanvas
 
 

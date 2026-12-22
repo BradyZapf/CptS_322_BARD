@@ -1,4 +1,4 @@
-# AGENTS.md: rules for every coding agent (and every person) working on BARD
+# AGENTS.md: rules for every coding agent (and every person) working on Canvas Getter
 
 Four people work on this repo, each possibly with their own AI coding agent (Claude Code,
 Codex, Copilot, Cursor, ...). This file keeps them on the same track; the full constitution is
@@ -6,7 +6,7 @@ in `specs/constitution/`.
 
 ## 1. Read before you write
 
-1. `specs/constitution/mission.md`: what BARD is, and the 8 rules no change may break.
+1. `specs/constitution/mission.md`: what Canvas Getter is, and the 8 rules no change may break.
 2. `specs/constitution/tech-stack.md`: the chosen tools and the folder layout.
 3. Your story's GitHub issue (`gh issue view <number>`) for who owns it and its status, then its
    spec: `specs/features/<story>/requirements.md`, `plan.md`, `validation.md`. The issue links the spec.
@@ -52,7 +52,7 @@ wins until a human changes it.
   against it (title `S2-03: ...`, description starting "Based on #<n>"). When the one below
   merges, retarget yours to `main`. Fix a gap in the earliest PR that owns it, then merge up.
 - Edit only the files your story's `plan.md` lists.
-- **`code/backend/src/bard/models.py` is the shared contract.** Adding to it is fine inside
+- **`code/backend/src/canvas_getter/models.py` is the shared contract.** Adding to it is fine inside
   your story's pull request when the new field or class has a default, so nobody's code
   breaks: say so in one line in the PR. Renaming, removing or changing the type of anything
   there breaks other people's code: stop and tell the human. That goes in its own small pull
@@ -73,12 +73,15 @@ wins until a human changes it.
 ## 4. Hard rules (from mission.md)
 
 - GET requests to Canvas only. Never POST, PUT or DELETE.
-- Nothing leaves the user's computer except calls to their own Canvas.
+- Canvas Getter makes no network requests except GETs to the user's own Canvas and the model
+  downloads the user asks for or setup runs (`canvas-getter semantic download`,
+  `canvas-getter ocr download`). Do not write "nothing leaves your computer" in docs: what the
+  user lets an AI read is sent to that AI's provider.
 - Never print, log or commit a token. Never commit a real Canvas response or real coursework.
   Test data is hand-written in `code/backend/tests/fakes.py`.
 - A run against real Canvas is read-only, uses a throwaway home folder you delete afterwards,
   and its output stays out of the repo. Report counts and findings, not content.
-- No AI generation inside BARD. Search returns real passages.
+- No AI generation inside Canvas Getter. Search returns real passages.
 - Python 3.11+, standard library first. Ask before adding a dependency.
 
 ## 5. Writing code here
@@ -103,7 +106,7 @@ traceability check on every pull request.
 | What a story means, which files it touches, acceptance criteria | `specs/features/<story>/` (changes by pull request) |
 | Who owns it, status, priority, points | the GitHub issue and the board. `docs/ProjectManagement/SprintBacklog.md` keeps a snapshot of them, and the issue wins if the two differ. Spec folders never hold them |
 | Which requirement is tested where | `docs/TraceabilityMatrix.md` (CI checks it is complete) |
-| What BARD is and the rules | `specs/constitution/` |
+| What Canvas Getter is and the rules | `specs/constitution/` |
 | Design, test plan and reports | `docs/design/`, `docs/Reports/`: change them in the PR that changes the behaviour |
 
 An agent will say it finished whether or not it works. The proof is the test output and the

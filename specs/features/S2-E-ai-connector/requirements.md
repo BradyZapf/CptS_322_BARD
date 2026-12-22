@@ -4,21 +4,22 @@
 
 **Issue:** #75
 
-**User story.** As a student running my own desktop AI app, I want it to read my BARD archive
-directly over a pipe so that I do not have to paste anything myself, and I want it to be unable
-to change anything in Canvas or on disk.
+**User story.** As a student running my own desktop AI app, I want it to read my Canvas Getter
+archive directly over a pipe so that I do not have to paste anything myself, and I want it to be
+unable to change anything in Canvas or on disk.
 
 **Gherkin:** `features/my_own_ai_tool_reading_the_archive.feature`.
 
 ## What it is
 
-A read-only stdio MCP server. The user's own AI app starts BARD itself and talks to it over a
-pipe (stdin/stdout). No network port is opened, so there is no token on this path (NFR-05 is
-about the web page only). Every tool reads what is already in the archive folder; none writes
+A read-only stdio MCP server. The user's own AI app starts Canvas Getter itself and talks to it
+over a pipe (stdin/stdout). No network port is opened, so there is no token on this path (NFR-05
+is about the web page only). Every tool reads what is already in the archive folder; none writes
 anything, and none talks to Canvas.
 
-Built on the official MCP Python SDK (the `mcp` package). The new dependency is approved with
-this pull request (tech-stack.md lists it already). The connector works without the #45 guide
+Built on the official MCP Python SDK (the `mcp` package), version 2.x (`mcp>=2,<3`; 2.0 is the
+first release with the constructor handlers `serve()` uses, issue #129). The new dependency is
+approved with this pull request (tech-stack.md lists it already). The connector works without the #45 guide
 file and uses it once #45 lands; it does not wait on #45.
 
 ## The nine tools (all read-only)
@@ -57,8 +58,14 @@ file and uses it once #45 lands; it does not wait on #45.
 - `archive_status` reports "unknown", not "zero", for anything disk cannot prove (honest
   reporting, mission rule 8).
 - The tool methods are plain Python, tested without the MCP SDK installed. `serve()` wires them
-  to an `mcp.server.Server` over stdio; importing `mcp` is lazy so the rest of BARD and the
+  to an `mcp.server.Server` over stdio; importing `mcp` is lazy so the rest of Canvas Getter and the
   tests do not need it.
+- The server is tested end to end (issue #129): a test starts the real server as a subprocess
+  over stdio, the way an AI app starts it, against a hand-written archive, completes the MCP
+  `initialize` handshake, sees all nine tools in `tools/list`, and gets real archive data back
+  from a `tools/call`. Refusals, an unknown tool and bad arguments come back as readable
+  results and the server keeps serving. If `serve()` breaks (for example an SDK upgrade
+  changes its API) the server dies or never answers, and the test fails.
 
 ## Honest reporting (mission rule 8)
 
@@ -74,9 +81,10 @@ The archive on disk does not record every file's final status. `list_files` and
 
 ## Depends on / provides
 
-- Reads: the archive folder written by the sync (`<course>/{assignments,pages,announcements,
-  modules,files}/`), and `index.db` via `SearchIndex`. Reuses `bard_web.archive.read_course`
-  and `bard_web.modules.parse_module_md` for reading the archive, and `bard.models` /
-  `bard.search_index` for types and search.
-- Provides: the `AiConnector` class and a `bard-mcp` console entry point.
+- Reads: the archive folder written by the sync
+  (`<course>/{assignments,pages,announcements,modules,files}/`), and `index.db` via
+  `SearchIndex`. Reuses `canvas_getter.web.archive.read_course` and
+  `canvas_getter.web.modules.parse_module_md` for reading the archive, and `canvas_getter.models`
+  / `canvas_getter.search_index` for types and search.
+- Provides: the `AiConnector` class and a `canvas-getter-mcp` console entry point.
 - Changes `models.py`: none.

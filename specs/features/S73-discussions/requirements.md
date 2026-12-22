@@ -40,4 +40,5 @@ replies and threading, so that my archive holds the whole conversation, not just
 ## Out of scope (noted, not built here)
 
 - Export anonymisation of classmates' replies: issue #74.
-- Posting, rating or marking entries read: BARD is read-only, so none of those are ever called.
+- Posting, rating or marking entries read: Canvas Getter is read-only, so none of those are ever
+  called.

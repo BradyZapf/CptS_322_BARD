@@ -2,7 +2,7 @@
 
 **Covers:** FR-01, FR-09, FR-10
 
-**User story.** As a student, I want BARD to tell me plainly when something goes wrong and to leave nothing behind when I erase it, so that I can trust it with my Canvas account.
+**User story.** As a student, I want Canvas Getter to tell me plainly when something goes wrong and to leave nothing behind when I erase it, so that I can trust it with my Canvas account.
 
 **Gherkin:** `features/connecting_a_canvas_account.feature`, `features/erasing_everything.feature`
 
@@ -43,10 +43,20 @@ The existing FR-09 behaviour spec describes the connector, not this file.
 ### Acceptance criteria
 
 - After a sync, `README-for-AI.md` exists at the archive root
-- It explains how files are laid out and named, what each of the five file statuses means, and to use `bard search`
+- It explains how files are laid out and named, what each of the five file statuses means, and to use `canvas-getter search`
 - It contains no token and no coursework text, and a test checks for both against the fake data
 - It also explains the `modules/` folder and how each module entry names its item by id, first-seen times, the `(earlier <date>)` copies of re-uploaded files, and the coverage report (blocked is normal; a blocked Files tab does not mean the course has no files)
+- The `(earlier <date>)` copies are explained as "if you see one": the re-upload work that makes them is not in `main` yet (S2-C plan), so the guide does not promise them
+- It says the coverage report is shown after a sync but not saved in the archive, so an AI reading the folder cannot see it; it names every coverage state, says OCR text may contain mistakes (`OCR_HEADER`), and that a `saved` PDF can be partly read
+- It says where the install steps are (the project URL, one constant) and that an MCP app needs the full path to `canvas-getter-mcp` when it is installed in a virtual environment
 - The status names match `FileStatus` exactly, and a test fails if `FileStatus` gains a status the guide does not explain
+- It is for the user's own AI tool, not for agents working on this repo (that is `AGENTS.md`)
+- It says what the tool is and how the archive got there: synced read-only from the user's own Canvas, text copies of readable files, OCR when turned on, the search index and search by meaning
+- It explains how to connect an AI app with the `canvas-getter-mcp` connector, and names every tool the connector serves (a test fails if the connector gains a tool the guide does not name)
+- It says plainly what is shared: the app only sends network requests to the user's own Canvas (and model downloads the user asks for), and anything an AI reads is sent to that AI's provider
+- It says how a student sets the tool up themselves: connect, setup, sync, schedule, the web page
+- The sync rewrites it only when its text changed; a failure to write it is reported and does not undo the sync
+- The product and command names come from one constant each, so renaming the product is a one-line change
 
 ## S2-16 A test harness: one fake Canvas for every test
 
@@ -54,7 +64,7 @@ Today tests fake Canvas two ways: `FakeConnection` replaces `CanvasConnection` (
 
 ### Acceptance criteria
 
-- `tests/fakes.py` has one `FakeCanvas`: a test describes courses in code (tabs, modules, pages, files, assignments, submissions) and BARD talks to it through the real `CanvasConnection`
+- `tests/fakes.py` has one `FakeCanvas`: a test describes courses in code (tabs, modules, pages, files, assignments, submissions) and Canvas Getter talks to it through the real `CanvasConnection`
 - It can simulate: a blocked tab, modules, a file that changes between two syncs, a text PDF, a scanned PDF, a password-locked PDF, a Word file, a submission with a file, and the errors 403, 404, 429, 500 and unreachable
 - Each of these has a short test showing the harness does what it says
 - Moving the existing tests (S1-02a, S2-02 and others) onto the harness is a follow-up backlog item, not part of this sprint
@@ -67,10 +77,10 @@ The tests go in `code/backend/tests/test_s1_01_connect.py`.
 
 ### Acceptance criteria
 
-- `bard connect` with a saved token does not ask for anything, makes no call to Canvas, and prints "Already connected to" and the saved Canvas address, then how to put in a new token (`bard connect --replace`) and how to remove the token and keep the archive (`bard disconnect`)
-- `bard connect --replace` asks for the address and the new token, checks the new token with Canvas, and only then saves it; if Canvas rejects the new token, the old one stays saved
-- `bard disconnect` removes the saved token file and nothing else, and says the archive was not changed and that the token should also be revoked in Canvas; with no saved token it says it is not connected
-- When Canvas rejects a saved token (401) in any command that calls Canvas, the message says the token expired or was removed and gives the one command to put in a new one (`bard connect --replace`); files already saved stay and nothing else is changed
+- `canvas-getter connect` with a saved token does not ask for anything, makes no call to Canvas, and prints "Already connected to" and the saved Canvas address, then how to put in a new token (`canvas-getter connect --replace`) and how to remove the token and keep the archive (`canvas-getter disconnect`)
+- `canvas-getter connect --replace` asks for the address and the new token, checks the new token with Canvas, and only then saves it; if Canvas rejects the new token, the old one stays saved
+- `canvas-getter disconnect` removes the saved token file and nothing else, and says the archive was not changed and that the token should also be revoked in Canvas; with no saved token it says it is not connected
+- When Canvas rejects a saved token (401) in any command that calls Canvas, the message says the token expired or was removed and gives the one command to put in a new one (`canvas-getter connect --replace`); files already saved stay and nothing else is changed
 - No message shows the token
 - `erase` still removes the archive and the token, as before
 - Tests cover already connected, replace with a good token, replace with a rejected token, disconnect with and without a saved token, and a rejected saved token during `sync`

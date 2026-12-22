@@ -14,11 +14,11 @@ import shutil
 from pathlib import Path
 
 import pytest
-from bard_web.server import WebServer
 
-from bard import cli, schedule
-from bard.cli import REVOKE_HINT
-from bard.user import User
+from canvas_getter import cli, schedule
+from canvas_getter.cli import REVOKE_HINT
+from canvas_getter.user import User
+from canvas_getter.web.server import WebServer
 from fakes import TOKEN, UNREACHABLE, URL, FakeCanvas, text_pdf
 
 WAIT = 30
@@ -35,7 +35,7 @@ def lock_home(tmp_path, monkeypatch):
 
 @pytest.fixture
 def user(tmp_path) -> User:
-    return User(tmp_path / "BARD", tmp_path / "cfg" / "config.json")
+    return User(tmp_path / "Canvas Getter", tmp_path / "cfg" / "config.json")
 
 
 def _server(user: User | None, host: str = "127.0.0.1"):
@@ -72,7 +72,7 @@ def test_the_connect_page_explains_the_three_steps_and_links_to_canvas_token_pag
     assert "Get my access key" in page and 'target="_blank"' in page and 'rel="noopener noreferrer"' in page
     assert "Approved Integrations" in page and "New Access Token" in page
     assert 'type="password"' in page  # the token is not shown while it is typed
-    assert "python -m bard" not in page
+    assert "python -m canvas_getter" not in page
 
 
 def test_connecting_with_a_good_token_saves_it_and_shows_who_is_connected(user):
@@ -153,7 +153,7 @@ def test_a_failed_replace_keeps_the_old_token(user):
 
 
 def test_the_page_says_the_same_as_the_cli(user, monkeypatch, capsys):
-    # One function for both: the page shows the lines `bard connect` prints.
+    # One function for both: the page shows the lines `canvas-getter connect` prints.
     with FakeCanvas():
         server, client = _server(user)
         page = _connect(server, client, token=NEW_TOKEN).data.decode()
@@ -185,7 +185,7 @@ def test_the_token_is_never_logged(user, caplog):
 
 
 def test_the_connect_script_builds_only_web_links_and_writes_no_html():
-    js = (Path(__file__).resolve().parents[2] / "frontend" / "src" / "bard_web" / "static" / "js"
+    js = (Path(__file__).resolve().parents[2] / "backend" / "src" / "canvas_getter" / "web" / "static" / "js"
           / "connect.js").read_text(encoding="utf-8")
     assert "'https:'" in js and "innerHTML" not in js and "eval(" not in js
 
@@ -270,7 +270,7 @@ def test_erase_with_yes_removes_the_archive_and_the_token_and_reminds_to_revoke(
 
 
 def test_erase_refuses_an_unsafe_folder_and_removes_nothing(user, monkeypatch):
-    # The same refusal as `bard erase` (S2-14): a BARD_HOME that is the home folder, a drive or
+    # The same refusal as `canvas-getter erase` (S2-14): a CANVAS_GETTER_HOME that is the home folder, a drive or
     # a link is never erased, not even the token. The reason is faked so it runs on every OS.
     _archive(user)
     user.config_file.parent.mkdir()

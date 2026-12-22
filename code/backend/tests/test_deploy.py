@@ -1,19 +1,19 @@
 """Deploying the web page as a public demo (Docker + Railway, course assignment).
 
 Local runs must behave exactly as before (127.0.0.1, random secret). The container passes
-BARD_WEB_HOST, PORT and BARD_WEB_SECRET, and shows only the made-up demo archive.
+CANVAS_GETTER_WEB_HOST, PORT and CANVAS_GETTER_WEB_SECRET, and shows only the made-up demo archive.
 """
 
 import importlib.util
 from pathlib import Path
 
 import pytest
-from bard_web import __main__ as web_main
-from bard_web.__main__ import SettingsError, settings_from_env
-from bard_web.server import WebServer
 
-from bard import ocr
-from bard.search_index import SearchIndex
+from canvas_getter import ocr
+from canvas_getter.search_index import SearchIndex
+from canvas_getter.web import __main__ as web_main
+from canvas_getter.web.__main__ import SettingsError, settings_from_env
+from canvas_getter.web.server import WebServer
 from fakes import FakeOcr
 
 ROOT = Path(__file__).resolve().parents[3]
@@ -43,7 +43,7 @@ def test_web_server_defaults_are_unchanged(tmp_path):
 
 
 def test_container_settings_are_read_from_the_environment():
-    env = {"BARD_WEB_HOST": "0.0.0.0", "PORT": "8080", "BARD_WEB_SECRET": SECRET}
+    env = {"CANVAS_GETTER_WEB_HOST": "0.0.0.0", "PORT": "8080", "CANVAS_GETTER_WEB_SECRET": SECRET}
     assert settings_from_env(env) == {"host": "0.0.0.0", "port": 8080, "secret": SECRET}
 
 
@@ -51,13 +51,13 @@ def test_container_settings_are_read_from_the_environment():
 
 
 def test_listening_on_the_network_without_a_fixed_secret_is_refused():
-    with pytest.raises(SettingsError, match="BARD_WEB_SECRET must be set"):
-        settings_from_env({"BARD_WEB_HOST": "0.0.0.0"})
+    with pytest.raises(SettingsError, match="CANVAS_GETTER_WEB_SECRET must be set"):
+        settings_from_env({"CANVAS_GETTER_WEB_HOST": "0.0.0.0"})
 
 
 def test_a_short_secret_is_refused():
     with pytest.raises(SettingsError, match="at least 32 characters"):
-        settings_from_env({"BARD_WEB_SECRET": "short"})
+        settings_from_env({"CANVAS_GETTER_WEB_SECRET": "short"})
 
 
 @pytest.mark.parametrize("port", ["abc", "0", "70000", "-1", ""])
@@ -67,15 +67,15 @@ def test_a_bad_port_is_refused(port):
 
 
 def test_main_stops_with_a_message_on_bad_settings(monkeypatch, capsys):
-    monkeypatch.setenv("BARD_WEB_HOST", "0.0.0.0")
-    monkeypatch.delenv("BARD_WEB_SECRET", raising=False)
+    monkeypatch.setenv("CANVAS_GETTER_WEB_HOST", "0.0.0.0")
+    monkeypatch.delenv("CANVAS_GETTER_WEB_SECRET", raising=False)
     assert web_main.main() == 2
-    assert "BARD_WEB_SECRET must be set" in capsys.readouterr().err
+    assert "CANVAS_GETTER_WEB_SECRET must be set" in capsys.readouterr().err
 
 
 def test_main_does_not_print_a_fixed_secret(monkeypatch, capsys, tmp_path):
-    monkeypatch.setenv("BARD_WEB_HOST", "0.0.0.0")
-    monkeypatch.setenv("BARD_WEB_SECRET", SECRET)
+    monkeypatch.setenv("CANVAS_GETTER_WEB_HOST", "0.0.0.0")
+    monkeypatch.setenv("CANVAS_GETTER_WEB_SECRET", SECRET)
     monkeypatch.setenv("PORT", "8123")
     started = []
     monkeypatch.setattr(WebServer, "run", lambda self: started.append((self.host, self.port)))
@@ -143,7 +143,7 @@ def test_the_demo_scan_is_drawn_with_no_text_layer():
 
 
 def test_demo_builder_refuses_a_folder_that_already_has_data(tmp_path):
-    archive = tmp_path / "BARD"
+    archive = tmp_path / "Canvas Getter"
     (archive / "REAL-101").mkdir(parents=True)
     with pytest.raises(SystemExit, match="not empty"):
         load_demo_builder().build(archive)

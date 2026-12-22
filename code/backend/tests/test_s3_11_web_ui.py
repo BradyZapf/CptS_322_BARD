@@ -16,12 +16,12 @@ from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
 import pytest
-from bard_web import browse
-from bard_web.server import CONTENT_SECURITY_POLICY, WebServer
 
-from bard.models import SCANNED_REASON, CourseFile, Page
-from bard.search_index import SearchIndex
-from bard.user import User
+from canvas_getter.models import SCANNED_REASON, CourseFile, Page
+from canvas_getter.search_index import SearchIndex
+from canvas_getter.user import User
+from canvas_getter.web import browse
+from canvas_getter.web.server import CONTENT_SECURITY_POLICY, WebServer
 from fakes import FIRST_SEEN, FakeCanvas, scanned_pdf, text_pdf
 
 DUE = datetime(2030, 1, 15, 23, 59, tzinfo=timezone.utc)
@@ -149,9 +149,9 @@ def test_every_template_and_static_file_is_packaged():
     import tomllib
 
     root = Path(__file__).resolve().parents[3]
-    package_dir = root / "code" / "frontend" / "src" / "bard_web"
+    package_dir = root / "code" / "backend" / "src" / "canvas_getter" / "web"
     config = tomllib.loads((root / "pyproject.toml").read_text(encoding="utf-8"))
-    patterns = config["tool"]["setuptools"]["package-data"]["bard_web"]
+    patterns = config["tool"]["setuptools"]["package-data"]["canvas_getter.web"]
     packaged = {p for pattern in patterns for p in package_dir.glob(pattern)}
     on_disk = {p for folder in ("templates", "static") for p in (package_dir / folder).rglob("*")
                if p.is_file()}
@@ -256,7 +256,7 @@ def test_empty_archive_still_says_nothing_downloaded(archive):
     server, client = _client(archive)
     body = _get(server, client, "")
     assert "nothing downloaded yet" in body
-    assert "python -m bard sync" in body
+    assert "python -m canvas_getter sync" in body
 
 
 # ------------------------------------------------------------------ R3 course view
@@ -421,7 +421,7 @@ def test_an_assignment_shows_its_type_due_date_and_module_in_the_breadcrumb(sync
     body = _get(server, client, f"item/{path}")
     assert '<span class="tag">Assignment</span>' in body
     assert f"Due {_local(DUE)}" in body
-    assert "First saved by BARD" in body
+    assert "First saved by Canvas Getter" in body
     crumbs = re.search(r'aria-label="Breadcrumb">(.*?)</nav>', body, re.S).group(1)
     assert [re.sub(r"<[^>]+>", "", c).strip() for c in re.findall(r"<li>(.*?)</li>", crumbs, re.S)] \
         == ["Courses", "FAKE-101", "Week 1", "Homework 1"]
@@ -704,7 +704,7 @@ def test_after_the_warm_up_the_first_coverage_visit_reads_no_pdf(synced, pdf_rea
 
 
 def test_run_starts_the_warm_up_in_the_background(synced, monkeypatch):
-    import bard_web.server as server_module
+    import canvas_getter.web.server as server_module
 
     started: list[Path] = []
     monkeypatch.setattr(server_module, "start_warm_up", started.append)

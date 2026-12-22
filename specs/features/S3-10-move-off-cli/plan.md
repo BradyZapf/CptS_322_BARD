@@ -9,21 +9,21 @@ every later action reuses. No new dependency, no Canvas write, no change to what
 
 ## Files
 
-- `code/backend/src/bard/cli.py`: move the sync-and-report steps of `start_sync` into
+- `code/backend/src/canvas_getter/cli.py`: move the sync-and-report steps of `start_sync` into
   `run_sync(user, progress, term) -> SyncOutcome`, which `start_sync` now calls. What the CLI
   prints is unchanged.
-- `code/frontend/src/bard_web/sync_job.py` (new): `SyncJob`, one background sync at a time,
+- `code/backend/src/canvas_getter/web/sync_job.py` (new): `SyncJob`, one background sync at a time,
   holding the scheduler lock, keeping progress lines and the outcome.
-- `code/frontend/src/bard_web/server.py`: the action rules in `_check_secret` (POST only to
+- `code/backend/src/canvas_getter/web/server.py`: the action rules in `_check_secret` (POST only to
   action routes, CSRF token, Origin), `WebServer(user=...)`, the Sync page, the start route and
   the status route, and a Sync link in the header.
-- `code/frontend/src/bard_web/__main__.py`: give the page the `User` only when it listens on
+- `code/backend/src/canvas_getter/web/__main__.py`: give the page the `User` only when it listens on
   127.0.0.1.
-- `code/frontend/src/bard_web/templates/sync.html`, `static/js/sync.js` (new),
+- `code/backend/src/canvas_getter/web/templates/sync.html`, `static/js/sync.js` (new),
   `static/css/style.css` (a few sync styles).
 - `code/backend/tests/test_s3_10_move_off_cli.py` (new).
 - `code/backend/tests/test_s2_09_web_security.py`: AC-6 updated on purpose, one new test.
-- `features/using_bard_without_a_terminal.feature` (new, the issue's Gherkin as written),
+- `features/using_canvas_getter_without_a_terminal.feature` (new, the issue's Gherkin as written),
   `docs/TraceabilityMatrix.md` (one row), `specs/features/S3-10-move-off-cli/`.
 
 ## #132 fixes: everything is expected (R9)
@@ -47,9 +47,9 @@ every later action reuses. No new dependency, no Canvas write, no change to what
 
 ## #132: the rest of the walkthrough (R10)
 
-- `code/backend/src/bard/last_sync.py` (new): the record of how the last sync ended. `cli.py`:
-  `run_sync` writes it, an accepted key clears a rejection, `SyncOutcome.no_course_list` (`sync_job.py`
-  ends as failed on it). `user.py`: erase removes it.
+- `code/backend/src/canvas_getter/last_sync.py` (new): the record of how the last sync ended.
+  `cli.py`: `run_sync` writes it, an accepted key clears a rejection, `SyncOutcome.no_course_list`
+  (`sync_job.py` ends as failed on it). `user.py`: erase removes it.
 - `server.py`: `setting_up`, `sync_trouble`, `key_stopped` reads the record, the schedule times,
   the erase summary. Templates `base.html`, `setup_welcome.html`, `setup_settings.html`,
   `erase.html`. README.md. `deploy/demo_first_setup.py`: `only_the_demo_canvas`.
@@ -57,11 +57,11 @@ every later action reuses. No new dependency, no Canvas write, no change to what
 
 ## #132: choosing the folder (R11)
 
-- `code/backend/src/bard/archive_folder.py` (new): the saved choice, and the one check of what may
+- `code/backend/src/canvas_getter/archive_folder.py` (new): the saved choice, and the one check of what may
   be chosen. `user.py`: which folder is used, `folder_problem`, `choose_folder`, erase's extra
   checks, `secure_dir(strict=False)` for the archive. `cli.py`: `SyncOutcome.folder_problem`, and
   commands stop on it. `ai_connector.py`: the chosen folder. `sync.py`: one word (`strict=False`).
-- `code/frontend/src/bard_web/folder_dialog.py` (new): the computer's folder window.
+- `code/backend/src/canvas_getter/web/folder_dialog.py` (new): the computer's folder window.
   `server.py`: the Folder step; every route reads the folder in use now. `setup_job.py`,
   `sync_job.py`, `launcher.py`: follow a change. Template `setup_folder.html` (new); `base.html`,
   `setup.html`, `setup_welcome.html`, `setup_settings.html`, `setup_sync.html`.
@@ -88,16 +88,16 @@ every later action reuses. No new dependency, no Canvas write, no change to what
 
 Based on slice (c): it reuses the action rules, the CSRF token and `WebServer(user=...)`.
 
-- `code/backend/src/bard/cli.py`: move the body of `set_schedule` into
+- `code/backend/src/canvas_getter/cli.py`: move the body of `set_schedule` into
   `change_schedule(user, every) -> (worked, line)`, which `set_schedule` prints. What the CLI
   prints is unchanged; a damaged config when turning the schedule off now gives the "Could not
   change the sync schedule" line instead of a traceback (it also catches `ValueError`).
-- `code/frontend/src/bard_web/setup_job.py` (new): `SetupJob`, one background scan at a time
+- `code/backend/src/canvas_getter/web/setup_job.py` (new): `SetupJob`, one background scan at a time
   through `setup.available_courses` and `setup.scan_courses`, keeping each course as it is
   counted; `size_text` and `time_text` for the page.
-- `code/frontend/src/bard_web/server.py`: the Setup page, its three action routes (added to
+- `code/backend/src/canvas_getter/web/server.py`: the Setup page, its three action routes (added to
   `_ACTION_PATHS`), the status and running-total routes, and a Setup link in the header.
-- `code/frontend/src/bard_web/templates/setup.html`, `static/js/setup.js` (new),
+- `code/backend/src/canvas_getter/web/templates/setup.html`, `static/js/setup.js` (new),
   `templates/sync.html` (a link to Setup), `static/css/style.css` (a few setup styles).
 - `code/backend/tests/test_s3_10_web_setup.py` (new), `docs/TraceabilityMatrix.md` (the S3-10
   row names it).

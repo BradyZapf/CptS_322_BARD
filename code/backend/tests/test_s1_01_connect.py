@@ -14,9 +14,9 @@ from pathlib import Path
 import pytest
 import responses
 
-from bard import cli
-from bard.canvas_connection import CanvasConnection, TokenRejected
-from bard.user import User
+from canvas_getter import cli
+from canvas_getter.canvas_connection import CanvasConnection, TokenRejected
+from canvas_getter.user import User
 from fakes import TOKEN, UNREACHABLE, URL, FakeCanvas, canvas_json_user, text_pdf
 
 
@@ -24,7 +24,7 @@ from fakes import TOKEN, UNREACHABLE, URL, FakeCanvas, canvas_json_user, text_pd
 def test_accepted_token_is_saved(tmp_path):
     # Scenario: Connecting for the first time
     responses.get(f"{URL}/api/v1/users/self", json=canvas_json_user())
-    user = User(tmp_path / "BARD", tmp_path / "cfg" / "config.json")
+    user = User(tmp_path / "Canvas Getter", tmp_path / "cfg" / "config.json")
     assert user.connect_canvas(URL, TOKEN) is True
     assert user.config_file.exists()
     assert user.load_connection().canvas_url == URL
@@ -35,7 +35,7 @@ def test_rejected_token_is_not_saved(tmp_path):
     # Scenario: A token Canvas does not accept
     responses.get(f"{URL}/api/v1/users/self", status=401,
                   json={"errors": [{"message": "Invalid access token."}]})
-    user = User(tmp_path / "BARD", tmp_path / "cfg" / "config.json")
+    user = User(tmp_path / "Canvas Getter", tmp_path / "cfg" / "config.json")
     assert user.connect_canvas(URL, "wrong") is False
     assert not user.config_file.exists()
 
@@ -52,7 +52,7 @@ def test_verify_token_raises_on_401():
 def test_token_file_is_owner_only(tmp_path):
     # NFR-06
     responses.get(f"{URL}/api/v1/users/self", json=canvas_json_user())
-    user = User(tmp_path / "BARD", tmp_path / "cfg" / "config.json")
+    user = User(tmp_path / "Canvas Getter", tmp_path / "cfg" / "config.json")
     user.connect_canvas(URL, TOKEN)
     assert stat.S_IMODE(os.stat(user.config_file).st_mode) == 0o600
 
@@ -65,7 +65,7 @@ NEW_TOKEN = "fake-token-5678"
 def saved_user(tmp_path, monkeypatch, token=TOKEN):
     """A user who connected before: a saved token and an archive with one file in it.
     cli.main() uses this user instead of the real one in the home folder."""
-    user = User(tmp_path / "BARD", tmp_path / "cfg" / "config.json")
+    user = User(tmp_path / "Canvas Getter", tmp_path / "cfg" / "config.json")
     (user.storage_path / "FAKE-101").mkdir(parents=True)
     (user.storage_path / "FAKE-101" / "notes.md").write_text("my notes")
     user.config_file.parent.mkdir()
@@ -76,7 +76,7 @@ def saved_user(tmp_path, monkeypatch, token=TOKEN):
 
 def no_prompts(monkeypatch):
     def asked(prompt=""):
-        raise AssertionError(f"BARD asked: {prompt}")
+        raise AssertionError(f"Canvas Getter asked: {prompt}")
     monkeypatch.setattr("builtins.input", asked)
     monkeypatch.setattr(getpass, "getpass", asked)
 
@@ -100,8 +100,8 @@ def test_connect_with_a_saved_token_asks_nothing_and_does_not_call_canvas(tmp_pa
     out = capsys.readouterr().out
     assert fc.requests == []
     assert f"Already connected to {URL}" in out
-    assert "bard connect --replace" in out
-    assert "bard disconnect" in out
+    assert "canvas-getter connect --replace" in out
+    assert "canvas-getter disconnect" in out
     assert TOKEN not in out
 
 
@@ -155,7 +155,7 @@ def test_unreachable_canvas_says_so_and_does_not_say_rejected(tmp_path, monkeypa
 
 
 def test_unreachable_canvas_on_first_connect_saves_nothing(tmp_path, monkeypatch, capsys):
-    user = User(tmp_path / "BARD", tmp_path / "cfg" / "config.json")
+    user = User(tmp_path / "Canvas Getter", tmp_path / "cfg" / "config.json")
     monkeypatch.setattr(cli, "User", lambda: user)
     typed(monkeypatch, URL, TOKEN)
 
@@ -276,7 +276,7 @@ def test_disconnect_that_cannot_remove_the_token_says_so_and_changes_nothing(tmp
 
 
 def test_disconnect_on_the_user_reports_whether_there_was_a_token(tmp_path):
-    user = User(tmp_path / "BARD", tmp_path / "cfg" / "config.json")
+    user = User(tmp_path / "Canvas Getter", tmp_path / "cfg" / "config.json")
     assert user.disconnect() is False
     user.config_file.parent.mkdir()
     user.config_file.write_text("{}")
@@ -286,7 +286,7 @@ def test_disconnect_on_the_user_reports_whether_there_was_a_token(tmp_path):
 
 def assert_rejected_message(out, *tokens):
     assert "expired or was removed" in out
-    assert "bard connect --replace" in out
+    assert "canvas-getter connect --replace" in out
     assert "Traceback" not in out
     for token in tokens:
         assert token not in out
@@ -343,7 +343,7 @@ def test_a_saved_token_rejected_while_downloading_a_file_stops_the_sync_plainly(
 
 
 def first_connect(tmp_path, monkeypatch, url=URL, token=TOKEN) -> User:
-    user = User(tmp_path / "BARD", tmp_path / "cfg" / "config.json")
+    user = User(tmp_path / "Canvas Getter", tmp_path / "cfg" / "config.json")
     monkeypatch.setattr(cli, "User", lambda: user)
     typed(monkeypatch, url, token)
     return user
@@ -425,7 +425,7 @@ def test_connecting_saves_who_the_token_belongs_to_but_never_shows_the_token(tmp
 
 
 def test_replacing_the_token_keeps_the_saved_sync_choices(tmp_path, monkeypatch):
-    from bard.setup import SyncChoices
+    from canvas_getter.setup import SyncChoices
     user = saved_user(tmp_path, monkeypatch)
     user.save_choices(SyncChoices(courses=[1001], parts={"files"}, schedule="daily", ocr=True))
     with FakeCanvas(token=NEW_TOKEN):
@@ -435,7 +435,7 @@ def test_replacing_the_token_keeps_the_saved_sync_choices(tmp_path, monkeypatch)
 
 
 def test_not_connected_has_no_account_to_show(tmp_path):
-    user = User(tmp_path / "BARD", tmp_path / "cfg" / "config.json")
+    user = User(tmp_path / "Canvas Getter", tmp_path / "cfg" / "config.json")
     assert user.connected_as() is None
     user.config_file.parent.mkdir()
     user.config_file.write_text("{damaged")

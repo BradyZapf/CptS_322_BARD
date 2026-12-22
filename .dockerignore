@@ -6,9 +6,12 @@
 .venv
 venv
 env
+Canvas Getter/
 BARD/
 *.db
 config.json
+.canvas-getter
+.canvas-getter-models
 .bard
 code/backend/tests
 docs

@@ -12,4 +12,4 @@
 - `search()` returns passages, best first, each naming its course and title
 - A search with no match returns an empty list, never unrelated passages
 - A search over the test archive takes under one second
-- `python -m bard search "late policy"` works after a sync
+- `python -m canvas_getter search "late policy"` works after a sync

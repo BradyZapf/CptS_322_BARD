@@ -2,7 +2,7 @@
 
 **Covers:** FR-06, NFR-05
 
-**User story.** As a student, I want to open my courses in a browser on my own computer and search them there, so that I can see what BARD downloaded without typing commands.
+**User story.** As a student, I want to open my courses in a browser on my own computer and search them there, so that I can see what Canvas Getter downloaded without typing commands.
 
 **Gherkin:** `features/searching_in_plain_language.feature`. The page itself has no behaviour spec yet.
 

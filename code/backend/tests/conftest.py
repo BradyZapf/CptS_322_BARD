@@ -27,7 +27,7 @@ ALLOWED_SKIP_REASONS = (
     "this OS account cannot make symbolic links",
     "checks the Windows branch",  # #59: the Windows-only test is skipped on Linux and macOS
     # S3-12: OCR is an optional install (torch and a 1.7 GB model), so a teammate's computer
-    # without it may skip these. CI installs it on every OS, and BARD_REQUIRE_OCR=1 there turns
+    # without it may skip these. CI installs it on every OS, and CANVAS_GETTER_REQUIRE_OCR=1 there turns
     # a missing model into a failure, so CI never skips them.
     "real OCR model: not installed on this computer",
     "needs the [ocr] extra",
@@ -86,18 +86,18 @@ def pytest_sessionfinish(session, exitstatus):
 
 @pytest.fixture(autouse=True)
 def no_real_ocr(monkeypatch):
-    """S3-12. `bard sync` asks bard.ocr.find_engine() what OCR this computer has. Every test
+    """S3-12. `canvas-getter sync` asks canvas_getter.ocr.find_engine() what OCR this computer has. Every test
     sees "none", so a test never depends on whether that machine has the OCR model
     downloaded. The OCR tests pass a fake engine, or call the real find_engine on purpose."""
-    from bard import ocr
+    from canvas_getter import ocr
 
     monkeypatch.setattr(ocr, "find_engine", lambda: ocr.MissingOcr())
 
 
 @pytest.fixture
 def archive(tmp_path):
-    """An empty archive folder for one test, owner-only like a real ~/BARD (#59)."""
-    d = tmp_path / "BARD"
+    """An empty archive folder for one test, owner-only like a real ~/Canvas Getter (#59)."""
+    d = tmp_path / "Canvas Getter"
     d.mkdir()
     if os.name == "posix":
         os.chmod(d, 0o700)
@@ -115,10 +115,10 @@ def _empty_model_dir(tmp_path_factory):
 
 @pytest.fixture(autouse=True)
 def _hide_the_real_model(request, monkeypatch, _empty_model_dir):
-    from bard import semantic
+    from canvas_getter import semantic
 
     if request.node.get_closest_marker("real_model") is None:
-        monkeypatch.setenv("BARD_MODEL_DIR", str(_empty_model_dir))
+        monkeypatch.setenv("CANVAS_GETTER_MODEL_DIR", str(_empty_model_dir))
 
         # #132: the page downloads the model by itself once the user has connected, so any web
         # test that connects would reach the internet. Here the download always fails at once;

@@ -1,5 +1,21 @@
 # Contributing
 
+## The project's name
+The project was called BARD until December 2026. The code, commands and folders are now
+`canvas_getter`, `canvas-getter` and `Canvas Getter`, and all the names live in
+`code/backend/src/canvas_getter/names.py`.
+
+BARD is still there on purpose in a few places. Please leave these as they are:
+
+- `schedule.py` and its tests: they remove the automatic sync an old BARD install left behind.
+- `.gitignore` and `.dockerignore`: they keep old `BARD/` and `.bard/` folders, which hold
+  coursework and a Canvas token, out of the repository and the Docker image.
+- The GitHub repository (`CptS_322_BARD`) and the Docker image (`bard-demo`): only their owner can
+  rename them.
+- A few sentences that explain the old name, in the README and the Railway instructions, and the
+  test that a folder called `BARD` can still be chosen in setup.
+- Old issues, sprint reports and meeting notes: they are history.
+
 ## Branching
 - `main` is always deployable/stable.
 - Create feature branches off `main`: `feature/<short-description>`, `fix/<short-description>`.
@@ -17,7 +33,7 @@
 - Add a body if the change needs more explanation than the subject allows.
 
 ## Code Style
-- Follow the linting/formatting configuration in `code/backend/` and `code/frontend/`.
+- Follow the linting/formatting configuration in `pyproject.toml` (`ruff check .`).
 - Run tests locally before pushing.
 - Document non-obvious decisions with comments; avoid restating what the code already says.
 

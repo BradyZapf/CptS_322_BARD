@@ -1,8 +1,8 @@
 """S3-10 Move off the CLI, slice (c): sync from the web page (NFR-05, FR-02, FR-04).
 Spec: specs/features/S3-10-move-off-cli/
-Gherkin: features/using_bard_without_a_terminal.feature (scenario "Sync from the page")
+Gherkin: features/using_canvas_getter_without_a_terminal.feature (scenario "Sync from the page")
 
-The syncs here are real: the web page runs bard.cli.run_sync against the hand-written FakeCanvas.
+The syncs here are real: the web page runs canvas_getter.cli.run_sync against the hand-written FakeCanvas.
 Tests check what the page shows and what it refuses, not only status codes.
 """
 
@@ -14,14 +14,14 @@ import threading
 from pathlib import Path
 
 import pytest
-from bard_web import __main__ as web_main
-from bard_web import setup_job, sync_job
-from bard_web.server import WebServer
-from bard_web.sync_job import SyncJob
 
-from bard import schedule
-from bard.cli import SyncOutcome
-from bard.user import User
+from canvas_getter import schedule
+from canvas_getter.cli import SyncOutcome
+from canvas_getter.user import User
+from canvas_getter.web import __main__ as web_main
+from canvas_getter.web import setup_job, sync_job
+from canvas_getter.web.server import WebServer
+from canvas_getter.web.sync_job import SyncJob
 from fakes import TOKEN, URL, FakeCanvas
 
 WAIT = 30  # seconds; a fake sync takes well under one
@@ -29,7 +29,7 @@ WAIT = 30  # seconds; a fake sync takes well under one
 
 @pytest.fixture(autouse=True)
 def lock_home(tmp_path, monkeypatch):
-    """The scheduler's lock lives under a throwaway home, never the real ~/.bard."""
+    """The scheduler's lock lives under a throwaway home, never the real ~/.canvas-getter."""
     home = tmp_path / "home"
     home.mkdir()
     monkeypatch.setattr(schedule, "home_dir", lambda: home)
@@ -38,7 +38,7 @@ def lock_home(tmp_path, monkeypatch):
 
 @pytest.fixture
 def user(tmp_path) -> User:
-    return User(tmp_path / "BARD", tmp_path / "cfg" / "config.json")
+    return User(tmp_path / "Canvas Getter", tmp_path / "cfg" / "config.json")
 
 
 def _server(user: User | None, host: str = "127.0.0.1") -> tuple[WebServer, object]:
@@ -145,7 +145,7 @@ def test_a_progress_line_with_markup_is_shown_as_text(user):
 
 
 def test_the_script_writes_text_never_html():
-    js = (Path(__file__).resolve().parents[2] / "frontend" / "src" / "bard_web" / "static"
+    js = (Path(__file__).resolve().parents[2] / "backend" / "src" / "canvas_getter" / "web" / "static"
           / "js" / "sync.js").read_text(encoding="utf-8")
     assert "textContent" in js
     assert "innerHTML" not in js and "insertAdjacentHTML" not in js and "eval(" not in js
@@ -179,7 +179,7 @@ def test_a_rejected_token_says_how_to_replace_it_and_never_shows_it(user):
     assert snapshot["state"] == "failed"
     # #132: the page's own fix (the Connect page), not the CLI command
     assert snapshot["message"].startswith(setup_job.TOKEN_REJECTED)
-    assert "bard connect" not in snapshot["message"]
+    assert "canvas-getter connect" not in snapshot["message"]
     page = client.get(f"/{server.secret}/sync")
     assert bad not in json.dumps(snapshot) and bad.encode() not in page.data
 
@@ -224,7 +224,7 @@ def test_the_lock_is_held_during_the_sync_and_released_after(user, lock_home):
     _press_sync(server, client)
     assert server.sync_job.wait(WAIT)
     assert seen == [None]  # a scheduled run could not have started meanwhile
-    assert not (lock_home / ".bard" / "sync.lock").exists()
+    assert not (lock_home / ".canvas-getter" / "sync.lock").exists()
 
 
 def test_a_crash_ends_the_job_releases_the_lock_and_says_so(user, lock_home):
@@ -329,12 +329,12 @@ def test_the_header_links_to_the_sync_page(user):
     assert f'<a href="/{server.secret}/sync">Sync</a>' in page
 
 
-# ------------------------------------------------------------------ R4 wiring in bard-web
+# ------------------------------------------------------------------ R4 wiring in canvas-getter-web
 
 
 def _run_main(monkeypatch, env: dict[str, str]) -> WebServer:
     started: list[WebServer] = []
-    for name in ("BARD_WEB_HOST", "PORT", "BARD_WEB_SECRET"):
+    for name in ("CANVAS_GETTER_WEB_HOST", "PORT", "CANVAS_GETTER_WEB_SECRET"):
         monkeypatch.delenv(name, raising=False)
     for name, value in env.items():
         monkeypatch.setenv(name, value)
@@ -343,15 +343,15 @@ def _run_main(monkeypatch, env: dict[str, str]) -> WebServer:
     return started[0]
 
 
-def test_bard_web_on_this_computer_can_sync(monkeypatch, tmp_path):
-    monkeypatch.setenv("BARD_HOME", str(tmp_path / "BARD"))
+def test_canvas_getter_web_on_this_computer_can_sync(monkeypatch, tmp_path):
+    monkeypatch.setenv("CANVAS_GETTER_HOME", str(tmp_path / "Canvas Getter"))
     server = _run_main(monkeypatch, {})
     assert server.sync_job is not None
 
 
 def test_the_public_demo_cannot_sync(monkeypatch, tmp_path):
-    monkeypatch.setenv("BARD_HOME", str(tmp_path / "BARD"))
-    server = _run_main(monkeypatch, {"BARD_WEB_HOST": "0.0.0.0", "BARD_WEB_SECRET": "d" * 40})
+    monkeypatch.setenv("CANVAS_GETTER_HOME", str(tmp_path / "Canvas Getter"))
+    server = _run_main(monkeypatch, {"CANVAS_GETTER_WEB_HOST": "0.0.0.0", "CANVAS_GETTER_WEB_SECRET": "d" * 40})
     assert server.sync_job is None
 
 

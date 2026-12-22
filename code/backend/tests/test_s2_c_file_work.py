@@ -11,8 +11,8 @@ from pathlib import Path
 
 import pytest
 
-from bard.models import CourseFile, FileStatus
-from bard.search_index import SearchIndex
+from canvas_getter.models import CourseFile, FileStatus
+from canvas_getter.search_index import SearchIndex
 from fakes import FakeCanvas, locked_pdf, scanned_pdf, text_pdf, word_file
 
 

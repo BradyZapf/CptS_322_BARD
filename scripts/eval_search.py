@@ -6,10 +6,10 @@ queries and the exact-term queries, how many "should find nothing" queries got r
 the similarity scores that min_similarity must sit between.
 
 Run from the repo root:
-    python scripts/eval_search.py           the real model (after bard semantic download)
+    python scripts/eval_search.py           the real model (after canvas-getter semantic download)
     python scripts/eval_search.py --fake    the hand-written FakeEmbedder the tests use
 
-Nothing leaves the computer: the model runs locally, and the index is a temporary file.
+No network call: the model runs locally, and the index is a temporary file.
 """
 
 from __future__ import annotations
@@ -23,7 +23,7 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path[:0] = [str(ROOT / "code" / "backend" / "src"), str(ROOT / "code" / "backend" / "tests")]
 
 import search_eval_set as evalset  # noqa: E402
-from bard.semantic import load_embedder  # noqa: E402
+from canvas_getter.semantic import load_embedder  # noqa: E402
 
 
 def main(argv: list[str] | None = None) -> int:

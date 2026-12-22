@@ -1,7 +1,7 @@
 # Behaviour spec. If the behaviour should change, change the requirement first (as a team),
 # then this file.
 #
-# The team chose a read-only stdio MCP connector (issue #75): the user's own AI app starts BARD
+# The team chose a read-only stdio MCP connector (issue #75): the user's own AI app starts Canvas Getter
 # itself and talks to it over a pipe, so there is no network port and no access token on this
 # path. These scenarios describe that connector. They replace the earlier HTTP+token wording,
 # which the previous note asked the team to reword before anyone built FR-09.

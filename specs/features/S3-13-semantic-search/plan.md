@@ -1,27 +1,27 @@
 # S3-13 Semantic search: search by meaning: plan
 
-All paths are under `code/backend/` unless they start with `code/frontend/`, `docs/`, `specs/`,
+All paths are under `code/backend/` unless they start with `docs/`, `specs/`,
 `features/`, `scripts/` or `.github/`.
 
 ## Files
 
 | File | Change |
 |---|---|
-| `src/bard/semantic.py` (new) | passages (`split_text`, `split_item`, `Chunk`), the `Embedder` protocol, `FastEmbedder`, `load_embedder()` (never downloads), `download_model()`, `VectorIndex` (`update`, `search`) |
-| `src/bard/search_index.py` | `search(query, limit, mode)`: `hybrid` / `exact` / `meaning`, reciprocal rank fusion, exact phrase first, `meaning_off_reason()`. The keyword search is unchanged (`_keyword`) |
-| `src/bard/models.py` | `Passage.match` and `Passage.key`, both with defaults (allowed, AGENTS.md section 3) |
-| `src/bard/sync.py` | one new last step, `_update_meaning_index()`, after the courses loop; `embedder` parameter for tests |
-| `src/bard/sync_report.py` | `meaning_note`, printed as the summary's last line |
-| `src/bard/cli.py` | `bard search --exact / --meaning`, `bard semantic download / rebuild / status` |
-| `src/bard/ai_connector.py` | MCP `search` is hybrid, takes `exact`, returns `match`; `embedder` parameter for tests |
-| `code/frontend/src/bard_web/server.py` | "Exact words only" checkbox, match label, the off note; `embedder` parameter for tests |
+| `src/canvas_getter/semantic.py` (new) | passages (`split_text`, `split_item`, `Chunk`), the `Embedder` protocol, `FastEmbedder`, `load_embedder()` (never downloads), `download_model()`, `VectorIndex` (`update`, `search`) |
+| `src/canvas_getter/search_index.py` | `search(query, limit, mode)`: `hybrid` / `exact` / `meaning`, reciprocal rank fusion, exact phrase first, `meaning_off_reason()`. The keyword search is unchanged (`_keyword`) |
+| `src/canvas_getter/models.py` | `Passage.match` and `Passage.key`, both with defaults (allowed, AGENTS.md section 3) |
+| `src/canvas_getter/sync.py` | one new last step, `_update_meaning_index()`, after the courses loop; `embedder` parameter for tests |
+| `src/canvas_getter/sync_report.py` | `meaning_note`, printed as the summary's last line |
+| `src/canvas_getter/cli.py` | `canvas-getter search --exact / --meaning`, `canvas-getter semantic download / rebuild / status` |
+| `src/canvas_getter/ai_connector.py` | MCP `search` is hybrid, takes `exact`, returns `match`; `embedder` parameter for tests |
+| `src/canvas_getter/web/server.py` | "Exact words only" checkbox, match label, the off note; `embedder` parameter for tests |
 | `tests/test_s3_13_semantic_search.py` (new) | every check in `validation.md` |
 | `tests/fakes.py` | `FakeEmbedder`: hand-written concepts, counts what it embeds, can be told to fail |
 | `tests/search_eval_set.py` (new) | the evaluation archive and queries, and the metrics |
 | `tests/conftest.py` | every test but `real_model` ones sees an empty model folder |
 | `scripts/eval_search.py` (new) | prints recall@5 and MRR for keyword, meaning and hybrid |
 | `pyproject.toml` | `fastembed` (a main dependency since #132; was the `[semantic]` extra), `real_model` marker left out of a plain run |
-| `.github/workflows/ci.yml` | `semantic` job: install BARD, `bard semantic download`, `pytest -m real_model`, the script |
+| `.github/workflows/ci.yml` | `semantic` job: install Canvas Getter, `canvas-getter semantic download`, `pytest -m real_model`, the script |
 | `features/searching_by_meaning.feature` (new) | the behaviour, FR-11 |
 | `docs/TraceabilityMatrix.md`, `docs/Reports/02_Design.md`, `docs/Reports/03_TestPlan.md` | FR-11 row, design decision, TC-12 |
 | `specs/constitution/mission.md`, `roadmap.md`, `tech-stack.md` | rule 4 reading, out of the Icebox, the stack row |

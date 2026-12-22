@@ -1,0 +1,46 @@
+{% extends "base.html" %}
+{# #132 step 2: where the coursework goes. The box holds the folder's address; "Choose folder"
+   opens the computer's own folder window, which only fills in the box. Only "Use this folder"
+   saves, and it stays here saying what will happen; only Next moves on. #}
+{% block content %}
+<h1>Where should we save your coursework?</h1>
+{% include "_wizard.html" %}
+{% if folder_error %}<p class="status-reason" role="alert" id="folder-error">{{ folder_error }}{% if tip %} {{ tip }}{% endif %}</p>
+{% elif tip %}<p class="notice" role="status">{{ tip }}</p>
+{% elif window_note %}<p class="status-reason" role="status">{{ window_note }}</p>{% endif %}
+
+{% if locked %}
+<p>The <code>CANVAS_GETTER_HOME</code> setting on this computer decides the folder:
+<code class="folder-path">{{ storage }}</code>. Remove that setting to choose one here.</p>
+{% else %}
+{% if picked %}
+<div class="connected-box" role="status" id="folder-now">
+<p class="connected">&#10003; {% if saved %}Saved. {% endif %}Your coursework goes in <code class="folder-path">{{ storage }}</code>.</p>
+{% if course_count %}<p>It already has {{ course_count }} saved course{{ "" if course_count == 1 else "s" }}. Canvas Getter only downloads what is new.</p>{% endif %}
+<p><strong>Keep this folder where it is.</strong> If you move or rename it, Canvas Getter can't find your coursework.</p>
+{% if not private %}<p>This drive cannot limit who reads the folder: anyone who uses the drive can open your coursework.</p>{% endif %}
+{% if saved and connected %}<p class="muted">If you use an AI tool with Canvas Getter, restart that tool so it reads this folder.</p>{% endif %}
+</div>
+{% elif not missing %}
+<p>Canvas Getter needs one folder of its own. Keep the one below, or choose another place, like a
+different drive. If you already have a Canvas Getter folder, choose that one and nothing downloads again.</p>
+{% endif %}
+
+<form id="folder-form" method="post" action="{{ base }}/setup/folder">
+  <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+  {% if picked or missing or course_count %}<h2>{% if missing %}Choose where it is now{% else %}Use a different folder{% endif %}</h2>
+  {% if not missing %}<p class="muted">This only changes which folder Canvas Getter uses. It does not move your files.</p>{% endif %}{% endif %}
+  <p><label for="folder">Folder</label><br>
+    <input id="folder" name="folder" type="text" autocomplete="off" spellcheck="false" required size="50" value="{{ text }}">
+    <button type="submit" form="folder-window" class="secondary">Choose folder&hellip;</button></p>
+  {% if free %}<p class="muted">{{ free }} free there now.</p>{% endif %}
+  <p><button type="submit" class="{{ 'secondary' if picked else 'primary' }}">Use this folder</button></p>
+</form>
+<form id="folder-window" method="post" action="{{ base }}/setup/folder/choose">
+  <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+</form>
+{% if not picked and not missing %}<p class="muted">Keep the folder where it is afterwards. If you move or rename it, Canvas Getter can't find your coursework.</p>{% endif %}
+{% endif %}
+<p class="wizard-next"><a href="{{ base }}/setup/welcome">Back</a>
+{% if locked or picked or (course_count and not missing) %}<a class="button-link" href="{{ base }}/setup/connect">Next: connect to Canvas</a>{% endif %}</p>
+{% endblock %}

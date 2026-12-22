@@ -19,14 +19,14 @@ import threading
 from pathlib import Path
 
 import pytest
-from bard_web import folder_dialog, launcher
-from bard_web.server import WebServer
-from bard_web.setup_job import SCAN_FILE
 
-from bard import ai_connector, archive_folder, cli, last_sync, schedule
-from bard import user as user_module
-from bard.search_index import SearchIndex
-from bard.user import User
+from canvas_getter import ai_connector, archive_folder, cli, last_sync, schedule
+from canvas_getter import user as user_module
+from canvas_getter.search_index import SearchIndex
+from canvas_getter.user import User
+from canvas_getter.web import folder_dialog, launcher
+from canvas_getter.web.server import WebServer
+from canvas_getter.web.setup_job import SCAN_FILE
 from fakes import TOKEN, URL, FakeCanvas, text_pdf
 
 WAIT = 30
@@ -40,8 +40,8 @@ def home(tmp_path, monkeypatch) -> Path:
     home.mkdir()
     monkeypatch.setenv("HOME", str(home))
     monkeypatch.setenv("USERPROFILE", str(home))
-    monkeypatch.delenv("BARD_HOME", raising=False)
-    monkeypatch.setattr(user_module, "DEFAULT_HOME", home / "BARD")
+    monkeypatch.delenv("CANVAS_GETTER_HOME", raising=False)
+    monkeypatch.setattr(user_module, "DEFAULT_HOME", home / "Canvas Getter")
     monkeypatch.setattr(schedule, "home_dir", lambda: home)
     return home
 
@@ -86,7 +86,7 @@ def _get(server, client, path: str) -> str:
 # ------------------------------------------------------------------ which folders may be used
 
 
-def test_a_new_an_empty_and_a_bard_folder_can_be_used(home, config):
+def test_a_new_an_empty_and_a_canvas_getter_folder_can_be_used(home, config):
     (home / "empty").mkdir()
     (home / "empty" / ".DS_Store").write_text("")  # the computer's own file, not the user's
     _make_archive(home / "old")
@@ -106,10 +106,10 @@ def test_a_folder_with_other_files_is_refused_and_one_inside_it_offered(home, co
     (home / "School" / "essay.docx").write_text("mine")
     checked = archive_folder.check(str(home / "School"), config)
     assert "other files" in checked.problem
-    assert checked.suggestion == (home / "School" / "BARD").resolve()
+    assert checked.suggestion == (home / "School" / "Canvas Getter").resolve()
 
 
-def test_another_programs_index_db_does_not_make_it_a_bard_folder(home, config):
+def test_another_programs_index_db_does_not_make_it_a_canvas_getter_folder(home, config):
     other = home / "other"
     other.mkdir()
     db = sqlite3.connect(other / "index.db")
@@ -121,7 +121,7 @@ def test_another_programs_index_db_does_not_make_it_a_bard_folder(home, config):
     assert "other files" in archive_folder.check(str(other), config).problem
 
 
-def test_an_archive_from_the_first_version_is_still_a_bard_folder(home, config):
+def test_an_archive_from_the_first_version_is_still_a_canvas_getter_folder(home, config):
     # its index.db had only the search table
     (home / "old" / "FAKE-101").mkdir(parents=True)
     db = sqlite3.connect(home / "old" / "index.db")
@@ -131,7 +131,14 @@ def test_an_archive_from_the_first_version_is_still_a_bard_folder(home, config):
     assert archive_folder.check(str(home / "old"), config).kind == archive_folder.ARCHIVE
 
 
-def test_a_first_sync_cut_off_at_its_first_file_leaves_a_bard_folder(home, config, monkeypatch):
+def test_a_folder_from_when_the_program_was_called_bard_is_still_accepted(home, config):
+    # #76: the default folder was ~/BARD. Choosing it brings the coursework back.
+    server, client = _server(_picked(config, _make_archive(home / "BARD")))
+    assert "It already has 1 saved course." in _get(server, client, "setup/folder")
+    assert "FAKE-101" in _get(server, client, "")
+
+
+def test_a_first_sync_cut_off_at_its_first_file_leaves_a_canvas_getter_folder(home, config, monkeypatch):
     # or neither Erase nor the Folder step would know the folder again
     user = _picked(config, home / "Mine")
 
@@ -155,7 +162,7 @@ def test_an_empty_shared_folder_is_still_refused(home, config, name):
     # empty today, full of the user's own files on the day they erase
     (home / name).mkdir(parents=True)
     checked = archive_folder.check(str(home / name), config)
-    assert checked.problem and checked.suggestion == (home / name / "BARD").resolve()
+    assert checked.problem and checked.suggestion == (home / name / "Canvas Getter").resolve()
 
 
 def test_home_the_folders_around_it_a_drive_and_the_settings_are_refused(home, config):
@@ -170,12 +177,12 @@ def test_a_mounted_drive_itself_is_refused(home, config, monkeypatch):
     monkeypatch.setattr(archive_folder.os.path, "ismount", lambda p: Path(p) == drive.resolve())
     checked = archive_folder.check(str(drive), config)
     assert "whole drive" in checked.problem
-    assert checked.suggestion == (drive / "BARD").resolve()
+    assert checked.suggestion == (drive / "Canvas Getter").resolve()
 
 
 def test_a_folder_inside_an_archive_is_refused(home, config):
     _make_archive(home / "old")
-    assert "inside a BARD folder" in archive_folder.check(str(home / "old" / "FAKE-101"), config).problem
+    assert "inside a Canvas Getter folder" in archive_folder.check(str(home / "old" / "FAKE-101"), config).problem
 
 
 @pytest.mark.parametrize("text", ["", "   ", "just-a-name", "bad\0name"])
@@ -217,10 +224,10 @@ def test_the_choice_is_used_next_time_and_survives_disconnecting(home, config):
         assert stat.S_IMODE(folder.stat().st_mode) == 0o700
 
 
-def test_with_no_choice_the_default_is_used_and_bard_home_wins_over_a_choice(home, config, monkeypatch):
-    assert _user(config).storage_path == home / "BARD"
+def test_with_no_choice_the_default_is_used_and_canvas_getter_home_wins_over_a_choice(home, config, monkeypatch):
+    assert _user(config).storage_path == home / "Canvas Getter"
     _picked(config, home / "Mine")
-    monkeypatch.setenv("BARD_HOME", str(home / "dev"))
+    monkeypatch.setenv("CANVAS_GETTER_HOME", str(home / "dev"))
     user = _user(config)
     assert user.storage_path == home / "dev" and user.folder_locked and not user.folder_picked
 
@@ -350,17 +357,17 @@ def test_the_ai_connector_reads_the_chosen_folder(home, config, monkeypatch):
 
 
 def test_erase_removes_the_chosen_archive_and_forgets_the_choice(home, config):
-    _make_archive(home / "BARD", "OTHER-1")  # an archive in the default place is not touched
+    _make_archive(home / "Canvas Getter", "OTHER-1")  # an archive in the default place is not touched
     user = _picked(config, _make_archive(home / "Mine"))
     assert user.delete_all_data() is True
-    assert not (home / "Mine").exists() and (home / "BARD" / "OTHER-1").is_dir()
-    assert user.storage_path == home / "BARD" == _user(config).storage_path
+    assert not (home / "Mine").exists() and (home / "Canvas Getter" / "OTHER-1").is_dir()
+    assert user.storage_path == home / "Canvas Getter" == _user(config).storage_path
 
 
 def test_erase_refuses_a_chosen_folder_that_now_holds_other_files(home, config):
     user = _picked(config, home / "Mine")
     (home / "Mine" / "essay.docx").write_text("mine")
-    assert "not BARD's" in (user.erase_refusal() or "")
+    assert "not Canvas Getter's" in (user.erase_refusal() or "")
     assert user.delete_all_data() is False
     assert (home / "Mine" / "essay.docx").exists() and _user(config).storage_path == home / "Mine"
 
@@ -389,14 +396,14 @@ def test_a_half_finished_erase_can_be_run_again(home, config, monkeypatch):
 def test_a_new_student_keeps_the_suggested_folder(home, config):
     server, client = _server(_user(config))
     page = _get(server, client, "setup/folder")
-    assert f'value="{home / "BARD"}"' in page and "Next: connect to Canvas" not in page
-    assert not (home / "BARD").exists()
-    resp = _post(server, client, "setup/folder", folder=str(home / "BARD"))
+    assert f'value="{home / "Canvas Getter"}"' in page and "Next: connect to Canvas" not in page
+    assert not (home / "Canvas Getter").exists()
+    resp = _post(server, client, "setup/folder", folder=str(home / "Canvas Getter"))
     assert resp.status_code == 303 and resp.headers["Location"].endswith("/setup/folder?done=folder")
     page = _get(server, client, "setup/folder?done=folder")
     assert "Saved." in page and "Keep this folder where it is." in page
     assert "Next: connect to Canvas" in page
-    assert (home / "BARD").is_dir()
+    assert (home / "Canvas Getter").is_dir()
 
 
 def test_an_old_archive_is_found_and_nothing_downloads_again(home, config):
@@ -415,7 +422,7 @@ def test_an_old_archive_is_found_and_nothing_downloads_again(home, config):
         assert server.sync_job.wait(WAIT)
     assert server.sync_job.state == "done" and server.sync_job.outcome.saved == 0
     assert {p: p.stat().st_mtime_ns for p in (home / "old").rglob("*.pdf")} == before
-    assert not (home / "BARD").exists()
+    assert not (home / "Canvas Getter").exists()
 
 
 def test_a_refused_folder_says_why_and_fills_in_one_that_works(home, config):
@@ -423,8 +430,8 @@ def test_a_refused_folder_says_why_and_fills_in_one_that_works(home, config):
     server, client = _server(_user(config))
     resp = _post(server, client, "setup/folder", folder=str(home / "Documents"))
     page = resp.data.decode()
-    assert resp.status_code == 400 and "BARD needs its own folder" in page
-    assert f'value="{(home / "Documents" / "BARD").resolve()}"' in page
+    assert resp.status_code == 400 and "Canvas Getter needs its own folder" in page
+    assert f'value="{(home / "Documents" / "Canvas Getter").resolve()}"' in page
     assert _user(config).folder_picked is False
 
 
@@ -456,13 +463,13 @@ def test_a_scan_is_not_left_behind_in_a_folder_that_never_held_coursework(home, 
 
 def test_choosing_the_folder_the_default_links_to_keeps_the_scan(home, config):
     (home / "real").mkdir()
-    _make_link(home / "BARD", home / "real")
+    _make_link(home / "Canvas Getter", home / "real")
     with FakeCanvas() as fc:
         fc.course(1).page("Week 1")
         server, client = _server(_user(config))
         _post(server, client, "connect", url=URL, token=TOKEN)
         assert server.setup_job.wait(WAIT)
-    _post(server, client, "setup/folder", folder=str(home / "BARD"))
+    _post(server, client, "setup/folder", folder=str(home / "Canvas Getter"))
     assert (home / "real" / SCAN_FILE).is_file()
 
 
@@ -473,8 +480,8 @@ def test_erasing_on_the_page_goes_back_to_the_default_without_making_it(home, co
         _post(server, client, "connect", url=URL, token=TOKEN)
         assert server.setup_job.wait(WAIT)
     _post(server, client, "erase", confirm="yes")
-    assert not (home / "Mine").exists() and not (home / "BARD").exists()
-    assert server.storage_path == home / "BARD" and server.setup_job.state == "idle"
+    assert not (home / "Mine").exists() and not (home / "Canvas Getter").exists()
+    assert server.storage_path == home / "Canvas Getter" and server.setup_job.state == "idle"
 
 
 def test_the_folder_cannot_change_while_a_sync_runs(home, config, monkeypatch):
@@ -488,11 +495,11 @@ def test_the_folder_cannot_change_while_a_sync_runs(home, config, monkeypatch):
     assert _user(config).storage_path == home / "Mine" and not (home / "Other").exists()
 
 
-def test_bard_home_locks_the_step(home, config, monkeypatch):
-    monkeypatch.setenv("BARD_HOME", str(home / "dev"))
+def test_canvas_getter_home_locks_the_step(home, config, monkeypatch):
+    monkeypatch.setenv("CANVAS_GETTER_HOME", str(home / "dev"))
     server, client = _server(_user(config))
     page = _get(server, client, "setup/folder")
-    assert "BARD_HOME" in page and 'name="folder"' not in page
+    assert "CANVAS_GETTER_HOME" in page and 'name="folder"' not in page
     assert _post(server, client, "setup/folder", folder=str(home / "Mine")).status_code == 409
     assert not archive_folder.choice_file(config).exists()
 
@@ -625,7 +632,7 @@ def test_the_demo_never_uses_a_folder_outside_its_own(home):
         from demo_first_setup import only_inside
     finally:
         sys.path.pop(0)
-    real = _make_archive(home / "BARD")
+    real = _make_archive(home / "Canvas Getter")
     throwaway = home / "demo"
     throwaway.mkdir()
     user = _user(throwaway / "settings" / "config.json")

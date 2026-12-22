@@ -3,7 +3,7 @@
 from datetime import datetime, timezone
 from pathlib import Path
 
-from bard.user import User
+from canvas_getter.user import User
 
 # ---------------------------------------------------------------------------
 # helpers
@@ -185,7 +185,7 @@ def test_list_upcoming_work_does_not_reload_if_courses_set(archive: Path) -> Non
     # Correct test: after first load, add a sentinel course and verify it survives.
     user.load_courses()  # reload properly
     # now manually add a sentinel
-    from bard.models import Course
+    from canvas_getter.models import Course
     sentinel = Course(course_id=999, course_name="Sentinel", code="SENTINEL", term="")
     user.courses.append(sentinel)
 

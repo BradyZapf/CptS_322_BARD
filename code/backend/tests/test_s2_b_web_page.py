@@ -20,9 +20,9 @@ from __future__ import annotations
 # ---------------------------------------------------------------------------
 
 def _make_server(tmp_path):
-    """A WebServer pointed at tmp_path/BARD, with its test client."""
-    from bard_web.server import WebServer
-    storage = tmp_path / "BARD"
+    """A WebServer pointed at tmp_path/Canvas Getter, with its test client."""
+    from canvas_getter.web.server import WebServer
+    storage = tmp_path / "Canvas Getter"
     storage.mkdir()
     server = WebServer(storage)
     return server, server.app.test_client()
@@ -37,8 +37,8 @@ def _get(client, server, path_suffix: str):
 # Task 1 – import smoke test
 # ---------------------------------------------------------------------------
 
-def test_bard_web_package_is_importable():
-    import bard_web  # noqa: F401
+def test_canvas_getter_web_package_is_importable():
+    import canvas_getter.web  # noqa: F401
 
 
 # ---------------------------------------------------------------------------
@@ -95,8 +95,8 @@ def test_every_response_has_nosniff_header(tmp_path):
 
 
 def test_two_servers_have_different_secrets(tmp_path):
-    from bard_web.server import WebServer
-    storage = tmp_path / "BARD"
+    from canvas_getter.web.server import WebServer
+    storage = tmp_path / "Canvas Getter"
     storage.mkdir()
     s1 = WebServer(storage)
     s2 = WebServer(storage)
@@ -141,7 +141,7 @@ def test_index_db_is_not_listed_as_a_course(tmp_path):
 # ---------------------------------------------------------------------------
 
 def test_parse_module_md_basic():
-    from bard_web.modules import parse_module_md
+    from canvas_getter.web.modules import parse_module_md
     text = "# Week 1\n\n- Intro (SubHeader)\n  - Slides (File 5)\n- Read me (Page 7)\n"
     entries = parse_module_md(text)
     assert len(entries) == 3
@@ -151,20 +151,20 @@ def test_parse_module_md_basic():
 
 
 def test_parse_module_md_assignment_entry():
-    from bard_web.modules import parse_module_md
+    from canvas_getter.web.modules import parse_module_md
     text = "# M\n\n- HW 1 (Assignment 42)\n"
     (entry,) = parse_module_md(text)
     assert entry == {"title": "HW 1", "item_type": "Assignment", "item_id": 42, "indent": 0}
 
 
 def test_parse_module_md_empty_returns_empty_list():
-    from bard_web.modules import parse_module_md
+    from canvas_getter.web.modules import parse_module_md
     assert parse_module_md("") == []
     assert parse_module_md("   \n\n") == []
 
 
 def test_parse_module_md_heading_line_not_included():
-    from bard_web.modules import parse_module_md
+    from canvas_getter.web.modules import parse_module_md
     entries = parse_module_md("# Week 1\n\n- Item (SubHeader)\n")
     # Only the item entry, not the heading
     assert len(entries) == 1
@@ -175,8 +175,8 @@ def test_parse_module_md_heading_line_not_included():
 # ---------------------------------------------------------------------------
 
 def test_course_folders_excludes_files(tmp_path):
-    from bard_web.archive import course_folders
-    storage = tmp_path / "BARD"
+    from canvas_getter.web.archive import course_folders
+    storage = tmp_path / "Canvas Getter"
     storage.mkdir()
     (storage / "CSCI-101").mkdir()
     (storage / "index.db").write_bytes(b"")
@@ -185,16 +185,16 @@ def test_course_folders_excludes_files(tmp_path):
 
 
 def test_read_course_nonexistent_returns_empty(tmp_path):
-    from bard_web.archive import read_course
-    storage = tmp_path / "BARD"
+    from canvas_getter.web.archive import read_course
+    storage = tmp_path / "Canvas Getter"
     storage.mkdir()
     result = read_course(storage, "NO-SUCH-COURSE")
     assert result == {"modules": [], "items": []}
 
 
 def test_read_course_parses_module_md(tmp_path):
-    from bard_web.archive import read_course
-    storage = tmp_path / "BARD"
+    from canvas_getter.web.archive import read_course
+    storage = tmp_path / "Canvas Getter"
     course_dir = storage / "CSCI-101"
     mod_dir = course_dir / "modules"
     mod_dir.mkdir(parents=True)
@@ -208,8 +208,8 @@ def test_read_course_parses_module_md(tmp_path):
 
 
 def test_read_course_reads_assignment_md(tmp_path):
-    from bard_web.archive import read_course
-    storage = tmp_path / "BARD"
+    from canvas_getter.web.archive import read_course
+    storage = tmp_path / "Canvas Getter"
     asgn_dir = storage / "CSCI-101" / "assignments"
     asgn_dir.mkdir(parents=True)
     (asgn_dir / "Homework 1-5001.md").write_text(
@@ -225,8 +225,8 @@ def test_read_course_reads_assignment_md(tmp_path):
 
 
 def test_read_course_reads_file_entry(tmp_path):
-    from bard_web.archive import read_course
-    storage = tmp_path / "BARD"
+    from canvas_getter.web.archive import read_course
+    storage = tmp_path / "Canvas Getter"
     files_dir = storage / "CSCI-101" / "files"
     files_dir.mkdir(parents=True)
     (files_dir / "slides-99.pdf").write_bytes(b"%PDF-1.4 fake")
@@ -457,8 +457,8 @@ def _seed_index(storage, course_code: str, item_id: int, title: str,
     """Write a .md file and index it so the search route can find it."""
     from pathlib import Path
 
-    from bard.models import Page
-    from bard.search_index import SearchIndex
+    from canvas_getter.models import Page
+    from canvas_getter.search_index import SearchIndex
 
     full = Path(storage) / local_path
     full.parent.mkdir(parents=True, exist_ok=True)

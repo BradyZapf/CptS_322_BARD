@@ -8,18 +8,18 @@ already holds. No change to the sync, `models.py`, a dependency, a network reque
 
 ## Files
 
-- `code/frontend/src/bard_web/server.py`: the course list, course, item, search, due and
+- `code/backend/src/canvas_getter/web/server.py`: the course list, course, item, search, due and
   coverage views. The sanitiser, the security guards, the file route and the export routes are
   unchanged, except that the export page stops escaping titles twice and gets the shared
   breadcrumb. No HTML or CSS in the Python: the views render templates.
-- `code/frontend/src/bard_web/templates/` (new): `base.html` (the shared layout: skip link,
+- `code/backend/src/canvas_getter/web/templates/` (new): `base.html` (the shared layout: skip link,
   header, breadcrumb, landmarks), `_macros.html` (an item row), and one file per page:
   `courses`, `course`, `item`, `search`, `due`, `coverage`, `export`.
-- `code/frontend/src/bard_web/static/` (new): `css/style.css`, and `js/export.js` moved out of
-  `server.py` unchanged (its old address `/<secret>/export.js` still serves it).
+- `code/backend/src/canvas_getter/web/static/` (new): `css/style.css`, and `js/export.js` moved
+  out of `server.py` unchanged (its old address `/<secret>/export.js` still serves it).
   `js/loading.js`: the loading indicator.
-- `code/frontend/src/bard_web/browse.py` (new): reads the archive for the page: item types, due
-  and posted dates, text copies, file status, first-seen times, last sync, new items.
+- `code/backend/src/canvas_getter/web/browse.py` (new): reads the archive for the page: item
+  types, due and posted dates, text copies, file status, first-seen times, last sync, new items.
 - `code/backend/tests/test_s3_11_web_ui.py` (new).
 - `code/backend/tests/test_s2_09_web_security.py`, `test_s2_b_web_page.py`: one item-page check
   each narrowed to allow the page's own loading script (see below).
@@ -47,15 +47,15 @@ its item list would put classmates' replies in exports (#74's decision, not this
 - **Dates** use the computer's timezone (`astimezone()`), the same as `due` and
   `Assignment.due_local()`, with the timezone's name after the time.
 - **Unreadable-file check.** It reads the whole PDF or Word file, so only the course view and
-  Coverage run it, and each answer is remembered until the file's size or time changes. On a
-  real 6-course archive with 105 PDFs lacking text copies, the course list and Due next went from
-  about 7.5 s to 0.02 s; Coverage costs that once per page run, and `run()` pays it in a
-  background process at start, so a user rarely sees it. A process, not a thread: PDF reading is
-  pure Python, so in a thread it held the interpreter lock and slowed every other page from
-  0.02 s to up to 2 s; in a process Courses and Due next stay at 0.02 s throughout. The process
-  is started with "spawn" on every OS and is a daemon, so Ctrl-C still stops `bard-web` at once.
-  A course view or Coverage visit during the check waits for its answers rather than reading the
-  files too (reading both at once doubled the wait: 16.5 s instead of 8 s on the real archive).
+  Coverage run it, and each answer is remembered until the file's size or time changes. On a real
+  6-course archive with 105 PDFs lacking text copies, the course list and Due next went from about
+  7.5 s to 0.02 s; Coverage costs that once per page run, and `run()` pays it in a background
+  process at start, so a user rarely sees it. A process, not a thread: PDF reading is pure Python,
+  so in a thread it held the interpreter lock and slowed every other page from 0.02 s to up to 2
+  s; in a process Courses and Due next stay at 0.02 s throughout. The process is started with
+  "spawn" on every OS and is a daemon, so Ctrl-C still stops `canvas-getter-web` at once. A course
+  view or Coverage visit during the check waits for its answers rather than reading the files too
+  (reading both at once doubled the wait: 16.5 s instead of 8 s on the real archive).
 - **Loading indicator.** A same-origin script toggles a hidden `role="status"` element in the
   layout; the text is in the template, so the script writes no markup and the CSP is unchanged.
   A 250 ms delay keeps fast pages from flashing it. The page now has one `<script>` of its own,

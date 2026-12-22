@@ -26,11 +26,11 @@ Items: S2-10 to S2-12, see `docs/ProjectManagement/SprintBacklog.md`. This part 
 ### Acceptance criteria
 
 - A PDF with no text, such as a scan, gets the status unreadable and a reason such as "no text found, probably a scan"
-- A PDF locked with a password BARD does not have gets the status unreadable and a reason that says it is locked; a PDF that opens with an empty password is read normally
+- A PDF locked with a password Canvas Getter does not have gets the status unreadable and a reason that says it is locked; a PDF that opens with an empty password is read normally
 - A damaged file gets the status unreadable and does not stop the sync
 - For every unreadable file the original is kept and no .md is written
 - Unreadable files are listed in the report with their reason (S2-A)
-- On a later sync, an unchanged file keeps its status: a file that was unreadable is still reported as unreadable with its reason. BARD re-checks the saved original on disk and does not download it again. Only PDF and Word files are re-checked, so an image is never marked unreadable; a test runs two syncs and includes an image
+- On a later sync, an unchanged file keeps its status: a file that was unreadable is still reported as unreadable with its reason. Canvas Getter re-checks the saved original on disk and does not download it again. Only PDF and Word files are re-checked, so an image is never marked unreadable; a test runs two syncs and includes an image
 
 ## S2-12 Download the user's own submission files
 

@@ -51,7 +51,7 @@ text; count it as unchanged.
 
 ### Summary
 
-Speed up `bard sync` without weakening Canvas rate-limit handling. Changed files download through a
+Speed up `canvas-getter sync` without weakening Canvas rate-limit handling. Changed files download through a
 bounded four-worker pool while local writes, extraction, indexing, progress, and report entries stay
 deterministic. Canvas list requests now use `per_page=100`, and a shared thread-safe quota tracker
 coordinates low-quota and rate-limit 403 backoff. On a re-sync where nothing changed, skip both

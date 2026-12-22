@@ -2,7 +2,7 @@
 # then this file.
 @FR-01 @S1-01
 Feature: Connecting a Canvas account
-  As a student setting up BARD
+  As a student setting up Canvas Getter
   I want to connect my Canvas account once
   So that I do not have to configure it again.
 

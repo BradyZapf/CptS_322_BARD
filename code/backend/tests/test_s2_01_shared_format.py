@@ -5,10 +5,10 @@ from datetime import datetime, timedelta, timezone
 
 import responses
 
-from bard.canvas_connection import CanvasConnection
-from bard.models import FileStatus, Page
-from bard.search_index import SearchIndex
-from bard.sync import SyncCoursework
+from canvas_getter.canvas_connection import CanvasConnection
+from canvas_getter.models import FileStatus, Page
+from canvas_getter.search_index import SearchIndex
+from canvas_getter.sync import SyncCoursework
 from fakes import FIRST_SEEN, TOKEN, URL, FakeConnection, assignment, pdf, seen
 
 

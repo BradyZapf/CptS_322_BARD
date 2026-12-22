@@ -2,7 +2,7 @@
 Spec: specs/features/S3-13-semantic-search/
 
 Every test uses FakeEmbedder (tests/fakes.py), a hand-written stand-in for the model, except
-the ones marked `real_model`: those need `bard semantic download` (fastembed is part of BARD),
+the ones marked `real_model`: those need `canvas-getter semantic download` (fastembed is part of Canvas Getter),
 are left out of a plain `pytest` run, and run in CI's semantic job (`pytest -m real_model`).
 """
 
@@ -19,11 +19,11 @@ from pathlib import Path
 import pytest
 
 import search_eval_set as evalset
-from bard import cli, semantic
-from bard.ai_connector import AiConnector
-from bard.models import Announcement, Page
-from bard.search_index import MATCH_BOTH, MATCH_EXACT, MATCH_MEANING, SearchIndex, item_key
-from bard.semantic import (
+from canvas_getter import cli, semantic
+from canvas_getter.ai_connector import AiConnector
+from canvas_getter.models import Announcement, Page
+from canvas_getter.search_index import MATCH_BOTH, MATCH_EXACT, MATCH_MEANING, SearchIndex, item_key
+from canvas_getter.semantic import (
     DOWNLOAD_HINT,
     INSTALL_HINT,
     MAX_PASSAGE_CHARS,
@@ -32,8 +32,8 @@ from bard.semantic import (
     split_item,
     split_text,
 )
-from bard.sync import SyncCoursework
-from bard.user import User
+from canvas_getter.sync import SyncCoursework
+from canvas_getter.user import User
 from fakes import FakeCanvas, FakeEmbedder, text_pdf
 
 ROOT = Path(__file__).resolve().parents[3]
@@ -325,7 +325,7 @@ def fake_fastembed(monkeypatch, fails: bool) -> list[dict]:
 
 
 def test_loading_the_model_never_downloads_and_says_how_to_get_it(monkeypatch, tmp_path):
-    monkeypatch.setenv("BARD_MODEL_DIR", str(tmp_path / "models"))
+    monkeypatch.setenv("CANVAS_GETTER_MODEL_DIR", str(tmp_path / "models"))
     calls = fake_fastembed(monkeypatch, fails=True)
 
     embedder, reason = semantic.load_embedder()
@@ -336,7 +336,7 @@ def test_loading_the_model_never_downloads_and_says_how_to_get_it(monkeypatch, t
 
 
 def test_a_downloaded_model_is_loaded_from_the_model_folder(monkeypatch, tmp_path):
-    monkeypatch.setenv("BARD_MODEL_DIR", str(tmp_path / "models"))
+    monkeypatch.setenv("CANVAS_GETTER_MODEL_DIR", str(tmp_path / "models"))
     fake_fastembed(monkeypatch, fails=False)
     embedder, reason = semantic.load_embedder()
     assert reason == "" and embedder.model_name == semantic.MODEL_NAME
@@ -351,44 +351,44 @@ def test_without_the_extra_search_by_meaning_is_off_with_the_install_hint(monkey
     assert semantic.load_embedder() == (None, INSTALL_HINT)
 
 
-def test_bard_semantic_download_is_the_one_command_that_downloads(monkeypatch, tmp_path, capsys):
-    monkeypatch.setenv("BARD_MODEL_DIR", str(tmp_path / "models"))
+def test_canvas_getter_semantic_download_is_the_one_command_that_downloads(monkeypatch, tmp_path, capsys):
+    monkeypatch.setenv("CANVAS_GETTER_MODEL_DIR", str(tmp_path / "models"))
     calls = fake_fastembed(monkeypatch, fails=False)
-    monkeypatch.setattr(cli, "User", lambda: User(tmp_path / "BARD", tmp_path / "cfg.json"))
+    monkeypatch.setattr(cli, "User", lambda: User(tmp_path / "Canvas Getter", tmp_path / "cfg.json"))
 
     assert cli.main(["semantic", "download"]) == 0
 
     assert calls == [{"name": semantic.MODEL_NAME, "cache_dir": str(tmp_path / "models")}]
     out = capsys.readouterr().out
-    assert "only time BARD downloads it" in out and "bard semantic rebuild" in out
+    assert "only time Canvas Getter downloads it" in out and "canvas-getter semantic rebuild" in out
 
 
-def test_bard_semantic_download_without_fastembed_says_to_reinstall(monkeypatch, tmp_path, capsys):
+def test_canvas_getter_semantic_download_without_fastembed_says_to_reinstall(monkeypatch, tmp_path, capsys):
     monkeypatch.setitem(sys.modules, "fastembed", None)
-    monkeypatch.setattr(cli, "User", lambda: User(tmp_path / "BARD", tmp_path / "cfg.json"))
+    monkeypatch.setattr(cli, "User", lambda: User(tmp_path / "Canvas Getter", tmp_path / "cfg.json"))
     assert cli.main(["semantic", "download"]) == 1
     out = capsys.readouterr().out
-    assert out.strip() == INSTALL_HINT and "Reinstall BARD" in out
+    assert out.strip() == INSTALL_HINT and "Reinstall Canvas Getter" in out
 
 
-def test_bard_semantic_download_that_fails_says_why(monkeypatch, tmp_path, capsys):
+def test_canvas_getter_semantic_download_that_fails_says_why(monkeypatch, tmp_path, capsys):
     fake_fastembed(monkeypatch, fails=False)
     monkeypatch.setattr(cli, "download_model", lambda: (_ for _ in ()).throw(OSError("no network")))
-    monkeypatch.setattr(cli, "User", lambda: User(tmp_path / "BARD", tmp_path / "cfg.json"))
+    monkeypatch.setattr(cli, "User", lambda: User(tmp_path / "Canvas Getter", tmp_path / "cfg.json"))
     assert cli.main(["semantic", "download"]) == 1
     assert "Could not download the model: no network" in capsys.readouterr().out
 
 
 def cli_user(monkeypatch, tmp_path, embedder) -> User:
-    user = User(tmp_path / "BARD", tmp_path / "cfg.json")
+    user = User(tmp_path / "Canvas Getter", tmp_path / "cfg.json")
     monkeypatch.setattr(cli, "User", lambda: user)
     monkeypatch.setattr(cli, "load_embedder", lambda: (embedder, "" if embedder else INSTALL_HINT))
-    monkeypatch.setattr("bard.search_index.load_embedder",
+    monkeypatch.setattr("canvas_getter.search_index.load_embedder",
                         lambda: (embedder, "" if embedder else INSTALL_HINT))
     return user
 
 
-def test_bard_semantic_rebuild_embeds_the_whole_archive_again(monkeypatch, tmp_path, capsys):
+def test_canvas_getter_semantic_rebuild_embeds_the_whole_archive_again(monkeypatch, tmp_path, capsys):
     embedder = FakeEmbedder()
     user = cli_user(monkeypatch, tmp_path, embedder)
     index_with(user.storage_path, page(1, EXAM), page(2, "Lab safety rules."), embedder=FakeEmbedder())
@@ -399,16 +399,16 @@ def test_bard_semantic_rebuild_embeds_the_whole_archive_again(monkeypatch, tmp_p
     assert "Search by meaning: rebuilt, 2 items (2 passages) embedded." in capsys.readouterr().out
 
 
-def test_bard_semantic_rebuild_without_an_archive_or_model_says_why(monkeypatch, tmp_path, capsys):
+def test_canvas_getter_semantic_rebuild_without_an_archive_or_model_says_why(monkeypatch, tmp_path, capsys):
     cli_user(monkeypatch, tmp_path, FakeEmbedder())
     assert cli.main(["semantic", "rebuild"]) == 1
-    assert "run  bard sync  first" in capsys.readouterr().out
+    assert "run  canvas-getter sync  first" in capsys.readouterr().out
     cli_user(monkeypatch, tmp_path, None)
     assert cli.main(["semantic", "rebuild"]) == 1
     assert INSTALL_HINT in capsys.readouterr().out
 
 
-def test_bard_semantic_status_says_whether_it_is_on(monkeypatch, tmp_path, capsys):
+def test_canvas_getter_semantic_status_says_whether_it_is_on(monkeypatch, tmp_path, capsys):
     user = cli_user(monkeypatch, tmp_path, None)
     assert cli.main(["semantic", "status"]) == 0
     assert capsys.readouterr().out.strip() == INSTALL_HINT
@@ -606,7 +606,7 @@ def test_similarities_are_cosines_with_numpy_or_plain_python():
 # ================================================================ S3-13d the CLI
 
 
-def test_bard_search_is_hybrid_and_labels_how_each_result_matched(monkeypatch, tmp_path, capsys):
+def test_canvas_getter_search_is_hybrid_and_labels_how_each_result_matched(monkeypatch, tmp_path, capsys):
     embedder = FakeEmbedder()
     user = cli_user(monkeypatch, tmp_path, embedder)
     index_with(user.storage_path, page(1, EXAM, title="Exam 1 date"), embedder=embedder)
@@ -618,7 +618,7 @@ def test_bard_search_is_hybrid_and_labels_how_each_result_matched(monkeypatch, t
     assert "Search by meaning is off" not in out
 
 
-def test_bard_search_exact_is_keyword_only(monkeypatch, tmp_path, capsys):
+def test_canvas_getter_search_exact_is_keyword_only(monkeypatch, tmp_path, capsys):
     embedder = FakeEmbedder()
     user = cli_user(monkeypatch, tmp_path, embedder)
     index_with(user.storage_path, page(1, EXAM, title="Exam 1 date"), embedder=embedder)
@@ -630,7 +630,7 @@ def test_bard_search_exact_is_keyword_only(monkeypatch, tmp_path, capsys):
     assert "[FAKE-101 / Exam 1 date]\n" in out and "(exact words)" not in out
 
 
-def test_bard_search_meaning_with_the_model_off_says_why_and_fails(monkeypatch, tmp_path, capsys):
+def test_canvas_getter_search_meaning_with_the_model_off_says_why_and_fails(monkeypatch, tmp_path, capsys):
     user = cli_user(monkeypatch, tmp_path, None)
     index_with(user.storage_path, page(1, EXAM, title="Exam 1 date"))
     assert cli.main(["search", "--meaning", "when is the midterm"]) == 1
@@ -638,7 +638,7 @@ def test_bard_search_meaning_with_the_model_off_says_why_and_fails(monkeypatch, 
     assert "Nothing in your archive matches that." in out and INSTALL_HINT in out
 
 
-def test_bard_search_without_the_model_shows_keyword_results_and_one_line(monkeypatch, tmp_path, capsys):
+def test_canvas_getter_search_without_the_model_shows_keyword_results_and_one_line(monkeypatch, tmp_path, capsys):
     user = cli_user(monkeypatch, tmp_path, None)
     index_with(user.storage_path, page(1, EXAM, title="Exam 1 date"))
     assert cli.main(["search", "Oct 12"]) == 0
@@ -657,8 +657,8 @@ def test_search_flags_cannot_be_combined(monkeypatch, tmp_path):
 
 
 def web(tmp_path: Path, embedder):
-    from bard_web.server import WebServer
-    storage = tmp_path / "BARD"
+    from canvas_getter.web.server import WebServer
+    storage = tmp_path / "Canvas Getter"
     storage.mkdir(exist_ok=True)
     server = WebServer(storage, embedder=embedder)
     return server, server.app.test_client()
@@ -716,7 +716,7 @@ def test_a_meaning_snippet_with_html_is_shown_as_text_on_the_web_page(tmp_path):
 
 def test_the_mcp_search_tool_returns_the_passage_found_by_meaning_with_its_source(tmp_path):
     embedder = FakeEmbedder()
-    archive = tmp_path / "BARD"
+    archive = tmp_path / "Canvas Getter"
     index_with(archive, page(1, EXAM, title="Exam 1 date"), embedder=embedder)
     connector = AiConnector(archive, embedder=embedder)
 
@@ -781,7 +781,7 @@ def test_the_evaluation_script_prints_the_numbers():
 
 @pytest.mark.real_model
 def test_with_the_real_model_hybrid_beats_keyword_and_keeps_the_floor(tmp_path):
-    """Needs `bard semantic download` (fastembed is part of BARD). CI runs it in its semantic
+    """Needs `canvas-getter semantic download` (fastembed is part of Canvas Getter). CI runs it in its semantic
     job; locally: `pytest -m real_model --no-cov`."""
     embedder, reason = semantic.load_embedder()
     assert embedder is not None, reason

@@ -1,7 +1,7 @@
-"""S2-E / #59: the archive (~/BARD) and the config folder (~/.bard) are private to the user.
+"""S2-E / #59: the archive (~/Canvas Getter) and the config folder (~/.canvas-getter) are private to the user.
 
 Mission rule 5 keeps the token in a file only the user can read; NFR-01 keeps all coursework on
-the user's own machine. A folder made with the default umask is group/other-readable, so BARD
+the user's own machine. A folder made with the default umask is group/other-readable, so Canvas Getter
 must create these two folders 0700 and tighten an older, looser one on the next sync.
 
 POSIX only: Windows has no mode bits and the user profile folder is already private, so the
@@ -15,8 +15,8 @@ import sys
 
 import pytest
 
-from bard.sync import SyncCoursework
-from bard.user import User, secure_dir
+from canvas_getter.sync import SyncCoursework
+from canvas_getter.user import User, secure_dir
 from fakes import FakeCanvas
 
 posix_only = pytest.mark.skipif(sys.platform == "win32",
@@ -32,7 +32,7 @@ def mode(path):
 
 @posix_only
 def test_secure_dir_creates_a_new_folder_owner_only(tmp_path):
-    d = tmp_path / "BARD"
+    d = tmp_path / "Canvas Getter"
     assert not d.exists()
     changed = secure_dir(d)
     assert d.is_dir()
@@ -42,7 +42,7 @@ def test_secure_dir_creates_a_new_folder_owner_only(tmp_path):
 
 @posix_only
 def test_secure_dir_tightens_an_existing_loose_folder_and_reports_it(tmp_path):
-    d = tmp_path / "BARD"
+    d = tmp_path / "Canvas Getter"
     d.mkdir(mode=0o755)
     os.chmod(d, 0o755)  # mkdir mode is masked by umask; set it plainly
     changed = secure_dir(d)
@@ -52,7 +52,7 @@ def test_secure_dir_tightens_an_existing_loose_folder_and_reports_it(tmp_path):
 
 @posix_only
 def test_secure_dir_leaves_an_already_private_folder_alone(tmp_path):
-    d = tmp_path / "BARD"
+    d = tmp_path / "Canvas Getter"
     d.mkdir()
     os.chmod(d, 0o700)
     assert secure_dir(d) is False
@@ -61,14 +61,14 @@ def test_secure_dir_leaves_an_already_private_folder_alone(tmp_path):
 
 @pytest.mark.skipif(sys.platform != "win32", reason="checks the Windows branch")
 def test_secure_dir_on_windows_only_creates_the_folder(tmp_path):
-    d = tmp_path / "BARD"
+    d = tmp_path / "Canvas Getter"
     assert secure_dir(d) is False
     assert d.is_dir()
 
 
-# ---------------------------------------------------------------- the archive, made by bard sync
+# ---------------------------------------------------------------- the archive, made by canvas-getter sync
 # These run a real sync through FakeCanvas (S2-16), so the folder is made by the same code path
-# a real `bard sync` uses, not by a stand-in for the connection.
+# a real `canvas-getter sync` uses, not by a stand-in for the connection.
 
 
 def _one_course_canvas(fc: FakeCanvas) -> None:
@@ -78,7 +78,7 @@ def _one_course_canvas(fc: FakeCanvas) -> None:
 
 @posix_only
 def test_sync_makes_a_new_archive_owner_only(tmp_path):
-    archive = tmp_path / "BARD"  # does not exist yet
+    archive = tmp_path / "Canvas Getter"  # does not exist yet
     with FakeCanvas() as fc:
         _one_course_canvas(fc)
         fc.sync(archive)
@@ -87,7 +87,7 @@ def test_sync_makes_a_new_archive_owner_only(tmp_path):
 
 @posix_only
 def test_sync_tightens_a_loose_archive_and_says_so_once(tmp_path):
-    archive = tmp_path / "BARD"
+    archive = tmp_path / "Canvas Getter"
     archive.mkdir()
     os.chmod(archive, 0o755)
     lines: list[str] = []
@@ -102,7 +102,7 @@ def test_sync_tightens_a_loose_archive_and_says_so_once(tmp_path):
 
 @posix_only
 def test_sync_does_not_announce_tightening_for_a_new_archive(tmp_path):
-    archive = tmp_path / "BARD"
+    archive = tmp_path / "Canvas Getter"
     lines: list[str] = []
     with FakeCanvas() as fc:
         _one_course_canvas(fc)
@@ -112,7 +112,7 @@ def test_sync_does_not_announce_tightening_for_a_new_archive(tmp_path):
 
 def test_sync_still_makes_the_archive_on_every_os(tmp_path):
     # Platform-independent: the folder exists after a sync, mode bits aside.
-    archive = tmp_path / "BARD"
+    archive = tmp_path / "Canvas Getter"
     with FakeCanvas() as fc:
         _one_course_canvas(fc)
         fc.sync(archive)
@@ -120,21 +120,21 @@ def test_sync_still_makes_the_archive_on_every_os(tmp_path):
     assert (archive / "FAKE-101" / "assignments").is_dir()
 
 
-# ---------------------------------------------------------------- the config folder, ~/.bard
+# ---------------------------------------------------------------- the config folder, ~/.canvas-getter
 
 @posix_only
 def test_saving_config_makes_the_folder_owner_only(tmp_path):
-    user = User(tmp_path / "BARD", tmp_path / ".bard" / "config.json")
+    user = User(tmp_path / "Canvas Getter", tmp_path / ".canvas-getter" / "config.json")
     user._save_config('{"url": "https://example.test", "token": "x"}')
     assert mode(user.config_file.parent) == 0o700
 
 
 @posix_only
 def test_saving_config_tightens_a_loose_existing_folder(tmp_path):
-    cfg_dir = tmp_path / ".bard"
+    cfg_dir = tmp_path / ".canvas-getter"
     cfg_dir.mkdir()
     os.chmod(cfg_dir, 0o755)
-    user = User(tmp_path / "BARD", cfg_dir / "config.json")
+    user = User(tmp_path / "Canvas Getter", cfg_dir / "config.json")
     user._save_config('{"url": "https://example.test", "token": "x"}')
     assert mode(cfg_dir) == 0o700
 
@@ -142,7 +142,7 @@ def test_saving_config_tightens_a_loose_existing_folder(tmp_path):
 def test_wiring_secure_dir_into_sync_is_load_bearing(tmp_path, monkeypatch):
     # Delete the call and this test fails: secure_dir must run during a sync, not by accident.
     calls: list = []
-    import bard.sync as sync_mod
+    import canvas_getter.sync as sync_mod
     real = sync_mod.secure_dir
 
     def spy(path, **options):
@@ -150,7 +150,7 @@ def test_wiring_secure_dir_into_sync_is_load_bearing(tmp_path, monkeypatch):
         return real(path, **options)
     monkeypatch.setattr(sync_mod, "secure_dir", spy)
 
-    archive = tmp_path / "BARD"
+    archive = tmp_path / "Canvas Getter"
     with FakeCanvas() as fc:
         fc.course(1).assignment("Homework 1")
         SyncCoursework(fc.connection(), archive).sync()

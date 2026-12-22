@@ -2,8 +2,8 @@
 
 Most tests use the fakes in tests/fakes.py (FakeOcr, FakeEngine), so they need no OCR install.
 The tests under "the real engine" load Xiaomi-OCR-0 and read a page drawn with Pillow. They need
-the [ocr] extra and `bard ocr download`. On a computer without them they skip with a reason; in
-CI (BARD_REQUIRE_OCR=1) a missing model fails them instead, so they always run there.
+the [ocr] extra and `canvas-getter ocr download`. On a computer without them they skip with a reason; in
+CI (CANVAS_GETTER_REQUIRE_OCR=1) a missing model fails them instead, so they always run there.
 """
 
 from __future__ import annotations
@@ -17,9 +17,9 @@ from pathlib import Path
 
 import pytest
 
-from bard import cli, ocr
-from bard.models import OCR_HEADER, OCR_NO_TEXT_REASON, OCR_REASON, CourseFile, FileStatus
-from bard.ocr import (
+from canvas_getter import cli, ocr
+from canvas_getter.models import OCR_HEADER, OCR_NO_TEXT_REASON, OCR_REASON, CourseFile, FileStatus
+from canvas_getter.ocr import (
     MODEL_HINT,
     OCR_HINT,
     LazyEngine,
@@ -31,9 +31,9 @@ from bard.ocr import (
     plain_markdown,
     render_scale,
 )
-from bard.search_index import SearchIndex
-from bard.sync import SyncCoursework
-from bard.user import User
+from canvas_getter.search_index import SearchIndex
+from canvas_getter.sync import SyncCoursework
+from canvas_getter.user import User
 from fakes import (
     SCAN_TEXT,
     TOKEN,
@@ -343,7 +343,7 @@ def test_a_batch_engine_error_is_a_reason_not_a_crash(tmp_path):
 def test_strip_pad_trims_trailing_padding_so_a_finished_page_stays_finished():
     # A batch left-pads shorter rows; a page that ended early is filled with the pad id after its
     # end token. _strip_pad must leave the end token last so check_finished sees it finished.
-    from bard.ocr import _strip_pad
+    from canvas_getter.ocr import _strip_pad
 
     assert _strip_pad([5, 6, 2, 9, 9], pad=9, eos={2}) == [5, 6, 2]  # 9 is a plain pad
     # When the pad id is also an end token, keep exactly one so the page reads as finished.
@@ -354,7 +354,7 @@ def test_strip_pad_trims_trailing_padding_so_a_finished_page_stays_finished():
 
 
 def test_strip_pad_then_check_finished_reproduces_the_per_page_decision():
-    from bard.ocr import _strip_pad
+    from canvas_getter.ocr import _strip_pad
 
     eos = {2}
     # Finished page, padded out in a batch: no error.
@@ -434,7 +434,7 @@ def test_without_the_ocr_extra_find_engine_says_how_to_install_it(monkeypatch):
     monkeypatch.setattr(ocr, "_extra_installed", lambda: False)
     found = REAL_FIND_ENGINE()
     assert isinstance(found, MissingOcr) and found.hint == OCR_HINT
-    assert 'pip install ".[ocr]"' in found.hint and "bard ocr download" in found.hint
+    assert 'pip install ".[ocr]"' in found.hint and "canvas-getter ocr download" in found.hint
 
 
 def test_without_the_model_find_engine_says_to_download_it(monkeypatch):
@@ -469,28 +469,28 @@ def test_model_downloaded_looks_only_on_disk_at_the_pinned_revision(monkeypatch)
     assert seen == {"repo": ocr.OCR_MODEL, "revision": ocr.OCR_MODEL_REVISION, "local": True}
 
 
-def test_bard_imports_and_syncs_without_any_ocr_package():
-    """OCR is optional: with the OCR packages blocked, BARD's modules still import."""
+def test_canvas_getter_imports_and_syncs_without_any_ocr_package():
+    """OCR is optional: with the OCR packages blocked, Canvas Getter's modules still import."""
     blocked = ["torch", "torchvision", "transformers", "huggingface_hub", "pypdfium2", "PIL"]
     code = (
         "import sys\n"
         f"for name in {blocked!r}:\n"
         "    sys.modules[name] = None  # importing it now raises ImportError\n"
-        "import bard.ocr, bard.models, bard.sync, bard.cli\n"
-        "print(type(bard.ocr.find_engine()).__name__)\n"
+        "import canvas_getter.ocr, canvas_getter.models, canvas_getter.sync, canvas_getter.cli\n"
+        "print(type(canvas_getter.ocr.find_engine()).__name__)\n"
     )
     out = subprocess.run([sys.executable, "-c", code], capture_output=True, text=True, timeout=60)
     assert out.returncode == 0, out.stderr
     assert out.stdout.strip() == "MissingOcr"
 
 
-# ---------------------------------------------------------------- bard ocr download
+# ---------------------------------------------------------------- canvas-getter ocr download
 
 
 class FakeModel:
     """Stands in for XiaomiOcrEngine in the download tests: reads every image as `text`."""
 
-    text = "BARD OCR check 2026"
+    text = "Canvas Getter OCR check 2026"
     error: Exception | None = None
 
     def read_image(self, image, timeout=None):
@@ -517,7 +517,7 @@ def test_download_gets_the_model_and_proves_it_reads(download):
     code, lines = download()
     assert code == 0
     assert "only this once" in lines[0]
-    assert lines[-1] == "OCR is ready. It read the check image as: BARD OCR check 2026"
+    assert lines[-1] == "OCR is ready. It read the check image as: Canvas Getter OCR check 2026"
 
 
 def test_download_without_the_ocr_extra_says_how_to_install_it(download, monkeypatch):
@@ -550,7 +550,7 @@ def test_a_model_that_misreads_the_check_image_is_reported(download):
     assert code == 1 and "read the check image as 'zzz'" in lines[-1]
 
 
-def test_bard_ocr_download_runs_the_download(monkeypatch):
+def test_canvas_getter_ocr_download_runs_the_download(monkeypatch):
     # The wiring check: drop the "ocr" command from cli.main and this fails.
     ran = []
     monkeypatch.setattr(ocr, "download_and_check", lambda: ran.append(1) or 0)
@@ -565,8 +565,8 @@ def need_real_ocr() -> None:
     """Skip (fail in CI) unless the [ocr] extra and the downloaded model are here."""
     if ocr._extra_installed() and ocr.model_downloaded():
         return
-    if os.environ.get("BARD_REQUIRE_OCR"):
-        pytest.fail("BARD_REQUIRE_OCR is set but the OCR model is missing: run `bard ocr download`")
+    if os.environ.get("CANVAS_GETTER_REQUIRE_OCR"):
+        pytest.fail("CANVAS_GETTER_REQUIRE_OCR is set but the OCR model is missing: run `canvas-getter ocr download`")
     pytest.skip(NO_REAL_OCR)
 
 
@@ -666,7 +666,7 @@ def test_only_the_pages_with_no_text_are_read_with_ocr(tmp_path):
 
 
 @pytest.mark.parametrize("data, reason", [
-    (locked_pdf("Answer key", password="secret"), "locked with a password BARD does not have"),
+    (locked_pdf("Answer key", password="secret"), "locked with a password Canvas Getter does not have"),
     (b"%PDF-1.4 damaged", "damaged file: could not be read"),
 ])
 def test_a_locked_or_damaged_pdf_stays_unreadable_and_is_not_read_with_ocr(tmp_path, data, reason):
@@ -719,7 +719,7 @@ def test_without_ocr_installed_a_scan_says_how_to_turn_ocr_on(tmp_path):
 
     assert f.status == FileStatus.UNREADABLE
     assert f.status_reason.startswith("no text found, probably a scan; ")
-    assert 'pip install ".[ocr]"' in f.status_reason and "bard ocr download" in f.status_reason
+    assert 'pip install ".[ocr]"' in f.status_reason and "canvas-getter ocr download" in f.status_reason
 
 
 def test_with_no_ocr_given_a_scan_is_exactly_as_in_s2_11(tmp_path):
@@ -934,7 +934,7 @@ def test_turning_ocr_on_later_still_reads_an_unchanged_scan_in_the_background(fc
 
 
 def test_the_ocr_worker_runs_reads_in_order_and_hands_back_errors():
-    from bard.sync import OcrWorker
+    from canvas_getter.sync import OcrWorker
 
     worker = OcrWorker()
     try:
@@ -954,7 +954,7 @@ def test_stopping_the_ocr_worker_cancels_reads_not_started_and_never_blocks_exit
     # Ctrl+C mid-sync must not wait for queued scans; the running page is a daemon thread's.
     import threading
 
-    from bard.sync import OcrWorker
+    from canvas_getter.sync import OcrWorker
 
     release = threading.Event()
     worker = OcrWorker()
@@ -967,7 +967,7 @@ def test_stopping_the_ocr_worker_cancels_reads_not_started_and_never_blocks_exit
 
     assert queued.cancelled()
     assert running.result(timeout=5) is True
-    assert all(t.daemon for t in threading.enumerate() if t.name == "bard-ocr")
+    assert all(t.daemon for t in threading.enumerate() if t.name == "canvas-getter-ocr")
 
 
 def test_an_ocr_error_on_one_file_does_not_stop_the_sync(fc, archive):
@@ -1022,10 +1022,10 @@ def test_an_image_with_no_text_in_a_sync_gets_no_md_is_not_a_problem_and_is_not_
 
 @pytest.fixture
 def cli_user(tmp_path, monkeypatch):
-    """A connected user whose `bard sync` reaches a FakeCanvas with one scanned PDF."""
+    """A connected user whose `canvas-getter sync` reaches a FakeCanvas with one scanned PDF."""
     with FakeCanvas() as canvas:
         canvas.course(1).file("handout.pdf", scanned_pdf())
-        user = User(tmp_path / "BARD", tmp_path / "cfg" / "config.json")
+        user = User(tmp_path / "Canvas Getter", tmp_path / "cfg" / "config.json")
         user.config_file.parent.mkdir()
         user.config_file.write_text(json.dumps({"url": URL, "token": TOKEN}))
         monkeypatch.setattr(cli, "User", lambda: user)
@@ -1033,13 +1033,13 @@ def cli_user(tmp_path, monkeypatch):
 
 
 def save_ocr_setting(user: User, on: bool) -> None:
-    """#130. Save the OCR setting in the user's config, as `bard ocr on` / `off` would."""
+    """#130. Save the OCR setting in the user's config, as `canvas-getter ocr on` / `off` would."""
     config = json.loads(user.config_file.read_text())
     config["choices"] = {"ocr": on}
     user.config_file.write_text(json.dumps(config))
 
 
-def test_bard_sync_reads_scans_with_the_engine_find_engine_found(cli_user, monkeypatch, capsys):
+def test_canvas_getter_sync_reads_scans_with_the_engine_find_engine_found(cli_user, monkeypatch, capsys):
     # The wiring check: drop `ocr=ocr.find_engine()` from the CLI and this fails.
     save_ocr_setting(cli_user, True)  # #130: OCR is off unless the user turns it on
     fake = FakeOcr()
@@ -1093,7 +1093,7 @@ def test_with_the_setting_off_the_engine_is_never_called_even_when_installed(cli
     # the coverage report lists the scan, with a reason that names the fix
     (line,) = [line for line in out.splitlines() if "handout.pdf" in line]
     assert "no text found, probably a scan; OCR is turned off" in line
-    assert "`bard ocr on`" in line and "`bard sync --ocr`" in line
+    assert "`canvas-getter ocr on`" in line and "`canvas-getter sync --ocr`" in line
     assert "not recommended on laptops" in line
 
 
@@ -1107,7 +1107,7 @@ def test_the_saved_setting_off_skips_ocr(cli_user, monkeypatch):
     assert fake.calls == []
 
 
-def test_bard_sync_ocr_runs_ocr_for_one_sync_with_the_setting_off(cli_user, monkeypatch):
+def test_canvas_getter_sync_ocr_runs_ocr_for_one_sync_with_the_setting_off(cli_user, monkeypatch):
     fake = FakeOcr()
     counting_engine(monkeypatch, fake)
 
@@ -1118,7 +1118,7 @@ def test_bard_sync_ocr_runs_ocr_for_one_sync_with_the_setting_off(cli_user, monk
     assert cli_user.load_choices().ocr is False  # one sync only: the setting is not changed
 
 
-def test_bard_sync_no_ocr_skips_ocr_for_one_sync_with_the_setting_on(cli_user, monkeypatch):
+def test_canvas_getter_sync_no_ocr_skips_ocr_for_one_sync_with_the_setting_on(cli_user, monkeypatch):
     save_ocr_setting(cli_user, True)
     fake = FakeOcr()
     looked = counting_engine(monkeypatch, fake)
@@ -1130,7 +1130,7 @@ def test_bard_sync_no_ocr_skips_ocr_for_one_sync_with_the_setting_on(cli_user, m
 
 
 def test_the_quiet_scheduled_sync_honours_the_flag_too(cli_user, monkeypatch, tmp_path):
-    from bard import schedule
+    from canvas_getter import schedule
 
     monkeypatch.setattr(schedule, "home_dir", lambda: tmp_path)
     fake = FakeOcr()
@@ -1181,7 +1181,7 @@ def test_a_mixed_pdf_with_ocr_off_lists_its_unread_pages_and_how_to_turn_ocr_on(
     assert reason == f"1 of 2 pages not read: no text found, probably a scan; {ocr.OCR_OFF_HINT}"
 
 
-def test_bard_ocr_on_and_off_save_the_setting_and_keep_the_token(cli_user, capsys):
+def test_canvas_getter_ocr_on_and_off_save_the_setting_and_keep_the_token(cli_user, capsys):
     assert cli_user.load_choices().ocr is False  # the default
 
     assert cli.main(["ocr", "on"]) == 0
@@ -1197,7 +1197,7 @@ def test_bard_ocr_on_and_off_save_the_setting_and_keep_the_token(cli_user, capsy
     assert "OCR on sync is off" in capsys.readouterr().out
 
 
-def test_bard_ocr_on_installs_and_downloads_nothing_and_says_what_is_missing(cli_user, monkeypatch, capsys):
+def test_canvas_getter_ocr_on_installs_and_downloads_nothing_and_says_what_is_missing(cli_user, monkeypatch, capsys):
     def no_download(*args, **kwargs):
         raise AssertionError("turning OCR on must never download or install")
 
@@ -1223,8 +1223,8 @@ def test_a_sync_with_ocr_on_but_not_installed_says_how_to_install_it(cli_user, m
     assert MODEL_HINT in line and "turned off" not in line
 
 
-def test_bard_ocr_on_without_a_connection_saves_nothing_and_says_why(tmp_path, monkeypatch, capsys):
-    user = User(tmp_path / "BARD", tmp_path / "cfg" / "config.json")
+def test_canvas_getter_ocr_on_without_a_connection_saves_nothing_and_says_why(tmp_path, monkeypatch, capsys):
+    user = User(tmp_path / "Canvas Getter", tmp_path / "cfg" / "config.json")
     monkeypatch.setattr(cli, "User", lambda: user)
 
     assert cli.main(["ocr", "on"]) == 1
@@ -1243,9 +1243,8 @@ def test_an_ocr_setting_that_is_not_true_means_off(cli_user, saved):
 
 
 def test_the_web_sync_button_follows_the_saved_ocr_setting(cli_user, monkeypatch, tmp_path):
-    from bard_web.server import WebServer
-
-    from bard import schedule
+    from canvas_getter import schedule
+    from canvas_getter.web.server import WebServer
 
     monkeypatch.setattr(schedule, "home_dir", lambda: tmp_path)
     fake = FakeOcr()
@@ -1297,7 +1296,7 @@ def test_turning_ocr_on_later_reads_the_scanned_pages_of_an_unchanged_mixed_pdf(
 def test_an_unchanged_typed_pdf_is_not_read_again_with_ocr_wired_in(fc, archive, monkeypatch, engine):
     # NFR-03 (#110): re-extracting every saved PDF was half of an unchanged sync's time. OCR
     # must not bring that back: only PDFs saved with pages not read are opened again.
-    from bard import models
+    from canvas_getter import models
 
     fc.course(1).file("notes.pdf", text_pdf("Readable notes about osmosis"))
     ocr_sync(fc, archive, engine)

@@ -1,6 +1,6 @@
 """Fast, offline demo of the S3-14 first-run setup flow (no real Canvas, no waiting).
 
-Runs the real `bard setup` code against an in-memory FakeCanvas, so the scan, course picking,
+Runs the real `canvas-getter setup` code against an in-memory FakeCanvas, so the scan, course picking,
 running total, speed probe and saved choices all behave exactly as they would live, but return
 instantly. For showing the feature; not a test and not part of the package.
 
@@ -15,8 +15,8 @@ from pathlib import Path
 
 sys.path.insert(0, "tests")
 
-from bard import cli  # noqa: E402
-from bard.user import User  # noqa: E402
+from canvas_getter import cli  # noqa: E402
+from canvas_getter.user import User  # noqa: E402
 from fakes import FakeCanvas, text_pdf  # noqa: E402
 
 
@@ -51,14 +51,14 @@ def main() -> int:
         build_fake_canvas(fc)
         conn = fc.connection()
         with tempfile.TemporaryDirectory() as tmp:
-            user = User(Path(tmp) / "BARD", Path(tmp) / ".bard" / "config.json")
+            user = User(Path(tmp) / "Canvas Getter", Path(tmp) / ".canvas-getter" / "config.json")
             # A fake saved connection so save_choices' "connect first" guard passes. No real
             # token: this is the fake Canvas's address and a placeholder.
             user.config_file.parent.mkdir(parents=True, exist_ok=True)
             user.config_file.write_text('{"url": "https://canvas.fake", "token": "demo-not-real"}')
             # setup reads the token through load_connection(); point it at the fake connection.
             user.load_connection = lambda: conn  # type: ignore[method-assign]
-            print("=== BARD first-run setup demo (fake Canvas, offline) ===\n")
+            print("=== Canvas Getter first-run setup demo (fake Canvas, offline) ===\n")
             return cli.setup_choices(user)
 
 
