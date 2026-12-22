@@ -60,5 +60,20 @@ or `specs/`.
   `include[]=submission` only when asked, as Canvas does.
 - `tests/test_s2_c_file_work.py`: the #146 tests. `README.md`: scores are saved.
 
+## #148 and #149 Course grade, comments and rubric scores
+
+- `src/canvas_getter/grades.py` (new): builds and writes `grades.json`, `grades.md` and each
+  assignment's private section. No network.
+- `canvas_connection.py`: the course list also asks for `total_scores` and `teachers`; per course,
+  one paged `students/submissions` (with `submission_comments` and `rubric_assessment`), one
+  `assignment_groups`, and one grading standard only when the course names one.
+  `get_own_submission()` answers from the bulk read and never asks for the assignment itself.
+- `sync.py`: writes the grade files, and gives finished courses their grades once.
+  `search_index.py`: the `done_grades` table.
+- `models.py` (additive, all with defaults): the grade fields and `without_private()`.
+- `exporter.py`, `web/server.py`, `web/browse.py`, `web/templates/course.html`, `style.css`,
+  `ai_guide.py`: leave private text out of exports and show it on the pages.
+- `tests/test_s2_c_grades.py`, `tests/fakes.py`.
+
 Do not change other files except to wire your code in. If a later item needs a `models.py`
 change beyond a default-valued addition, open a separate pull request for it first.

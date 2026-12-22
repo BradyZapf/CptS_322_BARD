@@ -28,6 +28,7 @@ from .models import (
     CourseItem,
     Module,
     Page,
+    without_private,
 )
 
 
@@ -143,7 +144,10 @@ class Exporter:
             meta.append(f"- Canvas date: {date.isoformat()}")
         if item.local_path:
             meta.append(f"- Source: {item.local_path}")
-        body = item.to_text().strip("\n")
+        body = item.to_text()
+        if isinstance(item, Assignment):  # #148: scores, comments and rubric stay here
+            body = without_private(body)
+        body = body.strip("\n")
         if isinstance(item, Announcement) and item.posted_at is None:
             body = body.replace("\n\nPosted: no date", "", 1)  # saved before dates: claim nothing
         return "\n".join(meta) + "\n\n" + body + "\n"

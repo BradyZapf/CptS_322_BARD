@@ -45,6 +45,10 @@ PAGES_NOT_READ_SCHEMA = ("create table if not exists pages_not_read "
 DONE_COURSES_SCHEMA = ("create table if not exists done_courses (course_id integer primary key, "
                        "done_at text not null, file_count integer not null default 0, "
                        "total_bytes integer not null default 0, parts text not null default '')")
+# #148: past-term courses whose grades were saved. A table of its own, so an index.db made before
+# it still reads as before. A done course without a row gets its grades once more.
+DONE_GRADES_SCHEMA = ("create table if not exists done_grades "
+                      "(course_id integer primary key, version integer not null)")
 # Columns added after the first version of done_courses, for an index.db made by that version.
 _DONE_COURSES_ADDED = {"file_count": "integer not null default 0",
                        "total_bytes": "integer not null default 0",
@@ -153,6 +157,7 @@ class SearchIndex:
         db.execute(OCR_TRIED_SCHEMA)
         db.execute(PAGES_NOT_READ_SCHEMA)
         _ensure_done_courses(db)
+        db.execute(DONE_GRADES_SCHEMA)
         return db
 
     def ocr_tried_reason(self, path: str, mtime: float) -> str:
@@ -262,6 +267,27 @@ class SearchIndex:
             if owned:
                 db.close()
         item.first_seen = datetime.fromisoformat(seen_at)
+
+    def graded_courses(self, version: int) -> set[int]:
+        """#148. The past-term courses whose grades are already saved in this format."""
+        db, owned = self._open()
+        try:
+            return {row[0] for row in db.execute(
+                "select course_id from done_grades where version >= ?", (version,))}
+        finally:
+            if owned:
+                db.close()
+
+    def mark_course_graded(self, course_id: int, version: int) -> None:
+        db, owned = self._open()
+        try:
+            db.execute("insert or replace into done_grades (course_id, version) values (?, ?)",
+                       (course_id, version))
+            if owned:
+                db.commit()
+        finally:
+            if owned:
+                db.close()
 
     def done_courses(self) -> dict[int, DoneCourse]:
         """S3-14. Every fully stored past-term course, by course id."""

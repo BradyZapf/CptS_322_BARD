@@ -105,6 +105,8 @@ index.db                  search index (SQLite); rebuilt from the files, never e
     announcements/        <title>-<id>.md  (title, posted date, message)
     discussions/          <title>-<id>.md  (the topic and its replies)
     modules/              <module name>-<id>.md
+    grades.md             the grade Canvas shows, group weights, drop rules, every score
+    grades.json           the same for a program (has a "version" number)
     files/                <name>-<id>.<ext>  and its text copy <name>-<id>.<ext>.md
     submissions/          <assignment title>-<file name>-<id>.<ext>  (the student's own hand-ins)
 ```
@@ -114,6 +116,14 @@ index.db                  search index (SQLite); rebuilt from the files, never e
   modules point at items.
 - Characters that are not allowed in file names on Windows, macOS or Linux become `_`.
 - Read the `.md` copies first; open an original only when you need its layout or images.
+
+## Grades and feedback
+
+`<course code>/grades.md` and `grades.json` hold what Canvas says about the student's grade. Each
+assignment's `.md` ends with a `## Grade and feedback (private)` part when there are instructor
+comments or a rubric. Use them when the student asks what to study: look for low scores, rubric
+rows that lost points and what the comments say. Nothing there is predicted by {p}, and "final"
+counts ungraded work as zero. Work not handed in through Canvas is never "missing".
 
 ## Modules
 

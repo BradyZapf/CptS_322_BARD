@@ -414,6 +414,18 @@ class FakeAssignment:
     submitted_at: datetime | None = None
     # #146: what grading adds to the submission: score, grade, workflow_state, excused, ...
     result: dict = field(default_factory=dict)
+    # #148, #149: extra fields of the assignment (assignment_group_id, rubric, peer_reviews,
+    # submission_types, ...), and the comments and rubric scores on the submission
+    extra: dict = field(default_factory=dict)
+    comments: list[dict] = field(default_factory=list)
+    assessment: dict = field(default_factory=dict)
+
+    def comment(self, author_id: int, name: str, text: str, files: tuple[str, ...] = ()) -> dict:
+        """A submission comment, as Canvas sends one. author_id FAKE_USER["id"] is the student."""
+        c = {"id": self.canvas._new_id(), "author_id": author_id, "author_name": name, "comment": text,
+             "created_at": _iso(FIRST_SEEN), "attachments": [{"display_name": f} for f in files]}
+        self.comments.append(c)
+        return c
 
     def graded(self, score: float | None, grade: str | None = None, **more: object) -> FakeAssignment:
         """The instructor grades it (again). Works with nothing handed in, like a paper exam."""
@@ -431,12 +443,17 @@ class FakeAssignment:
     def json(self) -> dict:
         return {"id": self.assignment_id, "course_id": self.course_id, "name": self.title,
                 "due_at": _iso(self.due), "points_possible": 10, "submission_types": ["online_upload"],
-                "description": self.description}
+                "description": self.description, **self.extra}
 
     def listed_json(self, with_submission: bool) -> dict:
         """One entry of the assignment list. Canvas adds the submission only when asked to
         (include[]=submission), and without its attachments' text."""
         return {**self.json(), "submission": self.submission_json()} if with_submission else self.json()
+
+    def graded_json(self) -> dict:
+        """One entry of students/submissions with comments and rubric scores included."""
+        out = {**self.submission_json(), "submission_comments": self.comments}
+        return {**out, "rubric_assessment": self.assessment} if self.assessment else out
 
     def submission_json(self) -> dict:
         """The user's own submission. Canvas answers this even when nothing was handed in."""
@@ -551,6 +568,30 @@ class FakeCourse:
         self.discussions: list[FakeDiscussion] = []  # #73: course discussion topics
         self.groups: list[FakeGroup] = []  # #73: the student's groups in this course
         self.modules: list[tuple[int, str, list[dict]]] = []  # (module id, name, items as Canvas sends them)
+        # #148: what Canvas says about the grade. Empty/None is left out of the JSON.
+        self.assignment_groups: list[dict] = []
+        self.weighted: bool | None = None
+        self.scores: dict | None = None  # computed_current_score, computed_final_grade, ...
+        self.hide_final_grades = False
+        self.teachers: dict[int, str] = {}
+        self.standard: dict | None = None  # {"id", "title", "grading_scheme"}
+
+    def assignment_group(self, name: str, weight: float = 0, **rules: object) -> int:
+        group_id = self.canvas._new_id()
+        self.assignment_groups.append({"id": group_id, "name": name, "group_weight": weight,
+                                       "rules": rules})
+        return group_id
+
+    def grade_json(self, query: dict[str, list[str]]) -> dict:
+        """The course list entry, with what include[]=total_scores and teachers add."""
+        out = self.json()
+        include = query.get("include[]", [])
+        if "teachers" in include and self.teachers:
+            out["teachers"] = [{"id": i, "display_name": n} for i, n in self.teachers.items()]
+        if "total_scores" in include and self.scores is not None:
+            shown = {} if self.hide_final_grades else self.scores
+            out["enrollments"] = [{"type": "student", **shown}]
+        return out
 
     def as_course(self) -> Course:
         """This course as Canvas Getter's own Course, for calling CanvasConnection.get_course_items."""
@@ -630,8 +671,15 @@ class FakeCourse:
         return g
 
     def json(self) -> dict:
-        return {"id": self.course_id, "name": self.name, "course_code": self.code,
-                "term": {"name": self.term}, "syllabus_body": self.syllabus}
+        out = {"id": self.course_id, "name": self.name, "course_code": self.code,
+               "term": {"name": self.term}, "syllabus_body": self.syllabus}
+        if self.weighted is not None:
+            out["apply_assignment_group_weights"] = self.weighted
+        if self.hide_final_grades:
+            out["hide_final_grades"] = True
+        if self.standard:
+            out["grading_standard_id"] = self.standard["id"]
+        return out
 
 
 @dataclass
@@ -772,7 +820,7 @@ class FakeCanvas:
             return FAKE_USER
         if path == "/api/v1/courses":
             active_only = query.get("enrollment_state") == ["active"]
-            return [c.json() for c in self.courses if c.active or not active_only]
+            return [c.grade_json(query) for c in self.courses if c.active or not active_only]
         if path == "/api/v1/announcements":
             codes = query.get("context_codes[]", [])
             wanted = [c for c in self.courses if f"course_{c.course_id}" in codes]
@@ -813,6 +861,15 @@ class FakeCanvas:
                  "/groups": lambda: [g.json() for g in c.groups]}  # #73
         if rest == "":
             return c.json()
+        if rest == "/assignment_groups":  # #148
+            return c.assignment_groups
+        if rest == "/students/submissions":
+            assert query.get("student_ids[]") == ["self"], "only the user's own submissions"
+            include = set(query.get("include[]", []))
+            assert include == {"submission_comments", "rubric_assessment"}  # never read_status
+            return [a.graded_json() for a in c.assignments]
+        if m := re.fullmatch(r"/grading_standards/(\d+)", rest):
+            return c.standard if c.standard and c.standard["id"] == int(m.group(1)) else None
         if rest in lists:
             blocked_tab = "discussions" if rest == "/discussion_topics" else rest[1:]
             return 403 if blocked_tab in c.blocked else lists[rest]()
@@ -828,8 +885,7 @@ class FakeCanvas:
             a = next((a for a in c.assignments if a.assignment_id == int(m.group(1))), None)
             return a.submission_json() if a else None
         if m := re.fullmatch(r"/assignments/(\d+)", rest):
-            # S2-12: CanvasConnection.get_own_submission() fetches the assignment itself first
-            # (canvasapi's get_submission() hangs off an Assignment object), then its submission.
+            # A real Canvas marks the assignment viewed on this GET, so a sync never sends it.
             a = next((a for a in c.assignments if a.assignment_id == int(m.group(1))), None)
             return a.json() if a else None
         return None

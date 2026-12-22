@@ -8,6 +8,20 @@
   {% if c.new_count %}<span>{{ c.new_count }} new since last sync</span>{% endif %}
 </p>
 <p class="export-link"><a href="{{ base }}/export/course/{{ c.code | path_url }}">Export this course &#8594;</a></p>
+{% if grades and grades.overall %}
+<section class="course-grade" aria-labelledby="grade-h">
+  <h2 id="grade-h">Grade</h2>
+  <p>Canvas shows: {{ grades.overall.text }}</p>
+  {% if grades.groups %}
+  <ul>
+  {% for g in grades.groups %}
+    <li>{{ g.name }}{% if grades.weighted is sameas false %} (no weight){% elif grades.weighted and g.weight is not none %} ({{ g.weight }}%){% endif %}</li>
+  {% endfor %}
+  </ul>
+  {% endif %}
+  <p><a href="{{ base }}/item/{{ (c.code ~ '/grades.md') | path_url }}">All scores and drop rules &#8594;</a></p>
+</section>
+{% endif %}
 {% set scans = c.items | selectattr("status", "equalto", "scan") | list | length %}
 {% if scans == 1 %}<p class="muted scan-note">1 file is a scan. You can open it, but search can't look inside.</p>
 {% elif scans %}<p class="muted scan-note">{{ scans }} files are scans. You can open them, but search can't look inside.</p>

@@ -470,7 +470,9 @@ def test_scores_need_no_request_of_their_own(fc):
 
     (quiz,) = [i for i in items if isinstance(i, Assignment)]
     assert quiz.is_graded()
-    assert not any("submissions" in p for _, p in fc.requests)
+    # #148/#149: only the one bulk read for the whole course, never one per assignment
+    assert [p for _, p in fc.requests if "submissions" in p] == [
+        f"/api/v1/courses/{c.course_id}/students/submissions"]
 
 
 @pytest.mark.parametrize(("submission", "expected"), [
@@ -493,7 +495,7 @@ def test_no_score_line_when_canvas_says_nothing_about_a_submission():
 
 
 def test_the_score_line_does_not_disturb_reading_the_archive_back(fc, archive, tmp_path):
-    from bard_web.export import build_document
+    from canvas_getter.web.export import build_document
     fc.course(1).assignment("Essay 1").graded(8.5)
     fc.sync(archive)
 
@@ -502,4 +504,4 @@ def test_the_score_line_does_not_disturb_reading_the_archive_back(fc, archive, t
     (loaded,) = user.courses[0].items
     assert (loaded.title, loaded.points_possible) == ("Essay 1", 10)
     exported = "\n".join(build_document(archive, "FAKE-101", set()))
-    assert exported.count("Score: 8.5") == 1 and exported.count("Points:") == 1
+    assert "Score:" not in exported and exported.count("Points:") == 1  # #148: scores stay here

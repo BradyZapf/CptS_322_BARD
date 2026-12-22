@@ -403,6 +403,8 @@ def test_a_past_course_whose_submission_could_not_be_read_is_tried_again(archive
         fc.course(1, term="2026 Fall", active=True)
         winter = fc.course(2, term="2026 Winter", active=False)
         homework = winter.assignment("Homework 1")
+        # #149: the bulk read, and the one-at-a-time read the sync falls back to
+        fc.fail(UNREACHABLE, path=f"/api/v1/courses/{winter.course_id}/students/submissions")
         fc.fail(UNREACHABLE,
                 path=f"/api/v1/courses/{winter.course_id}/assignments/{homework.assignment_id}/submissions/self")
 

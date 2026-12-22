@@ -19,6 +19,7 @@ from concurrent.futures import Future, ThreadPoolExecutor
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
+from . import grades
 from .ai_guide import GUIDE_NAME, write_guide
 from .canvas_connection import (
     LOCKED_REASON,
@@ -38,6 +39,7 @@ from .models import (
     FileStatus,
     Submission,
     is_partly_read,
+    split_saved_description,
     write_atomic,
 )
 from .ocr import MissingOcr
@@ -219,6 +221,7 @@ class SyncCoursework:
         self.max_workers = max_workers
         self._handoff: _OcrHandoff | None = None  # set only while sync() runs its OCR worker
         self._onetime_ids: set[int] = set()  # S3-14: past-term courses downloaded once this run
+        self._grades_only: list[Course] = []  # #148: done courses that still need their grades
         self._transient_failure = False  # S3-14: a file in the current course could not be fetched
         self._ocr_jobs: list[_OcrJob] = []
         self._indexed: dict[str, int] | None = None  # what index.db holds, read on first need
@@ -233,8 +236,9 @@ class SyncCoursework:
         # readable by others, tighten it and say so once before saving anything into it.
         if secure_dir(self.archive, strict=False):
             self.progress.message(f"Tightened {self.archive} so only you can read it.")
-        for leftover in self.archive.glob(f"*/*/{SAVING_PREFIX}*"):  # from a sync that was killed
-            shutil.rmtree(leftover, ignore_errors=True)
+        for pattern in (f"*/{SAVING_PREFIX}*", f"*/*/{SAVING_PREFIX}*"):  # from a killed sync
+            for leftover in self.archive.glob(pattern):
+                shutil.rmtree(leftover, ignore_errors=True)
 
         # 1.1.2 verifyToken(): a rejected token stops the sync before anything is saved
         try:
@@ -254,7 +258,7 @@ class SyncCoursework:
         except CanvasUnreachable as e:  # still failing after every retry
             report.record_missed("course list", str(e))
             return report
-        self._onetime_ids = set()
+        self._onetime_ids, self._grades_only = set(), []
         if self.choices.courses is not None or (self.choices.past_terms and term is None):
             courses = self._choose_courses(courses, report, past_terms=term is None)
         report.courses = courses
@@ -299,6 +303,7 @@ class SyncCoursework:
                 wanted += [course.course_id for course in all_term_courses
                            if course.course_id not in active_ids and course.course_id not in wanted]
         done = self.index.done_courses()
+        graded = self.index.graded_courses(grades.FORMAT_VERSION)
         selected: list[Course] = []
         for course_id in wanted:
             if course_id in active_ids:
@@ -306,6 +311,8 @@ class SyncCoursework:
             elif course_id in by_id:
                 stored = done.get(course_id)
                 if stored is not None and (self.choices.parts or set()) <= stored.parts:
+                    if course_id not in graded and "assignments" in stored.parts:
+                        self._grades_only.append(by_id[course_id])
                     continue  # past term, already fully stored with these parts: no re-fetch
                 self._onetime_ids.add(course_id)  # past term, not yet stored: fetch once now
                 selected.append(by_id[course_id])
@@ -357,6 +364,9 @@ class SyncCoursework:
                         item.item_id: pool.submit(self._fetch_submission, course, item)
                         for item in items if isinstance(item, Assignment)
                     } if "submissions" in selected_parts else {}
+                    assignments = [item for item in items if isinstance(item, Assignment)]
+                    graded = (self._prepare_grades(course, assignments)
+                              if "assignments" in selected_parts else None)
                     with self.index.batch():
                         files: list[CourseFile] = []
                         for item in items:
@@ -380,6 +390,7 @@ class SyncCoursework:
                                     report.record_missed(f"{item.title} (replies)", item.blocked_reason)
                                 course.items.append(item)
                         self._save_files(course, files, report, pool=pool)
+                    self._write_grades(course, graded, assignments, report)
                     self.progress.course_finished()
                     if course.course_id in self._onetime_ids and self._fully_stored(course, report):
                         # S3-14: this past-term course has had its one-time download. Record it,
@@ -396,6 +407,9 @@ class SyncCoursework:
                     self._finish_ocr(report)  # what OCR already read is kept too
                     self._mark_done()
                     return report
+
+        if in_a_row < GIVE_UP_AFTER:
+            self._sync_old_grades(report)
 
         # #117: wait for the scans still being read, and finish those files, before the
         # meaning index embeds the new .md files and before the report is shown
@@ -414,6 +428,88 @@ class SyncCoursework:
 
         # 1.1.4 summarize() happens in the UI, which calls report.summarize()
         return report
+
+    def _prepare_grades(self, course: Course, assignments: list[Assignment]) -> dict | None:
+        """#148/#149. Work out grades.json before the assignments are saved, so each .md gets its
+        group, comments and rubric. None when the connection read nothing about grades."""
+        if not course.grade_data:
+            return None
+        results = getattr(self.connection, "part_results", None) or {}
+        listed = results.get("assignments", "")
+        if listed.startswith(("blocked: ", "error: ")):
+            course.grade_data["assignments_problem"] = listed.split(": ", 1)[1]
+            if listed.startswith("error: "):
+                course.grade_data["transient"] = True  # worth asking again
+        try:
+            data = grades.build(course, assignments, grades.load(self.archive / safe_name(course.code)))
+            grades.annotate(assignments, data)
+        except Exception:  # an answer shaped in a way we did not expect
+            for a in assignments:
+                a.group_text = a.feedback = ""
+            return {}  # _write_grades says so
+        return data
+
+    def _write_grades(self, course: Course, data: dict | None, assignments: list[Assignment],
+                      report: SyncReport) -> None:
+        """grades.json and grades.md. Not coursework items: not indexed, listed or counted."""
+        if data is None:
+            return
+        not_read = "not saved: Canvas answered in a way Canvas Getter does not understand"
+        if not data:
+            report.record_missed(f"{course.code} grades", not_read)
+            return
+        paths = {a.item_id: a.local_path for a in assignments}
+        for row in data["assignments"]:
+            row["path"] = paths.get(row["id"]) or row.get("path") or ""
+        folder = self.archive / safe_name(course.code)
+        try:
+            folder.mkdir(parents=True, exist_ok=True)
+            grades.write(folder, data)
+        except (AttributeError, KeyError, TypeError, ValueError):
+            report.record_missed(f"{course.code} grades", not_read)
+            return
+        except OSError as e:
+            report.record_missed(f"{course.code} grades", _not_saved(e))
+            self._transient_failure = True
+            return
+        if not course.grade_data.get("transient"):
+            self.index.mark_course_graded(course.course_id, grades.FORMAT_VERSION)
+
+    def _sync_old_grades(self, report: SyncReport) -> None:
+        """#148. A past-term course stored before grades were saved gets them once: the
+        assignment list and the grade reads. No files, pages or submissions are fetched."""
+        in_a_row = 0
+        for course in self._grades_only:
+            if in_a_row >= GIVE_UP_AFTER:  # Canvas is down: the next sync asks again
+                return
+            try:
+                items = self.connection.get_course_items(course, {"assignments"})
+            except TokenRejected:
+                report.record_missed(f"{course.code} grades", TOKEN_REJECTED)
+                return
+            except (NotAvailable, CanvasUnreachable) as e:
+                report.record_missed(f"{course.code} grades", getattr(e, "reason", str(e)))
+                in_a_row = in_a_row + 1 if isinstance(e, CanvasUnreachable) else 0
+                continue
+            in_a_row = 0
+            assignments = [item for item in items if isinstance(item, Assignment)]
+            data = self._prepare_grades(course, assignments)
+            with self.index.batch():
+                for a in assignments:
+                    self._keep_saved_description(course, a)
+                    self._save_text(course, a, report)
+                self._write_grades(course, data, assignments, report)
+
+    def _keep_saved_description(self, course: Course, a: Assignment) -> None:
+        """A closed course can lock an assignment's description. Keep the one saved before."""
+        if a.description:
+            return
+        folder = self.archive / safe_name(course.code) / "assignments"
+        for path in folder.glob(f"*-{a.item_id}.md"):
+            try:
+                a.description = split_saved_description(path.read_text(encoding="utf-8"))
+            except (OSError, UnicodeDecodeError):
+                pass
 
     def _mark_done(self) -> None:
         """S3-14. Record the past-term courses waiting to be marked, except one with scans still
@@ -732,7 +828,10 @@ class SyncCoursework:
             return
         if result is None:
             return  # nothing handed in: not an error
-        assignment.submission = result
+        if assignment.submission is None:
+            assignment.submission = result
+        else:  # keep what the assignment list said (#146, #148); only the files are new
+            assignment.submission.attachments = result.attachments
         jobs: list[tuple[CourseFile, str, Future[tuple[bytes | None,
                                                        NotAvailable | CanvasUnreachable | None]] | None]] = []
         for attachment in result.attachments:

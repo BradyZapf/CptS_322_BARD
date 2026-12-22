@@ -58,7 +58,7 @@ from markupsafe import Markup
 from werkzeug.datastructures import MultiDict
 from werkzeug.serving import ThreadedWSGIServer
 
-from canvas_getter import __version__, archive_folder, last_sync, schedule
+from canvas_getter import __version__, archive_folder, grades, last_sync, schedule
 from canvas_getter import setup as canvas_getter_setup
 from canvas_getter.cli import (
     REVOKE_HINT,
@@ -69,7 +69,7 @@ from canvas_getter.cli import (
     remove_token,
 )
 from canvas_getter.exporter import Exporter
-from canvas_getter.models import split_posted_header
+from canvas_getter.models import PRIVATE_HEADING, split_posted_header
 from canvas_getter.names import APP_NAME, FEEDBACK_EMAIL, RELEASES_URL, SLUG
 from canvas_getter.ocr import LAPTOP_WARNING
 from canvas_getter.search_index import WEB_MEANING_OFF, SearchIndex
@@ -911,7 +911,8 @@ class WebServer:
             name = "" if name == course_code else name
             title = f"{name} ({course_code})" if name else course_code
             return _page("course.html", title, base, active="courses", crumbs=crumbs, name=name,
-                         c=view, unorganised=unorganised, open_limit=_MODULES_OPEN_LIMIT)
+                         c=view, unorganised=unorganised, open_limit=_MODULES_OPEN_LIMIT,
+                         grades=grades.load(self.storage_path / course_code))
 
         @app.route(f"{base}/item/<path:local_path>")
         def item_view(local_path: str) -> Response | str:
@@ -956,8 +957,17 @@ class WebServer:
 
             # The page shows the title, due date and points itself, in the user's own timezone, so
             # the saved header (its due date is in UTC) is not shown a second time.
-            if kind_of_path(local_path) == "assignment":
+            header: list[str] = []  # the Score and Group lines of an assignment
+            private = ""  # comments and rubric are plain text, so they are not read as HTML
+            if kind_of_path(local_path) == "grades":
+                private, raw = body_from_md(raw), ""
+            elif kind_of_path(local_path) == "assignment":
+                raw, _, private = raw.partition(f"\n{PRIVATE_HEADING}\n")
                 _, points, raw = split_assignment_header(body_from_md(raw))
+                lines = raw.split("\n")
+                while lines and lines[0].startswith(("Score: ", "Group: ")):
+                    header.append(lines.pop(0))
+                raw = "\n".join(lines)
                 meta["points"] = None if points is None else f"{points:g}"
             elif kind_of_path(local_path) == "announcement":
                 raw = split_posted_header(body_from_md(raw))[1]
@@ -965,8 +975,11 @@ class WebServer:
                 raw = body_from_md(raw)
 
             # The .md files store HTML (from Canvas).  Sanitise before display.
-            return _page("item.html", title, base, crumbs=crumbs,
-                         content=Markup(_sanitise(raw)), **meta)
+            content = Markup("").join(Markup("<p>{}</p>").format(line) for line in header)
+            content += Markup(_sanitise(raw))
+            if private:
+                content += Markup('<div class="private-grade">{}</div>').format(private.strip())
+            return _page("item.html", title, base, crumbs=crumbs, content=content, **meta)
 
         @app.route(f"{base}/search")
         def search() -> str:
