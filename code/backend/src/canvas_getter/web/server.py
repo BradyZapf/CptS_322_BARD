@@ -38,6 +38,7 @@ import hmac
 import html
 import mimetypes
 import os
+import platform
 import re
 import secrets
 import subprocess
@@ -56,7 +57,7 @@ from markupsafe import Markup
 from werkzeug.datastructures import MultiDict
 from werkzeug.serving import ThreadedWSGIServer
 
-from canvas_getter import archive_folder, last_sync, schedule
+from canvas_getter import __version__, archive_folder, last_sync, schedule
 from canvas_getter import setup as canvas_getter_setup
 from canvas_getter.cli import (
     REVOKE_HINT,
@@ -67,7 +68,7 @@ from canvas_getter.cli import (
     remove_token,
 )
 from canvas_getter.exporter import Exporter
-from canvas_getter.names import APP_NAME, SLUG
+from canvas_getter.names import APP_NAME, FEEDBACK_EMAIL, SLUG
 from canvas_getter.ocr import LAPTOP_WARNING
 from canvas_getter.search_index import SearchIndex
 from canvas_getter.semantic import Embedder
@@ -336,13 +337,24 @@ def _local_time(when: datetime | None) -> str:
     return format_local(when)
 
 
+def _feedback_link() -> str:
+    """The "Send feedback" address: a new email in the user's own mail program, with the version
+    and the system filled in. Canvas Getter itself sends nothing."""
+    system = {"Darwin": "macOS"}.get(platform.system(), platform.system())
+    subject = quote(f"{APP_NAME} feedback")
+    body = quote("What were you trying to do?\r\n\r\n\r\nWhat happened, or what would you like?\r\n\r\n\r\n"
+                 f"{APP_NAME} {__version__} on {system}")
+    return f"mailto:{FEEDBACK_EMAIL}?subject={subject}&body={body}"
+
+
 def _page(template: str, title: str, base: str, active: str = "",
           crumbs: list[tuple[str, str]] | None = None, search_query: str = "",
           **context: object) -> str:
     """Render one page of templates/ inside the shared layout (base.html)."""
     nav = [(key, label, f"{base}{path}") for key, label, path in _NAV]
     return render_template(template, title=title, app_name=APP_NAME, base=base, nav=nav,
-                           active=active, crumbs=crumbs or [], query=search_query, **context)
+                           active=active, crumbs=crumbs or [], query=search_query,
+                           feedback_email=FEEDBACK_EMAIL, feedback_link=_feedback_link(), **context)
 
 
 def _total_line(total: canvas_getter_setup.StorageTotal, with_count: bool = True) -> str:

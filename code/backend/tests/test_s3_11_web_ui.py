@@ -9,15 +9,19 @@ is on the page (text, links, escaping), not only the status code.
 
 from __future__ import annotations
 
+import html
 import os
 import re
 import sqlite3
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
+from urllib.parse import parse_qs, unquote
 
 import pytest
 
+from canvas_getter import __version__
 from canvas_getter.models import SCANNED_REASON, CourseFile, Page
+from canvas_getter.names import FEEDBACK_EMAIL
 from canvas_getter.search_index import SearchIndex
 from canvas_getter.user import User
 from canvas_getter.web import browse
@@ -833,3 +837,25 @@ def test_if_the_reader_fails_a_waiting_visit_reads_the_file_itself(synced, monke
     threading.Timer(0.2, lambda: (browse._STATUS_IN_FLIGHT.pop(key), gone.set())).start()
     status = browse._file_status(scan, scan.with_name(scan.name + ".md"))  # their read failed
     assert status == ("unreadable", SCANNED_REASON)
+
+
+# ------------------------------------------------------------------ send feedback
+
+
+@pytest.mark.parametrize("path", ["", "setup", "search?q=recursion"])
+def test_every_page_offers_send_feedback_with_nothing_from_the_archive(synced, path):
+    server, client = _client(synced)
+    body = _get(server, client, path)
+    link = html.unescape(re.search(r'<a href="(mailto:[^"]+)">Send feedback</a>', body).group(1))
+    address, _, query = link.removeprefix("mailto:").partition("?")
+    sent = parse_qs(query, strict_parsing=True)
+    assert address == FEEDBACK_EMAIL and f"or email {FEEDBACK_EMAIL}." in body
+    assert set(sent) == {"subject", "body"} and sent["subject"] == ["Canvas Getter feedback"]
+    assert f"Canvas Getter {__version__} on " in sent["body"][0]
+    for private in (server.secret, str(synced), "FAKE-101", "recursion"):
+        assert private not in unquote(link)
+
+
+def test_the_readme_gives_the_same_feedback_address():
+    readme = Path(__file__).resolve().parents[3] / "README.md"
+    assert FEEDBACK_EMAIL in readme.read_text(encoding="utf-8")
