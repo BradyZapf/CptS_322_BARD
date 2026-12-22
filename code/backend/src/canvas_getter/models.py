@@ -25,7 +25,7 @@ from typing import Any
 import docx
 from pypdf import PasswordType, PdfReader
 
-from . import file_text
+from . import file_text, page_picker
 from .ocr import (
     MIN_OCR_LETTERS,
     WAITING,
@@ -83,6 +83,30 @@ def pages_to_ocr(pages: list[str]) -> list[int]:
     """Which pages of a PDF need OCR, given each page's own text: those with none. The one place
     that decides."""
     return [number for number, text in enumerate(pages) if not text.strip()]
+
+
+_PICTURE_SUFFIXES = (".docx", ".pptx")  # whose pictures the page picker can have read (#136)
+_SLIDE_LINE = re.compile(r"^(?=\[slide \d+\]$)", re.MULTILINE)
+_A_WORD = re.compile(r"[^\W\d_]{2,}|\d+")
+
+
+def new_lines(typed: str, read: str) -> list[str]:
+    """#136: the lines OCR read that the typed text does not already say: a line most of whose
+    words are typed is the typed text read back."""
+    known = set(_A_WORD.findall(typed.lower()))
+    return [line for line in read.splitlines()
+            if (words := _A_WORD.findall(line.lower()))
+            and sum(word in known for word in words) < 0.8 * len(words)]
+
+
+def add_read_text(typed: str, read: str) -> str:
+    """A page's text after OCR: what was read where there was no real text layer (none, or
+    garbled), else the typed text with only the new lines under it."""
+    if not read.strip():
+        return typed
+    if not typed.strip() or page_picker.is_garbled(typed):
+        return read
+    return "\n".join([typed, *new_lines(typed, read)])
 
 
 def page_marked(pages: list[str]) -> str:
@@ -437,6 +461,7 @@ class CourseFile(CourseItem):
     # S3-12: why OCR could not read this file on this sync; "" if OCR was not tried or worked.
     # The sync remembers it in index.db, so an unchanged file is not OCR'd again every sync.
     ocr_tried: str = ""
+    picked: bool = False  # #136: its pages or pictures were picked over for OCR, all of them
 
     def to_text(self) -> str:
         return self.text
@@ -470,6 +495,8 @@ class CourseFile(CourseItem):
             return self._save_pdf_text(path, ocr, on_ocr)
         if suffix in _IMAGE_SUFFIXES:
             return self._ocr_image(path, ocr, on_ocr)
+        if suffix in _PICTURE_SUFFIXES and getattr(ocr, "picks", False):
+            return self._save_with_pictures(path, ocr, on_ocr)
         text, reason = self._read_text(path)
         if text is None:
             if reason:  # a Word file that could not be read, not just "not applicable"
@@ -480,7 +507,7 @@ class CourseFile(CourseItem):
 
     def check_still_readable(self, path: Path, ocr: Any = None, tried: str = "",
                              on_ocr: Callable[[], None] | None = None,
-                             pages_not_read: str = "") -> bool:
+                             pages_not_read: str = "", picked: bool = False) -> bool:
         """S2-11. On a sync where `path` is unchanged (so it is not re-downloaded and its .md,
         if any, is not rewritten), re-check the saved original so a file that was unreadable is
         still reported as unreadable, with its reason, instead of silently going quiet. Only
@@ -497,6 +524,9 @@ class CourseFile(CourseItem):
         remembered as saved with pages not read (`pages_not_read` is that reason, or ""), or one
         where OCR failed: it is re-checked, to report the missing pages again, or to OCR them
         now that OCR is installed.
+
+        #136: with a reader that picks pages, a PDF, slide deck or Word file saved without OCR
+        is picked over once; `picked` says the sync remembers that it was.
         """
         md = path.with_name(path.name + ".md")
         if left := unfinished(path):  # the time limit stopped a sync partway through this file
@@ -514,12 +544,18 @@ class CourseFile(CourseItem):
                 return self.extract_text(path, ocr, on_ocr)
             return False
         has_text = md.is_file() and md.stat().st_size > 0
+        if (getattr(ocr, "picks", False) and not picked and not tried
+                and (suffix in _PICTURE_SUFFIXES or (suffix == _PDF_SUFFIX and has_text))):
+            return self.extract_text(path, ocr, on_ocr)
         if suffix != _PDF_SUFFIX:
             if has_text:
                 return False
             _, reason = self._read_text(path)
             if reason:
                 self.status, self.status_reason = FileStatus.UNREADABLE, reason
+            return False
+        if picked and pages_not_read:  # #136: pictures of typed pages OCR failed on
+            self.status_reason = pages_not_read
             return False
         if has_text and not pages_not_read and tried in ("", OCR_NO_TEXT_REASON):
             return False  # every page was read, or its blank pages were OCR'd and are empty
@@ -553,6 +589,8 @@ class CourseFile(CourseItem):
         if pages is None:
             self.status, self.status_reason = FileStatus.UNREADABLE, reason
             return False
+        if pages and getattr(ocr, "picks", False):
+            return self._save_picked_pdf(path, pages, ocr, on_ocr)
         blank = pages_to_ocr(pages)
         if not blank:
             if not pages:  # a PDF with no pages at all
@@ -603,6 +641,99 @@ class CourseFile(CourseItem):
         if ocr is not None:  # with no OCR given at all, exactly as S2-11: no note
             self.status_reason = _pages_not_read(len(blank), len(pages), why)
         return True
+
+    def _save_picked_pdf(self, path: Path, pages: list[str], ocr: Any,
+                         on_ocr: Callable[[], None] | None) -> bool:
+        """#136: the reader picks which pages to read. Typed text is saved first and never
+        lost: what OCR reads is added to it."""
+        typed = "\n".join(pages)
+        untyped = pages_to_ocr(pages)
+        if len(untyped) < len(pages):
+            self._write_md(path, typed)  # there to search while OCR works, or if it is stopped
+        if untyped and on_ocr:
+            on_ocr()
+        texts, why = ocr.read_pdf(path, list(range(len(pages))))
+        merged = pages if texts is None else [add_read_text(p, t or "")
+                                              for p, t in zip(pages, texts, strict=True)]
+        added = merged != pages
+        if added and len(untyped) == len(pages) and count_letters("".join(merged)) < MIN_OCR_LETTERS:
+            merged, added = pages, False
+        waiting = 0 if texts is None else pages_left(path)
+        missed = [i for i in range(len(pages)) if texts is None or texts[i] is None]
+        if added:
+            for i in missed:
+                if i in untyped:
+                    merged[i] = "(not read yet)" if waiting else "(not read)"
+            self._write_md(path, page_marked(merged), read_by=getattr(ocr, "name", ""))
+        if not waiting:
+            clear_pages(path)
+            self.picked = True
+            self.ocr_tried = why if missed else ""
+        if not added and len(untyped) == len(pages):  # nothing to save
+            if waiting:
+                self.status, self.status_reason = FileStatus.SAVED, _pages_waiting(waiting)
+            else:
+                self.ocr_tried = why or OCR_NO_TEXT_REASON
+                self.status, self.status_reason = FileStatus.UNREADABLE, self.ocr_tried
+            return False
+        if added:
+            self.status, self.status_reason = FileStatus.SAVED, OCR_REASON
+        else:
+            self.text = typed
+        if waiting:
+            self.status, self.status_reason = FileStatus.SAVED, _pages_waiting(waiting)
+        elif missed and why:
+            self.status_reason = _pages_not_read(len(missed), len(pages), why)
+        return len(untyped) < len(pages) or added
+
+    def _save_with_pictures(self, path: Path, ocr: Any, on_ocr: Callable[[], None] | None) -> bool:
+        """#136: a slide deck or Word file, and the writing in its pictures: a slide's under its
+        `[slide N]` line, a Word file's at the end."""
+        typed, reason = self._read_text(path)
+        deck = path.suffix.lower() != _WORD_SUFFIX
+        pictures = (file_text.pptx_pictures if deck else file_text.docx_pictures)(path)
+        if not pictures:
+            self.picked = True
+            if typed is None:
+                self.status, self.status_reason = FileStatus.UNREADABLE, reason
+                return False
+            self._write_md(path, typed)
+            return True
+        if typed is not None:
+            self._write_md(path, typed)
+        elif on_ocr:
+            on_ocr()
+        texts, why = ocr.read_pictures(path, pictures)
+        parts = _SLIDE_LINE.split(typed or "") if deck else [typed or ""]
+        parts = [part.rstrip("\n") for part in parts if part.strip()]
+        added = False
+        for picture, read in zip(pictures, texts or [], strict=False):
+            if not read:
+                continue
+            heading = f"[slide {picture.slide}]"
+            at = next((i for i, part in enumerate(parts)
+                       if not deck or part.split("\n")[0] == heading), None)
+            if at is None:
+                parts.append(heading if deck else "")
+                at = len(parts) - 1
+            if lines := new_lines(parts[at], read):
+                parts[at] = "\n".join([*([parts[at]] if parts[at] else []), *lines])
+                added = True
+        if deck:
+            parts.sort(key=lambda part: int(found[1]) if (found := re.match(r"\[slide (\d+)", part)) else 0)
+        waiting = 0 if texts is None else pages_left(path)
+        if added:
+            self._write_md(path, "\n\n".join(parts), read_by=getattr(ocr, "name", ""))
+            self.status, self.status_reason = FileStatus.SAVED, OCR_REASON
+        if waiting:
+            self.status, self.status_reason = FileStatus.SAVED, _pages_waiting(waiting)
+        else:
+            clear_pages(path)
+            self.picked = True
+            self.ocr_tried = why
+            if not added and typed is None:
+                self.status, self.status_reason = FileStatus.UNREADABLE, why or reason
+        return added or typed is not None
 
     def _ocr_image(self, path: Path, ocr: Any, on_ocr: Callable[[], None] | None) -> bool:
         """A PNG/JPG: read with OCR when OCR is installed. An image with no real text in it

@@ -24,6 +24,19 @@ It is **off** until you turn it on.
 Opening a page needs an AI app that uses the connector and can read pictures; see
 [Use it with AI](ai-tools.md).
 
+## Which pages get read
+
+Canvas Getter first picks what needs reading, so no time goes on pages it already has:
+
+- A page with no typed text is read. A blank page is not.
+- A page with typed text is read too when there is writing in its pictures or drawn on it, such as a
+  scan with a page number or handwritten notes. Only the new lines are added under the typed text.
+- Pictures with writing in PowerPoint and Word files are read, and added under their slide.
+- A page or picture already read is not read again.
+
+This picking can miss things, such as a few words in a small picture. It happens once per file and
+counts toward the time limit, usually under a second a page.
+
 ## Turning it on
 
 On the Setup page's **Settings** step, click **Set up Light** (or **Download** for Accurate). That

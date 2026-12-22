@@ -20,6 +20,7 @@ from this table, so add a row when you add either.
 | FR-06 | Searching in plain language | Search coursework | SearchIndex, Passage, CourseItem | searching_in_plain_language | test_s1_04_search, test_s2_c_file_types, test_s2_c_file_work | S1-04, S2-10, S2-11 |
 | FR-06, FR-04 | Reading scanned files (OCR) | Sync coursework, Search coursework | CourseFile, OcrReader, SyncCoursework, SearchIndex | reading_scanned_files | test_s3_12_ocr | S3-12, #130 |
 | FR-06, FR-04 | Light OCR, one-click setup, page numbers and the time limit per sync | Sync coursework, Search coursework | RapidOcrEngine, OcrReader, CourseFile, WebServer | reading_scanned_files | test_s3_12_light_ocr | S3-12, #136 |
+| FR-06, FR-04 | Picking which pages and pictures need OCR | Sync coursework, Search coursework | OcrReader, CourseFile, SyncCoursework, SearchIndex | reading_scanned_files | test_s3_12_page_picker, test_s3_12_picking | S3-12, #136 |
 | FR-11 | Searching by meaning (keyword plus meaning, hybrid) | Search coursework | SearchIndex, VectorIndex, Embedder, Passage | searching_by_meaning | test_s3_13_semantic_search | S3-13 |
 | FR-07 | What is due next | View upcoming work | User, Course, Assignment | what_is_due_next | test_s1_03_upcoming | S1-03 |
 | FR-08 | Exporting part of the archive | Export coursework | Exporter, CourseItem | exporting_part_of_the_archive | test_s2_e_export | S2-E |

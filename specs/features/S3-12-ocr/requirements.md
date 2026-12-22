@@ -192,3 +192,23 @@ limit and "the installed app cannot run OCR" above.
 - Each sync spends at most the saved time limit reading (default 1 hour); see S3-10 R6.
 - Which pages are sent to OCR is unchanged.
 
+
+## #136: picking what to read
+
+With OCR on and able to run, this replaces "a page is read only when it has no text layer" above.
+With OCR off or missing, nothing changes.
+
+- Per page (`page_picker`): blank is skipped with no note; a page or picture already read in this
+  sync reuses that text; no text layer or a garbled one is read; a typed page is read when the line
+  finder (RapidOCR's detector alone, pinned and checked) finds about 8 words of writing outside its
+  typed text, in pictures or drawn. Without RapidOCR, size alone decides.
+- Typed text is saved first and never lost; only new lines are added under it. A garbled layer is replaced.
+- PowerPoint and Word pictures are read; a slide's text goes under its `[slide N]` line.
+- Picking is done once per file (kept with the unfinished-pages record, then in `index.db`), counts
+  toward the sync's time limit, and resumes like reading. A file saved before OCR was turned on
+  gets one pick. Past-term courses already stored as finished are not revisited.
+
+Measured 2026-12-22 on one real archive (counts only; 110 sampled pages, "needed" = 20 or more words
+not in the text layer, 61 pages): the old rule missed 42 and made 6 needless reads; the picker missed
+1 and made 16. Picking: about 0.6 s a page where the line finder runs (1,262 of 4,865 pages); reading
+with Light: about 5 s a page on that laptop, shared with other work.

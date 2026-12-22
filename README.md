@@ -93,6 +93,9 @@ The first sync can take a while if you have a lot of files. You can leave it run
   "late work" finds "extension policy". It looks inside PDF, Word, PowerPoint, Excel, HTML, notebook,
   text and code files too.
 - **See what is due next**, in your computer's time zone.
+- **See your grades and feedback.** Each course page has the grade Canvas shows and a link to every
+  score. An assignment's page has your instructor's comments and rubric. A grade your instructor
+  hides says so.
 - **Check what was saved.** Coverage counts it for every course, and the report after each sync says
   what could not be saved, and why.
 - **Keep it up to date.** Click **Sync**, or let it sync by itself every day or every week
@@ -107,7 +110,8 @@ stops. It never stops in the middle of a sync. Click the shortcut to open it aga
 **Use it with an AI tool (optional).** Canvas Getter has no AI inside and never writes text for you,
 but your own AI tool can read what it saved. The app's **Use it with AI** page gives one file per
 course to upload to any chatbot, and ways to connect the Claude app, the ChatGPT desktop app and
-coding tools. See [Using it with an AI tool](docs/guide/ai-tools.md).
+coding tools. A connected AI can open the real page of a PDF to read handwriting, and can look back
+over your earlier work and scores when you ask for help studying. See [Using it with an AI tool](docs/guide/ai-tools.md).
 
 ## Update
 

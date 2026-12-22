@@ -41,6 +41,9 @@ PAGES_NOT_READ_SCHEMA = ("create table if not exists pages_not_read "
 # S2-10. Files whose text could not be read, so an unchanged one is not opened again (NFR-03).
 TEXT_UNREAD_SCHEMA = ("create table if not exists text_unread "
                       "(path text primary key, mtime real not null, reason text not null)")
+# #136: PDFs, slide decks and Word files the page picker has been over, so it is done once.
+OCR_PICKED_SCHEMA = ("create table if not exists ocr_picked "
+                     "(path text primary key, mtime real not null, reason text not null)")
 # S3-14: one row per past-term course that has been fully stored once. A finished course will
 # not change again, so after its one-time download sync records it here and skips it on later
 # runs, and setup shows its stored size instead of scanning Canvas again (#114). Only a course
@@ -184,6 +187,7 @@ class SearchIndex:
         db.execute(OCR_TRIED_SCHEMA)
         db.execute(PAGES_NOT_READ_SCHEMA)
         db.execute(TEXT_UNREAD_SCHEMA)
+        db.execute(OCR_PICKED_SCHEMA)
         _ensure_done_courses(db)
         db.execute(DONE_GRADES_SCHEMA)
         return db
@@ -214,6 +218,12 @@ class SearchIndex:
 
     def record_text_unread(self, path: str, mtime: float, reason: str) -> None:
         self._note_file("text_unread", path, mtime, reason)
+
+    def ocr_picked(self, path: str, mtime: float) -> bool:
+        return bool(self._file_note("ocr_picked", path, mtime))
+
+    def record_ocr_picked(self, path: str, mtime: float) -> None:
+        self._note_file("ocr_picked", path, mtime, "picked")
 
     def _file_note(self, table: str, path: str, mtime: float) -> str:
         db, owned = self._open()

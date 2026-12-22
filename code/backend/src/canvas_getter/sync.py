@@ -154,6 +154,10 @@ class _OcrHandoff:
     def __init__(self, reader: Any, pool: OcrWorker):
         self.reader, self.pool = reader, pool
         self.name = getattr(reader, "name", "")
+        self.picks = getattr(reader, "picks", False)
+
+    def read_pictures(self, path: Path, pictures: list[Any]) -> Any:
+        raise OcrHandedOff(self.pool.submit(self.reader.read_pictures, path, pictures))
 
     def read_pdf(self, path: Path, pages: list[int]) -> Any:
         raise OcrHandedOff(self.pool.submit(self.reader.read_pdf, path, list(pages)))
@@ -165,8 +169,11 @@ class _OcrHandoff:
 class _OcrResult:
     """Stands in for the OCR reader on a file's second pass: gives back what the worker read."""
 
-    def __init__(self, result: Any, name: str):
-        self.result, self.name = result, name
+    def __init__(self, result: Any, name: str, picks: bool = False):
+        self.result, self.name, self.picks = result, name, picks
+
+    def read_pictures(self, path: Path, pictures: list[Any]) -> Any:
+        return self.result
 
     def read_pdf(self, path: Path, pages: list[int]) -> Any:
         return self.result
@@ -651,7 +658,12 @@ class SyncCoursework:
             tried = self.index.ocr_tried_reason(f.local_path, mtime) if self._can_ocr() else ""
             not_read = self.index.pages_not_read_reason(f.local_path, mtime)
             has_copy = path.with_name(path.name + ".md").exists()
-            if not has_copy and (failed := self.index.text_unread_reason(f.local_path, mtime)):
+            picked = self.index.ocr_picked(f.local_path, mtime)
+            # #136: a deck of pictures found unreadable still gets its one OCR read
+            to_pick = (getattr(self.ocr, "picks", False) and not picked and not tried
+                       and path.suffix.lower() in (".pptx", ".docx"))
+            if (not has_copy and not to_pick
+                    and (failed := self.index.text_unread_reason(f.local_path, mtime))):
                 # NFR-03: read once already and could not be; say so without reading it again
                 f.status, f.status_reason = FileStatus.UNREADABLE, failed
                 self._finish_file(f, path, False, report)
@@ -669,7 +681,7 @@ class SyncCoursework:
                 else:
                     wrote = f.check_still_readable(path, self._first_pass_ocr(), tried,
                                                    on_ocr=lambda: self.progress.ocr_started(f),
-                                                   pages_not_read=not_read)
+                                                   pages_not_read=not_read, picked=picked)
             except OcrHandedOff as handed:  # #117: finished in _finish_ocr()
                 self._ocr_jobs.append(
                     _OcrJob(f, path, handed.future, not rebuild, tried, not_read))
@@ -813,7 +825,7 @@ class SyncCoursework:
             return
         waiting = sum(not job.future.done() for job in jobs)
         if waiting:
-            self.progress.message(f"Finishing OCR: {waiting} of {len(jobs)} scanned files still being read...")
+            self.progress.message(f"Finishing OCR: {waiting} of {len(jobs)} files still being checked for scans...")
         name = getattr(self.ocr, "name", "")
         with self.index.batch():
             for job in jobs:
@@ -821,7 +833,7 @@ class SyncCoursework:
                     result = job.future.result()
                 except Exception as e:  # the reader turns errors into reasons; this is a fallback
                     result = (None, f"OCR failed ({type(e).__name__})")
-                f, reader = job.f, _OcrResult(result, name)
+                f, reader = job.f, _OcrResult(result, name, getattr(self.ocr, "picks", False))
                 try:
                     if job.unchanged:
                         wrote = f.check_still_readable(job.path, reader, job.tried,
@@ -832,7 +844,8 @@ class SyncCoursework:
                     self._text_failed(f, e, report)
                 else:
                     self._finish_file(f, job.path, wrote, report)
-                self.progress.ocr_done(f)
+                if f.status_reason not in ("downloaded", "unchanged since the last sync"):
+                    self.progress.ocr_done(f)  # #136: nothing to say when OCR added nothing
 
     def _can_ocr(self) -> bool:
         return self.ocr is not None and not isinstance(self.ocr, MissingOcr)
@@ -842,6 +855,8 @@ class SyncCoursework:
         same unchanged file again. If a PDF was saved with pages not read, remember that too,
         so the next sync re-checks this PDF and skips the fully read ones (NFR-03)."""
         mtime = path.stat().st_mtime
+        if f.picked:
+            self.index.record_ocr_picked(f.local_path, mtime)
         if f.ocr_tried:
             self.index.record_ocr_tried(f.local_path, mtime, f.ocr_tried)
         if is_partly_read(f):

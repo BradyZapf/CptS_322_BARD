@@ -30,6 +30,7 @@ Tests replace OcrReader with a fake (tests/fakes.py), so most need no OCR instal
 from __future__ import annotations
 
 import hashlib
+import io
 import json
 import os
 import re
@@ -41,8 +42,13 @@ from typing import TYPE_CHECKING, Any, Protocol
 
 from canvas_getter import semantic
 
+from . import file_text, page_picker
+
 if TYPE_CHECKING:
     from PIL.Image import Image
+
+    from .file_text import Picture
+    from .page_picker import Detector
 
 # One call of the engine may take this long at most (a page that never ends). How long a whole
 # sync spends reading is the student's time limit below; what is left is read by the next one.
@@ -339,8 +345,15 @@ class OcrReader:
 
     def __init__(self, engine: OcrEngine, max_seconds: float = MAX_OCR_SECONDS,
                  clock: Callable[[], float] = time.monotonic, batch_pages: int = OCR_BATCH_PAGES,
-                 budget: float | None = None):
+                 budget: float | None = None,
+                 find_lines: Callable[[], Detector | None] | None = None):
+        """`find_lines` (#136) turns on picking: it makes the page picker's line finder, or
+        None to judge by size alone. Without it, the pages asked for are all read."""
         self.engine = engine
+        self.picks = find_lines is not None
+        self._find_lines = find_lines
+        self._detector: list[Detector | None] = []  # made on the first pick
+        self.known: dict[str, str] = {}  # picture hash: its text, to read nothing twice
         self.name = engine.name
         self.max_seconds = max_seconds
         # an engine that reads one page at a time is asked for one, so each is kept at once
@@ -370,6 +383,8 @@ class OcrReader:
         finished or failed page is noted beside the file (`pages_file`), so none is read twice,
         also after a kill. (None, why) if no page could be read at all. The caller calls
         clear_pages() once the text is saved."""
+        if self.picks:
+            return self._read_picked(path, pages)
         record = _record(path) or {}
         done: dict[int, str] = record.get("done", {})
         failed: set[int] = set(record.get("failed", []))
@@ -409,6 +424,139 @@ class OcrReader:
             clear_pages(path)  # nothing to keep: the file is not tried again until it changes
             return None, why
         return [done.get(number) for number in pages], why
+
+    def read_pictures(self, path: Path, pictures: list[Picture]) -> tuple[list[str | None] | None, str]:
+        """#136: the writing in the pictures of a slide deck or Word file, one text per picture
+        ("" for one not worth reading), with read_pdf()'s limits, record and return shape."""
+        return self._read_picked(path, list(range(len(pictures))), pictures)
+
+    def _line_finder(self) -> Detector | None:
+        if not self._detector:
+            self._detector.append(self._find_lines() if self._find_lines else None)
+        return self._detector[0]
+
+    def _read_picked(self, path: Path, items: list[int], pictures: list[Picture] | None = None
+                     ) -> tuple[list[str | None] | None, str]:
+        """#136: pick, then read, one PDF page (or one of `pictures`) at a time. A pick is kept
+        in the record, so it is made once; "" is the text of one that needs no reading."""
+        record = _record(path) or {}
+        done: dict[int, str] = record.get("done", {})
+        failed: set[int] = set(record.get("failed", []))
+        picks: dict[int, dict[str, Any]] = record.get("picks", {})
+        untyped: list[int] = record.get("untyped", [])  # pages with no text layer, for the count
+        why: str = record.get("why", "")
+        self.known.update({pick["hash"]: done[n] for n, pick in picks.items()
+                           if n in done and pick["hash"] and pick["read"]})
+        todo = [number for number in items if number not in done and number not in failed]
+        pdf = None
+        if todo and pictures is None:
+            try:
+                import pypdfium2  # only with an OCR extra
+
+                pdf = pypdfium2.PdfDocument(str(path))
+                if not record:
+                    untyped = [n for n in items if not _has_text_layer(pdf, n)]
+            except Exception:
+                return None, "OCR could not open this PDF"
+
+        def keep() -> None:
+            save_pages(path, items, done, failed, why, picks, untyped)
+
+        # picked and not read yet: (number, pick, its images). #117: the accurate engine reads
+        # several pages in one call, so they are gathered; the light one takes each at once
+        waiting: list[tuple[int, dict[str, Any], list[Image]]] = []
+
+        def read_waiting() -> None:
+            nonlocal why
+            if not waiting:
+                return
+            start = self._clock()
+            try:
+                texts = iter(batched_read(self.engine, [i for *_, images in waiting for i in images],
+                                          timeout=self.max_seconds))
+                for number, pick, images in waiting:
+                    done[number] = "\n".join(next(texts) for _ in images).strip()
+                    self.pages_read += 1
+                    if pick["hash"]:
+                        self.known[pick["hash"]] = done[number]
+            except Exception as e:  # these pages only; the others are still read
+                failed.update(number for number, *_ in waiting)
+                why = self._failed(e)
+            finally:
+                self.spent += self._clock() - start  # a time-out costs its time too
+            waiting.clear()
+            keep()
+
+        try:
+            if todo:
+                keep()
+            for number in todo:
+                if self._time_is_up():
+                    break
+                start = self._clock()
+                try:
+                    pick = picks.get(number)
+                    if pick and pick["hash"] in [other["hash"] for _, other, _ in waiting]:
+                        read_waiting()
+                    if pick is None:
+                        picks[number] = pick = self._pick(path, number, pdf, pictures)
+                    if pick["hash"] and pick["hash"] in [other["hash"] for _, other, _ in waiting]:
+                        read_waiting()  # the same page twice running: read it once
+                    if pick["read"] and pick["hash"] in self.known:
+                        pick |= {"read": False, "same": True}
+                    if not pick["read"]:
+                        done[number] = self.known.get(pick["hash"], "") if pick["same"] else ""
+                    else:
+                        waiting.append((number, pick, self._images(path, number, pick, pdf, pictures)))
+                except Exception as e:
+                    failed.add(number)
+                    why = self._failed(e)
+                finally:
+                    self.spent += self._clock() - start
+                keep()
+                if len(waiting) >= self.batch_pages and not self._time_is_up():
+                    read_waiting()
+            if not self._time_is_up():
+                read_waiting()
+        finally:
+            if pdf is not None:
+                pdf.close()
+        if why and not any(done.values()) and all(number in failed for number in items):
+            clear_pages(path)
+            return None, why
+        return [done.get(number) for number in items], why
+
+    def _pick(self, path: Path, number: int, pdf: Any, pictures: list[Picture] | None) -> dict[str, Any]:
+        detect = self._line_finder()
+        if pictures is None:
+            found = page_picker.decide_page(pdf, number, detect, self.known)
+        else:
+            picture = pictures[number]
+            data = file_text.read_picture(path, picture.member)
+            if data is None:
+                raise ValueError("a picture could not be opened")
+            found = page_picker.decide_picture(data, picture.share or 1.0, picture.words, detect,
+                                               self.known)
+        return {"read": found.reads, "same": found.action is page_picker.Action.SAME_AS,
+                "hash": found.hash,
+                "regions": [list(r) for r in found.regions] if pictures is None else []}
+
+    def _images(self, path: Path, number: int, pick: dict[str, Any], pdf: Any,
+                pictures: list[Picture] | None) -> list[Image]:
+        """What the engine is to read for one pick: the page, its pictures, or one picture."""
+        if pictures is None:
+            page = pdf[number]
+            image = page.render(scale=render_scale(*page.get_size())).to_pil()
+            w, h = image.size
+            return [image.crop((round(a * w), round(b * h), round(c * w), round(d * h)))
+                    for a, b, c, d in pick["regions"]] or [image]
+        from PIL import Image as PILImage  # only with an OCR extra
+
+        data = file_text.read_picture(path, pictures[number].member)
+        with PILImage.open(io.BytesIO(data or b"")) as opened:
+            image = opened.convert("RGBA")  # see-through parts show as white paper
+        return [PILImage.alpha_composite(PILImage.new("RGBA", image.size, "white"),
+                                         image).convert("RGB")]
 
     def read_image_file(self, path: Path) -> tuple[str | None, str]:
         if self._time_is_up():
@@ -455,9 +603,36 @@ def _record(path: Path) -> dict[str, Any] | None:
         record["pages"] = [int(number) for number in record["pages"]]
         record["failed"] = [int(number) for number in record.get("failed", [])]
         record["why"] = str(record.get("why", ""))
+        record["picking"] = "picks" in record
+        record["untyped"] = [int(number) for number in record.get("untyped", [])]
+        record["picks"] = {int(number): {"read": bool(p["read"]), "same": bool(p["same"]),
+                                         "hash": str(p["hash"]), "regions": list(p["regions"])}
+                           for number, p in record.get("picks", {}).items()}
     except (OSError, ValueError, KeyError, TypeError, AttributeError):
         return None
     return record
+
+
+def _has_text_layer(pdf: Any, number: int) -> bool:
+    try:
+        return bool((pdf[number].get_textpage().get_text_bounded() or "").strip())
+    except Exception:
+        return False
+
+
+def line_finder() -> Detector | None:
+    """#136: the page picker's line finder: the light engine's pinned detection model, or None
+    (judge by size alone) where RapidOCR is missing or its file is not the tested one."""
+    try:
+        import rapidocr  # only with the [ocr-light] extra
+
+        name, digest = LIGHT_MODELS["Det"]
+        path = Path(rapidocr.__file__).parent / "models" / name
+        if hashlib.sha256(path.read_bytes()).hexdigest() != digest:
+            return None
+        return page_picker.rapidocr_detector(str(path), min(LIGHT_THREADS, os.cpu_count() or 1))
+    except Exception:
+        return None
 
 
 def load_pages(path: Path) -> dict[int, str]:
@@ -466,11 +641,17 @@ def load_pages(path: Path) -> dict[int, str]:
 
 
 def pages_left(path: Path) -> int:
-    """Pages of `path` still to try."""
+    """Pages of `path` still to try. #136: of those not picked yet, only the ones with no text
+    layer are counted (as before picking), but never 0 while any is left to pick."""
     record = _record(path)
     if record is None:
         return 0
-    return len(set(record["pages"]) - set(record["done"]) - set(record["failed"]))
+    left = set(record["pages"]) - set(record["done"]) - set(record["failed"])
+    if not record["picking"]:
+        return len(left)
+    likely = [n for n in left if (record["picks"][n]["read"] if n in record["picks"]
+                                  else n in record["untyped"])]
+    return max(len(likely), 1) if left else 0
 
 
 def unfinished(path: Path) -> int:
@@ -480,12 +661,16 @@ def unfinished(path: Path) -> int:
 
 
 def save_pages(path: Path, pages: list[int], done: dict[int, str], failed: set[int] = frozenset(),
-               why: str = "") -> None:
+               why: str = "", picks: dict[int, dict[str, Any]] | None = None,
+               untyped: list[int] | None = None) -> None:
     where = pages_file(path)
     where.parent.mkdir(exist_ok=True)
     part = where.with_name(where.name + ".part")
-    part.write_text(json.dumps({"file": _stamp(path), "pages": pages, "done": done,
-                                "failed": sorted(failed), "why": why}), encoding="utf-8")
+    record = {"file": _stamp(path), "pages": pages, "done": done, "failed": sorted(failed),
+              "why": why}
+    if picks is not None:
+        record |= {"picks": picks, "untyped": untyped or []}
+    part.write_text(json.dumps(record), encoding="utf-8")
     os.replace(part, where)
 
 
@@ -690,9 +875,11 @@ def find_engine(saved: str = "") -> OcrReader | MissingOcr:
     files, but loads nothing. The model is loaded when the first scan needs it."""
     name = chosen_engine(saved)
     if name == LIGHT:
-        return OcrReader(LazyEngine(lambda: RapidOcrEngine(), LIGHT_ENGINE_NAME))
+        return OcrReader(LazyEngine(lambda: RapidOcrEngine(), LIGHT_ENGINE_NAME),
+                         find_lines=line_finder)
     if name == ACCURATE:
-        return OcrReader(LazyEngine(lambda: XiaomiOcrEngine(), ENGINE_NAME))
+        return OcrReader(LazyEngine(lambda: XiaomiOcrEngine(), ENGINE_NAME),
+                         find_lines=line_finder)
     if saved:
         return MissingOcr(NOT_SET_UP_HINT)
     return MissingOcr(MODEL_HINT) if _extra_installed() else MissingOcr()
