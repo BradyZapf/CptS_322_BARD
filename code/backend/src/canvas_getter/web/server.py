@@ -395,7 +395,7 @@ def _ai_page_context(storage: Path) -> dict[str, object]:
     command = str(path)
     # macOS runs an app opened from the disk image from a place that does not last
     temporary = getattr(sys, "frozen", False) and sys.platform == "darwin" and (
-        command.startswith("/Volumes/") or "/AppTranslocation/" in command)
+        path.as_posix().startswith("/Volumes/") or "/AppTranslocation/" in path.as_posix())
     entry = f'"canvas-getter": {json.dumps({"command": command}, indent=2, ensure_ascii=False)}'
     config = json.dumps({"mcpServers": {"canvas-getter": {"command": command}}}, indent=2,
                         ensure_ascii=False)
