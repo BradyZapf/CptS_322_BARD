@@ -22,8 +22,9 @@
 {% if saved and connected %}<p class="muted">If you use an AI tool with Canvas Getter, restart that tool so it reads this folder.</p>{% endif %}
 </div>
 {% elif not missing %}
-<p>Canvas Getter needs one folder of its own. Keep the one below, or choose another place, like a
-different drive. If you already have a Canvas Getter folder, choose that one and nothing downloads again.</p>
+<p>Your coursework is saved in the folder below. Most people keep it: press <strong>Use this folder</strong>.
+To use another one, choose it or paste its address.</p>
+<p class="muted">Used Canvas Getter before? Choose your old folder to keep what is already in it.</p>
 {% endif %}
 
 <form id="folder-form" method="post" action="{{ base }}/setup/folder">
@@ -31,13 +32,11 @@ different drive. If you already have a Canvas Getter folder, choose that one and
   {% if picked or missing or course_count %}<h2>{% if missing %}Choose where it is now{% else %}Use a different folder{% endif %}</h2>
   {% if not missing %}<p class="muted">This only changes which folder Canvas Getter uses. It does not move your files.</p>{% endif %}{% endif %}
   <p><label for="folder">Folder</label><br>
-    <input id="folder" name="folder" type="text" autocomplete="off" spellcheck="false" required size="50" value="{{ text }}">
-    <button type="submit" form="folder-window" class="secondary">Choose folder&hellip;</button></p>
+    <input id="folder" name="folder" type="text" autocomplete="off" spellcheck="false" required size="50" value="{{ text }}"></p>
   {% if free %}<p class="muted">{{ free }} free there now.</p>{% endif %}
-  <p><button type="submit" class="{{ 'secondary' if picked else 'primary' }}">Use this folder</button></p>
-</form>
-<form id="folder-window" method="post" action="{{ base }}/setup/folder/choose">
-  <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+  <p><button type="submit" class="{{ 'secondary' if picked else 'primary' }}">Use this folder</button>
+    {# after "Use this folder", so the Enter key saves; same form, so the box's text comes along #}
+    <button type="submit" formaction="{{ base }}/setup/folder/choose" formnovalidate class="secondary">Choose folder&hellip;</button></p>
 </form>
 {% if not picked and not missing %}<p class="muted">Keep the folder where it is afterwards. If you move or rename it, Canvas Getter can't find your coursework.</p>{% endif %}
 {% endif %}

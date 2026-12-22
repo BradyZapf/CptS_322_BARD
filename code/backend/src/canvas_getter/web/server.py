@@ -322,9 +322,10 @@ _FOLDER_NOTES = {
 }
 # #132: what the folder step says after the computer's folder window, keyed by ?window=...
 _WINDOW_NOTES = {
+    folder_dialog.OPEN: "The folder window is already open. If you can't see it, look in the taskbar.",
     folder_dialog.CANCELLED: "No folder was chosen. Nothing changed.",
-    folder_dialog.UNAVAILABLE: "Canvas Getter could not open a folder window on this computer. Type the "
-                               "folder's address instead.",
+    folder_dialog.UNAVAILABLE: "Canvas Getter could not open a folder window on this computer. Paste "
+                               "the folder's address below and press Use this folder.",
 }
 # Canvas's own page for making an access token, after the school's address.
 TOKEN_PAGE = "/profile/settings"
@@ -1184,9 +1185,11 @@ class WebServer:
         def setup_folder() -> tuple[str, int]:
             from flask import request as flask_request
             chosen, self._window_folder = self._window_folder, ""
-            if self.setup_job is None or not chosen \
-                    or flask_request.args.get("window") != folder_dialog.PICKED:
+            window = flask_request.args.get("window")
+            if self.setup_job is None or not chosen or window not in (folder_dialog.PICKED, *_WINDOW_NOTES):
                 return _folder_page()
+            if window != folder_dialog.PICKED:
+                return _folder_page(chosen)  # what was typed or pasted before pressing Choose folder
             checked = self.check_folder(chosen)
             if checked.problem:
                 return _checked_page(checked, chosen, 200)
@@ -1195,12 +1198,16 @@ class WebServer:
         @app.route(f"{base}/setup/folder/choose", methods=["POST"])
         def setup_folder_choose() -> Response:
             # The computer's own folder window. It saves nothing: it only fills in the box.
+            from flask import request as flask_request
             if _setup_job().user.folder_locked:
                 return redirect(f"{base}/setup/folder", 303)
+            text = flask_request.form.get("folder", "")
             if not self._window.acquire(blocking=False):  # already open, maybe behind the browser
-                return redirect(f"{base}/setup/folder", 303)
+                self._window_folder = text
+                return redirect(f"{base}/setup/folder?window={folder_dialog.OPEN}", 303)
             try:
-                result, self._window_folder = self.ask_folder()
+                result, folder = self.ask_folder()
+                self._window_folder = folder or text
             finally:
                 self._window.release()
             return redirect(f"{base}/setup/folder?window={result}", 303)
