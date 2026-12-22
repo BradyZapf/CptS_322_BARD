@@ -412,6 +412,14 @@ class FakeAssignment:
     canvas: FakeCanvas
     attachments: list[FakeFile] = field(default_factory=list)
     submitted_at: datetime | None = None
+    # #146: what grading adds to the submission: score, grade, workflow_state, excused, ...
+    result: dict = field(default_factory=dict)
+
+    def graded(self, score: float | None, grade: str | None = None, **more: object) -> FakeAssignment:
+        """The instructor grades it (again). Works with nothing handed in, like a paper exam."""
+        self.result = {"score": score, "grade": str(score) if grade is None else grade,
+                       "workflow_state": "graded", **more}
+        return self
 
     def submit(self, name: str, data: bytes) -> FakeFile:
         """The user hands in a file. Canvas keeps it with the submission, not in the course Files."""
@@ -425,12 +433,18 @@ class FakeAssignment:
                 "due_at": _iso(self.due), "points_possible": 10, "submission_types": ["online_upload"],
                 "description": self.description}
 
+    def listed_json(self, with_submission: bool) -> dict:
+        """One entry of the assignment list. Canvas adds the submission only when asked to
+        (include[]=submission), and without its attachments' text."""
+        return {**self.json(), "submission": self.submission_json()} if with_submission else self.json()
+
     def submission_json(self) -> dict:
         """The user's own submission. Canvas answers this even when nothing was handed in."""
         return {"id": self.submission_id, "assignment_id": self.assignment_id, "user_id": FAKE_USER["id"],
                 "submitted_at": _iso(self.submitted_at),
                 "workflow_state": "submitted" if self.submitted_at else "unsubmitted",
-                "attachments": [a.json() for a in self.attachments]}
+                "score": None, "grade": None, "excused": False, "missing": False, "late": False,
+                "attachments": [a.json() for a in self.attachments], **self.result}
 
 
 def _author_id(author: str) -> int:
@@ -776,7 +790,7 @@ class FakeCanvas:
             return self._group_route(g, m.group(2) or "") if g else None
         if m := re.fullmatch(r"/api/v1/courses/(\d+)(/.*)?", path):
             c = next((c for c in self.courses if c.course_id == int(m.group(1))), None)
-            return self._course_route(c, m.group(2) or "") if c else None
+            return self._course_route(c, m.group(2) or "", query) if c else None
         return None
 
     def _group_route(self, g: FakeGroup, rest: str) -> dict | list | int | None:
@@ -788,8 +802,10 @@ class FakeCanvas:
             return d.view_json() if d else None
         return None
 
-    def _course_route(self, c: FakeCourse, rest: str) -> dict | list | int | None:
-        lists = {"/assignments": lambda: [a.json() for a in c.assignments],
+    def _course_route(self, c: FakeCourse, rest: str,
+                      query: dict[str, list[str]]) -> dict | list | int | None:
+        with_submission = "submission" in query.get("include[]", [])  # #146
+        lists = {"/assignments": lambda: [a.listed_json(with_submission) for a in c.assignments],
                  "/pages": lambda: [p.json() for p in c.pages],
                  "/modules": lambda: [{"id": m, "name": name} for m, name, _ in c.modules],
                  "/files": lambda: [f.json() for f in c.files],

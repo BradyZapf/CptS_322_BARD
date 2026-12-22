@@ -49,5 +49,16 @@ or `specs/`.
 - `tests/test_s2_c_file_work.py`: the S2-12 tests, same shared file.
 - `models.py`: unchanged — `Submission.attachments` already existed (added in #34).
 
+## #146 Save the student's scores with each assignment
+
+- `src/bard/canvas_connection.py`: both assignment listings ask for `include[]=submission`; new
+  `_listed_submission()` turns it into a `Submission`.
+- `src/bard/models.py`: `Submission` gains `workflow_state`, `excused`, `missing` and `late`, all
+  with defaults, and `score_text()`; `Assignment.to_text()` writes the `Score:` line.
+- `src/bard/user.py`: docstring only, the format of the saved .md.
+- `tests/fakes.py`: `FakeAssignment.graded()`, and the assignment list answers
+  `include[]=submission` only when asked, as Canvas does.
+- `tests/test_s2_c_file_work.py`: the #146 tests. `README.md`: scores are saved.
+
 Do not change other files except to wire your code in. If a later item needs a `models.py`
 change beyond a default-valued addition, open a separate pull request for it first.

@@ -381,7 +381,7 @@ class CanvasConnection:
 
         # Step 2: assignments, pages and announcements, each turned into one of ours.
         canvas_assignments = (self._list_or_empty(
-            "assignments", lambda: canvas_course.get_assignments(per_page=100))
+            "assignments", lambda: canvas_course.get_assignments(include=["submission"], per_page=100))
                               if {"assignments", "submissions"} & requested else [])
         assignments = [self._assignment(a, course) for a in canvas_assignments]
         # The plain page list leaves out each page's body, so ask for it.
@@ -445,7 +445,7 @@ class CanvasConnection:
         jobs = {
             "assignments": executor.submit(
                 self._list_or_empty, "assignments",
-                lambda: canvas_course.get_assignments(per_page=100), False),
+                lambda: canvas_course.get_assignments(include=["submission"], per_page=100), False),
             "pages": executor.submit(
                 self._list_or_empty, "pages",
                 lambda: canvas_course.get_pages(include=["body"], per_page=100), False),
@@ -825,6 +825,26 @@ class CanvasConnection:
             points_possible=getattr(a, "points_possible", None),
             submission_types=list(getattr(a, "submission_types", None) or []),
             description=getattr(a, "description", None) or "",  # null when locked
+            submission=CanvasConnection._listed_submission(getattr(a, "submission", None)),
+        )
+
+    @staticmethod
+    def _listed_submission(s: dict | None) -> Submission | None:
+        """#146. The user's own submission as the assignment list carries it (include[]=submission):
+        the score, and whether it is excused, missing or late. Work graded without a Canvas
+        submission, like an in-person exam, has one too, with no submitted_at. Its files are not
+        listed here; get_own_submission() finds those."""
+        if not isinstance(s, dict):
+            return None
+        return Submission(
+            submission_id=s.get("id") or 0,
+            submitted_at=_utc(s.get("submitted_at")),
+            grade=s.get("grade"),
+            score=s.get("score"),
+            workflow_state=s.get("workflow_state") or "",
+            excused=bool(s.get("excused")),
+            missing=bool(s.get("missing")),
+            late=bool(s.get("late")),
         )
 
     @staticmethod
