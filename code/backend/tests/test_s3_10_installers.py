@@ -172,6 +172,7 @@ def test_both_smoke_tests_talk_to_the_built_connector():
     assert 'check_connector.py "$app\\canvas-getter-mcp.exe"' in flow
 
 
+@pytest.mark.skipif(not Path("/proc/self/exe").exists(), reason="needs /proc (Linux)")
 @posix_only
 @pytest.mark.parametrize("args", [(), ("--remove",)])
 def test_nothing_changes_while_an_ai_app_runs_the_connector(tmp_path, args):
