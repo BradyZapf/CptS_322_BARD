@@ -236,21 +236,33 @@ The issue suggests splitting the story. Each slice is one pull request on top of
   `multiprocessing.freeze_support()` so the page's helper process works in the frozen app.
 - Linux: `sh packaging/linux/build.sh` makes `dist/CanvasGetter-linux.tar.gz`; its `install.sh` (no
   sudo) puts the app in `~/.local/share/canvas-getter-app`, a menu entry in
-  `~/.local/share/applications` and a shortcut on the Desktop; `install.sh --remove` takes
-  them away and keeps the archive and settings. Built and smoke-tested locally.
+  `~/.local/share/applications` and a shortcut on the Desktop; `install.sh --remove` turns
+  automatic sync off, takes them away and keeps the archive and settings. Updating or removing is
+  refused, changing nothing, while the program is running. Built and smoke-tested locally.
 - Windows: `CanvasGetter-setup.exe` (Inno Setup, `packaging/windows/canvas-getter.iss`), per user,
-  no administrator prompt, Start menu entry and desktop shortcut. macOS: `CanvasGetter.dmg`
+  no administrator prompt, Start menu entry and desktop shortcut. Updating closes a running app
+  without asking for a restart; uninstalling closes it, turns automatic sync off and keeps the
+  archive and settings. macOS: `CanvasGetter.dmg`
   holding `CanvasGetter.app` (`packaging/macos/build_dmg.sh`), built twice: for Apple chips
   (`macos-latest`, artifact `CanvasGetter-macOS-apple-chip`) and for Intel Macs (`macos-15-intel`,
   artifact `CanvasGetter-macOS-intel`; GitHub retired `macos-13`). Both are built only by
   `.github/workflows/installers.yml` (on a `v*` tag or by hand), which also builds and smoke-tests
-  Linux and uploads all three. Unsigned: README.md explains the SmartScreen and Gatekeeper
+  Linux and uploads all three. The Windows smoke test updates over a running app, turns
+  automatic sync on and off in the real Task Scheduler and uninstalls. Unsigned: README.md explains the SmartScreen and Gatekeeper
   warnings.
 - The program is the launcher (R7): double-clicked it opens the page for the same archive as
   `python -m canvas_getter` (`~/Canvas Getter`, or `CANVAS_GETTER_HOME`/`CANVAS_GETTER_CONFIG` if
   set); given a command it runs it, so automatic sync is scheduled as `CanvasGetter sync --quiet`
   (`schedule.sync_arguments`).
 - A kill or logging out (SIGTERM) stops the page like Ctrl-C, so its state file is removed.
+- Automatic sync on Windows is a Task Scheduler XML file in UTF-16, every value escaped, that also
+  runs on battery.
+- On a `v*` tag the `release` job puts the downloads on the Releases page (#138) as
+  `CanvasGetter-setup.exe`, `CanvasGetter-linux.tar.gz`, `CanvasGetter-Mac-apple-chip.dmg`,
+  `CanvasGetter-Mac-intel.dmg` and `SHA256SUMS.txt`, with `docs/releases/v<version>.md` as the
+  notes. The tag must match `__version__`; a tag with a dash is a pre-release. It needs the Windows
+  installer; a Linux or Mac build that failed or was cancelled is left out with a warning, and
+  running it again adds the missing files.
 
 ### R9: Everything is expected (#132, Ryan's try and the first-time student walkthrough)
 
@@ -258,8 +270,8 @@ No step moves on by itself, and nothing happens out of nowhere without visible f
 
 - **Connect** stays on Connect after a good key: "Connected to <address> as <name>", a note that
   the course count has started, and Next: choose terms. The page calls the token an **access key**
-  ("token", Canvas's word, said once), says that anyone with it can see everything the student can
-  see in Canvas and that Canvas Getter only reads, suggests an expiry date (the page says when it
+  ("token", Canvas's word, said once), says that anyone with it can use
+  Canvas as the student and that Canvas Getter only reads, suggests an expiry date (the page says when it
   stops working), says to paste any Canvas link from the browser (the address is cut down to its
   first part; the script shows "Canvas Getter will use: ..."), and has "I don't see + New Access
   Token" help (the school turned keys off). "Get my access key" with no address says to paste it
