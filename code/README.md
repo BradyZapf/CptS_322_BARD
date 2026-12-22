@@ -1,7 +1,7 @@
 # Code
 
-Main project source code, split into `backend/` and `scripts/`. It is one package,
-`backend/src/canvas_getter/`; the web page is inside it, in `canvas_getter/web/`.
+The whole app is one Python package, `backend/src/canvas_getter/`. The web page is inside it, in
+`canvas_getter/web/`. Its tests are in `backend/tests/`.
 
-See `backend/README.md` and, for the web page, `backend/src/canvas_getter/web/README.md`
-for setup and run instructions.
+- [backend/README.md](backend/README.md): set up, run and test it.
+- [The web page's README](backend/src/canvas_getter/web/README.md): how the page is laid out.

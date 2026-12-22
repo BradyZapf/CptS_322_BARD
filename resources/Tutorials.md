@@ -1,5 +1,5 @@
 # Tutorials
 
-Tutorials and learning references the team used while building this project.
-
-- [Title](https://example.com) — what it covers and why it was useful
+- [Flask tutorial](https://flask.palletsprojects.com/en/stable/tutorial/): the web page
+- [pytest: get started](https://docs.pytest.org/en/stable/getting-started.html): the tests
+- [Gherkin reference](https://cucumber.io/docs/gherkin/reference/): the files in `features/`

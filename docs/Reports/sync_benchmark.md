@@ -1,4 +1,4 @@
-# Result
+# Sync speed benchmark (December 2026)
 
 ## Benchmark
 
@@ -47,25 +47,7 @@ text; count it as unchanged.
 - `pytest code/backend/tests/test_s2_c_file_work.py`: 28 passed in 15.20 seconds
 - Benchmarks at 1, 4, and 8 workers: passed
 
-## Draft PR description
-
-### Summary
-
-Speed up `canvas-getter sync` without weakening Canvas rate-limit handling. Changed files download through a
-bounded four-worker pool while local writes, extraction, indexing, progress, and report entries stay
-deterministic. Canvas list requests now use `per_page=100`, and a shared thread-safe quota tracker
-coordinates low-quota and rate-limit 403 backoff. On a re-sync where nothing changed, skip both
-download and text extraction of files whose local copy matches Canvas's metadata, instead of
-re-extracting text from every saved PDF/Word file.
-
-### Checks
-
-- [x] All tests pass (28 in test_s2_c_file_work.py)
-- [x] Ruff passes
-- [x] Traceability check passes
-- [x] Benchmark passes with 1, 4, and 8 workers
-
-### Decision
+## Decision
 
 The default remains four download workers. Eight workers was faster in the fake benchmark, but four
 keeps the default bounded and limits concurrent Canvas requests.

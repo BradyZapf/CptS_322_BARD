@@ -13,9 +13,8 @@ only to your school's Canvas (plus the search-by-meaning model, downloaded once 
 any OCR model you ask for). What you let an AI tool read is sent to that AI's provider; that part
 is your choice.
 
-The code is a skeleton built from our UML diagrams. Every class in the class diagram has a
-file, and every story has a spec and a test file waiting for it. A method that is not built yet
-raises `NotImplementedError`, and its tests show as **skipped** until someone builds it.
+The app is built and working. Every feature has a spec in `specs/features/` and tests in
+`code/backend/tests/`, and new work follows the same pattern.
 
 ## 1. Set up (10 minutes)
 
@@ -31,9 +30,10 @@ pip install -e ".[dev]"
 pytest -rs
 ```
 
-You should see a few tests passed and the rest skipped, each with the reason "not built yet".
-That is the starting point: your job is to turn skips into passes. (On Windows a few extra tests
-skip because they only apply to Linux and macOS; CI checks those.)
+Every test should pass. A few are skipped, each with its reason: the ones that need the optional
+OCR install below, and the ones that only apply to another operating system (CI runs all three).
+
+To see the app with made-up courses and no Canvas account, run `python deploy/demo_first_setup.py`.
 
 Search by meaning (S3-13) comes with Canvas Getter: `pip install -e ".[dev]"` installs fastembed,
 and the model (about 67 MB) is downloaded by the web page's first-time setup right after
@@ -41,7 +41,7 @@ connecting, or with `canvas-getter semantic download`. There is no setting to tu
 never download it.
 
 Optional: OCR for scanned PDFs and images (S3-12), with the Xiaomi-OCR-0 model on your CPU. The
-README's [Reading scanned files (OCR)](README.md#reading-scanned-files-ocr) section explains it
+[Reading scanned files (OCR)](docs/guide/ocr.md) guide explains it
 for students, including why the installed app cannot run it.
 1. On Linux only, first: `pip install torch torchvision --index-url https://download.pytorch.org/whl/cpu`
    (plain `pip install torch` on Linux pulls the NVIDIA build, about 2.5 GB more). Windows and
@@ -87,10 +87,10 @@ titles, like `S1-03`):
 
 Then:
 
-1. `git switch -c feature/s1-03-upcoming-work` (a branch per story, named after its spec folder).
-2. Replace the `raise NotImplementedError(...)` lines in your methods with real code.
-3. `pytest -k s1_03 -v` until your story's tests pass instead of skipping. Run plain `pytest`
-   and `ruff check .` before you push.
+1. `git switch -c feature/<story>-<short-name>` (a branch per story, named after its spec folder).
+2. Write or confirm the tests for the "done when" checks in `validation.md`, then the code.
+3. `pytest -k <story>` until your story's tests pass. Run plain `pytest` and `ruff check .`
+   before you push.
 4. Push, open a pull request, fill in the template, and write `Closes #<issue number>` in it.
    One teammate reviews before it merges. The board moves the card by itself.
 
@@ -104,8 +104,8 @@ CI fails until you do.
 
 Start it with:
 
-> Read AGENTS.md, then read the GitHub issue for story S1-03 and its spec folder in
-> specs/features/. Tell me your plan before changing anything.
+> Read AGENTS.md, then read GitHub issue #<number> and its spec folder in specs/features/.
+> Tell me your plan before changing anything.
 
 `CLAUDE.md` points Claude Code at `AGENTS.md`; other agents read `AGENTS.md` directly. Check the
 agent's plan against `plan.md` before it starts writing, and note any AI use in the pull request.
