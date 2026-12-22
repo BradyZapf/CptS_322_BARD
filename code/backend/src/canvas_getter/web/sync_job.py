@@ -13,11 +13,16 @@ CanvasConnection holds the token (NFR-06).
 
 from __future__ import annotations
 
+import errno
 import re
+import sqlite3
 import threading
+import time
 from collections.abc import Callable
 from datetime import datetime, timezone
 from pathlib import Path
+
+import requests
 
 from canvas_getter import schedule
 from canvas_getter.cli import SyncOutcome, run_sync
@@ -44,11 +49,40 @@ COURSES_SHARE = 90  # percent of the bar for the courses; the rest is making the
 # share, downloading its files the rest, so the bar moves while Canvas is still listing.
 LISTING_PARTS = 6
 LISTING = 0.3
+# #125: time left is shown only once this much of the bar and this many seconds have passed.
+LEFT_AFTER_PERCENT = 10
+LEFT_AFTER_SECONDS = 20
 
 NO_COURSE_LIST = ("Canvas did not send your course list, so nothing was downloaded. Everything "
                   "already saved is kept. Try again in a few minutes.")
 CRASHED = ("The sync stopped because of an unexpected error. Everything saved before that is "
            "kept. Try again.")
+OFFLINE = ("Canvas Getter could not reach Canvas, so nothing new was downloaded. Your saved files "
+           "are safe. Check your internet, then press Sync now.")
+DISK_FULL = ("Your disk is full, so the sync stopped. Everything saved before that is kept. Free "
+             "up some space, then press Sync now.")
+
+
+def left_text(seconds: float) -> str:
+    """Time left in plain, rough words: whole minutes, to the nearest 5 from 10 minutes on."""
+    if seconds < 60:
+        return "less than a minute left"
+    if seconds >= 3600:
+        return "over an hour left"
+    minutes = round(seconds / 60)
+    minutes = minutes if minutes < 10 else 5 * round(minutes / 5)
+    return f"about {minutes} minute{'' if minutes == 1 else 's'} left"
+
+
+def crash_message(error: Exception) -> str:
+    """The sentence for a sync that raised. requests' errors are OSErrors too, so ask first."""
+    if isinstance(error, (requests.ConnectionError, requests.Timeout)):
+        return OFFLINE
+    if isinstance(error, OSError) and error.errno == errno.ENOSPC:
+        return DISK_FULL
+    if isinstance(error, sqlite3.OperationalError) and "disk is full" in str(error):
+        return DISK_FULL
+    return CRASHED
 
 
 class SyncJob:
@@ -81,6 +115,9 @@ class SyncJob:
         self.parts_read = 0  # "reading files..." lines for the current course
         self.listed = False  # Canvas has listed the current course ("found ...")
         self.files_found = 0  # files Canvas listed for the current course
+        self.started = time.monotonic()
+        self.ends: float | None = None  # #125: when the sync should end, smoothed
+        self.ends_at = 0.0  # when `ends` was last moved
         self.files_done = 0  # of those, saved, unchanged, skipped or failed so far
         self.embed_total = 0  # items being made searchable by meaning (0: not that phase yet)
         self.embed_done = 0
@@ -128,6 +165,9 @@ class SyncJob:
                 "summary": outcome.summary if outcome else "",
                 "coverage": outcome.coverage if outcome else "",
                 "progress": self._progress_view(),
+                "unfinished": bool(outcome and outcome.unfinished),
+                "unreached": len(outcome.unreached) if outcome else 0,
+                "not_written": outcome.not_written if outcome else 0,
             }
 
     def _progress_view(self) -> dict[str, object]:
@@ -152,6 +192,14 @@ class SyncJob:
         text = f"Course {self.course_number} of {self.course_total}: {self.course_code}"
         if self.files_found and not self.course_over:
             text += f", {min(self.files_done, self.files_found)} of {self.files_found} files"
+        now = time.monotonic()
+        if percent >= LEFT_AFTER_PERCENT and now - self.started >= LEFT_AFTER_SECONDS:
+            ends = now + (now - self.started) * (100 - percent) / percent
+            # move to a new guess over 30 seconds, however often the page asks, so it never jumps
+            self.ends = ends if self.ends is None else \
+                self.ends + (ends - self.ends) * min((now - self.ends_at) / 30, 1.0)
+            self.ends_at = now
+            text += f", {left_text(self.ends - now)}"
         return {"percent": percent, "text": text}
 
     def _progress(self, line: str) -> None:
@@ -188,8 +236,8 @@ class SyncJob:
     def _work(self, lock: Path) -> None:
         try:
             outcome = (self._run or run_sync)(self.user, self._progress)
-        except Exception:  # never let a crash leave the job "running" forever
-            self._finish(FAILED, None, CRASHED)
+        except Exception as error:  # never let a crash leave the job "running" forever
+            self._finish(FAILED, None, crash_message(error))
         else:
             if not outcome.connected:
                 self._finish(FAILED, outcome, NOT_CONNECTED)

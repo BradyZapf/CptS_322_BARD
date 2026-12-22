@@ -12,12 +12,15 @@ from __future__ import annotations
 import inspect
 import os
 import queue
+import re
+import shutil
 import threading
 from collections.abc import Callable
 from concurrent.futures import Future, ThreadPoolExecutor
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
+from . import grades
 from .ai_guide import GUIDE_NAME, write_guide
 from .canvas_connection import (
     LOCKED_REASON,
@@ -26,7 +29,9 @@ from .canvas_connection import (
     NotAvailable,
     TokenRejected,
 )
+from .file_text import NOT_OPENED_REASON, TEXT_SUFFIXES
 from .models import (
+    SAVING_PREFIX,
     Assignment,
     Course,
     CourseFile,
@@ -35,9 +40,12 @@ from .models import (
     FileStatus,
     Submission,
     is_partly_read,
+    split_ocr_header,
+    split_saved_description,
+    write_atomic,
 )
-from .ocr import MissingOcr
-from .search_index import SearchIndex
+from .ocr import MissingOcr, unfinished
+from .search_index import SearchIndex, item_key
 from .semantic import INSTALL_HINT, Embedder, UpdateResult, VectorIndex, load_embedder
 from .sync_progress import SyncProgress
 from .sync_report import SyncReport
@@ -146,6 +154,10 @@ class _OcrHandoff:
     def __init__(self, reader: Any, pool: OcrWorker):
         self.reader, self.pool = reader, pool
         self.name = getattr(reader, "name", "")
+        self.picks = getattr(reader, "picks", False)
+
+    def read_pictures(self, path: Path, pictures: list[Any]) -> Any:
+        raise OcrHandedOff(self.pool.submit(self.reader.read_pictures, path, pictures))
 
     def read_pdf(self, path: Path, pages: list[int]) -> Any:
         raise OcrHandedOff(self.pool.submit(self.reader.read_pdf, path, list(pages)))
@@ -157,8 +169,11 @@ class _OcrHandoff:
 class _OcrResult:
     """Stands in for the OCR reader on a file's second pass: gives back what the worker read."""
 
-    def __init__(self, result: Any, name: str):
-        self.result, self.name = result, name
+    def __init__(self, result: Any, name: str, picks: bool = False):
+        self.result, self.name, self.picks = result, name, picks
+
+    def read_pictures(self, path: Path, pictures: list[Any]) -> Any:
+        return self.result
 
     def read_pdf(self, path: Path, pages: list[int]) -> Any:
         return self.result
@@ -175,6 +190,17 @@ class _OcrJob:
         self.f, self.path, self.future, self.unchanged = f, path, future, unchanged
         self.tried, self.pages_not_read = tried, pages_not_read
 DEFAULT_MAX_WORKERS = 4
+
+# The originals that get a .md text copy (S2-10, S3-12).
+TEXT_SOURCES = {".pdf", ".docx", ".png", ".jpg", ".jpeg", *TEXT_SUFFIXES}
+
+
+COULD_NOT_WRITE = "could not be saved on this computer"
+
+
+def _not_saved(error: OSError) -> str:
+    return (f"{COULD_NOT_WRITE} ({error.strerror or error}). Files saved before "
+            "are safe. Check free space, then sync again")
 
 
 class SyncCoursework:
@@ -204,16 +230,24 @@ class SyncCoursework:
         self.max_workers = max_workers
         self._handoff: _OcrHandoff | None = None  # set only while sync() runs its OCR worker
         self._onetime_ids: set[int] = set()  # S3-14: past-term courses downloaded once this run
+        self._grades_only: list[Course] = []  # #148: done courses that still need their grades
         self._transient_failure = False  # S3-14: a file in the current course could not be fetched
         self._ocr_jobs: list[_OcrJob] = []
+        self._indexed: dict[str, int] | None = None  # what index.db holds, read on first need
+        self._to_mark: list[tuple[Course, int, int]] = []  # past-term courses to record as done
+        self._text_failures: set[str] = set()  # course codes with a text copy not written
 
     def sync(self, term: str | None = None) -> SyncReport:
         report = SyncReport()
+        self._indexed, self._to_mark, self._text_failures = None, [], set()
 
         # #59, NFR-01: the archive folder is owner-only (0700). If an older Canvas Getter left it
         # readable by others, tighten it and say so once before saving anything into it.
         if secure_dir(self.archive, strict=False):
             self.progress.message(f"Tightened {self.archive} so only you can read it.")
+        for pattern in (f"*/{SAVING_PREFIX}*", f"*/*/{SAVING_PREFIX}*"):  # from a killed sync
+            for leftover in self.archive.glob(pattern):
+                shutil.rmtree(leftover, ignore_errors=True)
 
         # 1.1.2 verifyToken(): a rejected token stops the sync before anything is saved
         try:
@@ -233,7 +267,7 @@ class SyncCoursework:
         except CanvasUnreachable as e:  # still failing after every retry
             report.record_missed("course list", str(e))
             return report
-        self._onetime_ids = set()
+        self._onetime_ids, self._grades_only = set(), []
         if self.choices.courses is not None or (self.choices.past_terms and term is None):
             courses = self._choose_courses(courses, report, past_terms=term is None)
         report.courses = courses
@@ -278,6 +312,7 @@ class SyncCoursework:
                 wanted += [course.course_id for course in all_term_courses
                            if course.course_id not in active_ids and course.course_id not in wanted]
         done = self.index.done_courses()
+        graded = self.index.graded_courses(grades.FORMAT_VERSION)
         selected: list[Course] = []
         for course_id in wanted:
             if course_id in active_ids:
@@ -285,6 +320,8 @@ class SyncCoursework:
             elif course_id in by_id:
                 stored = done.get(course_id)
                 if stored is not None and (self.choices.parts or set()) <= stored.parts:
+                    if course_id not in graded and "assignments" in stored.parts:
+                        self._grades_only.append(by_id[course_id])
                     continue  # past term, already fully stored with these parts: no re-fetch
                 self._onetime_ids.add(course_id)  # past term, not yet stored: fetch once now
                 selected.append(by_id[course_id])
@@ -293,7 +330,8 @@ class SyncCoursework:
                     f"course {course_id}",
                     "chosen course is no longer available in Canvas",
                 )
-        return selected
+        # #136: current courses first, so their scans are read before the time limit runs out
+        return sorted(selected, key=lambda course: course.course_id not in active_ids)
 
     def _fully_stored(self, course: Course, report: SyncReport) -> bool:
         """S3-14. True if this run stored `course` completely enough to never fetch it again: no
@@ -336,6 +374,9 @@ class SyncCoursework:
                         item.item_id: pool.submit(self._fetch_submission, course, item)
                         for item in items if isinstance(item, Assignment)
                     } if "submissions" in selected_parts else {}
+                    assignments = [item for item in items if isinstance(item, Assignment)]
+                    graded = (self._prepare_grades(course, assignments)
+                              if "assignments" in selected_parts else None)
                     with self.index.batch():
                         files: list[CourseFile] = []
                         for item in items:
@@ -359,26 +400,32 @@ class SyncCoursework:
                                     report.record_missed(f"{item.title} (replies)", item.blocked_reason)
                                 course.items.append(item)
                         self._save_files(course, files, report, pool=pool)
+                    self._write_grades(course, graded, assignments, report)
                     self.progress.course_finished()
                     if course.course_id in self._onetime_ids and self._fully_stored(course, report):
                         # S3-14: this past-term course has had its one-time download. Record it,
                         # with what it saved, so later syncs skip it and setup shows it from the
                         # archive (#114) instead of re-fetching a course that will not change.
                         saved = [f for f in files if f.status == FileStatus.SAVED]
-                        self.index.mark_course_done(
-                            course.course_id, file_count=len(saved),
-                            total_bytes=sum(f.size for f in saved),
-                            parts=self.choices.parts or set())
+                        self._to_mark.append((course, len(saved), sum(f.size for f in saved)))
+                        if not any(job.f.course_code == course.code for job in self._ocr_jobs):
+                            self._mark_done()  # else after its scans are read and written
                 except TokenRejected:
                     # The token stopped working partway (expired or revoked in Canvas). Every later
                     # call would fail too, so stop here. What is already saved stays (S2-17).
                     report.record_missed(course.code, TOKEN_REJECTED)
                     self._finish_ocr(report)  # what OCR already read is kept too
+                    self._mark_done()
                     return report
+
+        if in_a_row < GIVE_UP_AFTER:
+            self._sync_old_grades(report)
+        self._read_saved_files(report)  # files an older version saved without their text
 
         # #117: wait for the scans still being read, and finish those files, before the
         # meaning index embeds the new .md files and before the report is shown
         self._finish_ocr(report)
+        self._mark_done()
 
         # S3-13c updateVectors(): embed what is new or changed, so search by meaning finds it
         self._update_meaning_index(report)
@@ -392,6 +439,98 @@ class SyncCoursework:
 
         # 1.1.4 summarize() happens in the UI, which calls report.summarize()
         return report
+
+    def _prepare_grades(self, course: Course, assignments: list[Assignment]) -> dict | None:
+        """#148/#149. Work out grades.json before the assignments are saved, so each .md gets its
+        group, comments and rubric. None when the connection read nothing about grades."""
+        if not course.grade_data:
+            return None
+        results = getattr(self.connection, "part_results", None) or {}
+        listed = results.get("assignments", "")
+        if listed.startswith(("blocked: ", "error: ")):
+            course.grade_data["assignments_problem"] = listed.split(": ", 1)[1]
+            if listed.startswith("error: "):
+                course.grade_data["transient"] = True  # worth asking again
+        try:
+            data = grades.build(course, assignments, grades.load(self.archive / safe_name(course.code)))
+            grades.annotate(assignments, data)
+        except Exception:  # an answer shaped in a way we did not expect
+            for a in assignments:
+                a.group_text = a.feedback = ""
+            return {}  # _write_grades says so
+        return data
+
+    def _write_grades(self, course: Course, data: dict | None, assignments: list[Assignment],
+                      report: SyncReport) -> None:
+        """grades.json and grades.md. Not coursework items: not indexed, listed or counted."""
+        if data is None:
+            return
+        not_read = "not saved: Canvas answered in a way Canvas Getter does not understand"
+        if not data:
+            report.record_missed(f"{course.code} grades", not_read)
+            return
+        paths = {a.item_id: a.local_path for a in assignments}
+        for row in data["assignments"]:
+            row["path"] = paths.get(row["id"]) or row.get("path") or ""
+        folder = self.archive / safe_name(course.code)
+        try:
+            folder.mkdir(parents=True, exist_ok=True)
+            grades.write(folder, data)
+        except (AttributeError, KeyError, TypeError, ValueError):
+            report.record_missed(f"{course.code} grades", not_read)
+            return
+        except OSError as e:
+            report.record_missed(f"{course.code} grades", _not_saved(e))
+            self._transient_failure = True
+            return
+        if not course.grade_data.get("transient"):
+            self.index.mark_course_graded(course.course_id, grades.FORMAT_VERSION)
+
+    def _sync_old_grades(self, report: SyncReport) -> None:
+        """#148. A past-term course stored before grades were saved gets them once: the
+        assignment list and the grade reads. No files, pages or submissions are fetched."""
+        in_a_row = 0
+        for course in self._grades_only:
+            if in_a_row >= GIVE_UP_AFTER:  # Canvas is down: the next sync asks again
+                return
+            try:
+                items = self.connection.get_course_items(course, {"assignments"})
+            except TokenRejected:
+                report.record_missed(f"{course.code} grades", TOKEN_REJECTED)
+                return
+            except (NotAvailable, CanvasUnreachable) as e:
+                report.record_missed(f"{course.code} grades", getattr(e, "reason", str(e)))
+                in_a_row = in_a_row + 1 if isinstance(e, CanvasUnreachable) else 0
+                continue
+            in_a_row = 0
+            assignments = [item for item in items if isinstance(item, Assignment)]
+            data = self._prepare_grades(course, assignments)
+            with self.index.batch():
+                for a in assignments:
+                    self._keep_saved_description(course, a)
+                    self._save_text(course, a, report)
+                self._write_grades(course, data, assignments, report)
+
+    def _keep_saved_description(self, course: Course, a: Assignment) -> None:
+        """A closed course can lock an assignment's description. Keep the one saved before."""
+        if a.description:
+            return
+        folder = self.archive / safe_name(course.code) / "assignments"
+        for path in folder.glob(f"*-{a.item_id}.md"):
+            try:
+                a.description = split_saved_description(path.read_text(encoding="utf-8"))
+            except (OSError, UnicodeDecodeError):
+                pass
+
+    def _mark_done(self) -> None:
+        """S3-14. Record the past-term courses waiting to be marked, except one with scans still
+        being read (a kill then must leave it to be visited again) or a text copy not written."""
+        waiting = {job.f.course_code for job in self._ocr_jobs}
+        for course, count, size in [entry for entry in self._to_mark if entry[0].code not in waiting]:
+            self._to_mark.remove((course, count, size))
+            if course.code not in self._text_failures:
+                self.index.mark_course_done(course.course_id, file_count=count, total_bytes=size,
+                                            parts=self.choices.parts or set())
 
     def _update_meaning_index(self, report: SyncReport) -> None:
         """S3-13c. Optional: without the model, the sync is exactly as before and the report
@@ -442,13 +581,21 @@ class SyncCoursework:
 
     def _folder(self, course: Course, kind: str) -> Path:
         d = self.archive / safe_name(course.code) / kind
-        d.mkdir(parents=True, exist_ok=True)
+        try:
+            d.mkdir(parents=True, exist_ok=True)
+        except OSError:
+            pass  # the write into it fails next, and is recorded for that item
         return d
 
     def _save_text(self, course: Course, item: CourseItem, report: SyncReport) -> None:
         kind = type(item).__name__.lower() + "s"  # "assignments", "pages", ...
         path = self._folder(course, kind) / unique_name(safe_name(item.title) + ".md", item.item_id)
-        path.write_text(item.to_text(), encoding="utf-8")
+        try:
+            write_atomic(path, item.to_text())
+        except OSError as e:
+            report.record_missed(item.title, _not_saved(e))
+            self._transient_failure = True
+            return
         item.local_path = path.relative_to(self.archive).as_posix()
         report.record_saved(item.local_path)
         self.index.stamp_first_seen(item)
@@ -510,12 +657,36 @@ class SyncCoursework:
             mtime = path.stat().st_mtime
             tried = self.index.ocr_tried_reason(f.local_path, mtime) if self._can_ocr() else ""
             not_read = self.index.pages_not_read_reason(f.local_path, mtime)
+            has_copy = path.with_name(path.name + ".md").exists()
+            picked = self.index.ocr_picked(f.local_path, mtime)
+            # #136: a deck of pictures found unreadable still gets its one OCR read
+            to_pick = (getattr(self.ocr, "picks", False) and not picked and not tried
+                       and path.suffix.lower() in (".pptx", ".docx"))
+            if (not has_copy and not to_pick
+                    and (failed := self.index.text_unread_reason(f.local_path, mtime))):
+                # NFR-03: read once already and could not be; say so without reading it again
+                f.status, f.status_reason = FileStatus.UNREADABLE, failed
+                self._finish_file(f, path, False, report)
+                self.progress.file_done(f, unchanged=True)
+                return
+            rebuild = False
             try:
-                wrote = f.check_still_readable(path, self._first_pass_ocr(), tried,
-                                               on_ocr=lambda: self.progress.ocr_started(f),
-                                               pages_not_read=not_read)
+                # An interrupted sync can leave a saved file with no text copy or no index row.
+                if path.suffix.lower() in TEXT_SOURCES:
+                    md = path.with_name(path.name + ".md")
+                    rebuild = self._index_text_copy(f, md, tried) if md.is_file() else not tried
+                if rebuild:  # read the saved original again, without downloading it
+                    wrote = f.extract_text(path, self._first_pass_ocr(),
+                                           on_ocr=lambda: self.progress.ocr_started(f))
+                else:
+                    wrote = f.check_still_readable(path, self._first_pass_ocr(), tried,
+                                                   on_ocr=lambda: self.progress.ocr_started(f),
+                                                   pages_not_read=not_read, picked=picked)
             except OcrHandedOff as handed:  # #117: finished in _finish_ocr()
-                self._ocr_jobs.append(_OcrJob(f, path, handed.future, True, tried, not_read))
+                self._ocr_jobs.append(
+                    _OcrJob(f, path, handed.future, not rebuild, tried, not_read))
+            except OSError as e:
+                self._text_failed(f, e, report)
             else:
                 self._finish_file(f, path, wrote, report)
             self.progress.file_done(f, unchanged=True)
@@ -534,9 +705,18 @@ class SyncCoursework:
             self.progress.file_done(f)
             return
         assert data is not None
-        path.write_bytes(data)
-        if f.updated_at:  # remember Canvas's timestamp, so is_unchanged() can compare next time
-            os.utime(path, (f.updated_at.timestamp(), f.updated_at.timestamp()))
+        md = path.with_name(path.name + ".md")
+        try:
+            # Canvas's timestamp goes on the file, so is_unchanged() can compare next time. The
+            # old text copy goes with the old original: left behind, it would pass for the new one.
+            write_atomic(path, data, mtime=f.updated_at.timestamp() if f.updated_at else None,
+                         outdated=md if path.suffix.lower() in TEXT_SOURCES else None)
+        except OSError as e:
+            f.status, f.status_reason = FileStatus.FAILED, _not_saved(e)
+            self._transient_failure = True
+            report.record_missed(f.file_name or f.title, f.status_reason)
+            self.progress.file_done(f)
+            return
         f.local_path = path.relative_to(self.archive).as_posix()
         f.status, f.status_reason = FileStatus.SAVED, "downloaded"
         self.index.stamp_first_seen(f)
@@ -553,7 +733,69 @@ class SyncCoursework:
         except OcrHandedOff as handed:
             self._ocr_jobs.append(_OcrJob(f, path, handed.future, False))
             return
+        except OSError as e:
+            self._text_failed(f, e, report)
+            return
         self._finish_file(f, path, wrote, report)
+
+    def _remember_unread(self, f: CourseFile, path: Path) -> None:
+        """S2-10. A file found unreadable is not opened again until it changes (NFR-03)."""
+        if (f.status == FileStatus.UNREADABLE and path.suffix.lower() in TEXT_SUFFIXES
+                and f.status_reason != NOT_OPENED_REASON):
+            self.index.record_text_unread(f.local_path, path.stat().st_mtime, f.status_reason)
+
+    def _read_saved_files(self, report: SyncReport) -> None:
+        """S2-10. Give saved files that have no text copy their text, from disk. A past-term
+        course that is fully stored is never visited again, so the course loop misses these.
+        A file with a text copy, or one already found unreadable, is not opened (NFR-03)."""
+        with self.index.batch():
+            for path in sorted(self.archive.glob("*/*/*")):
+                if (path.parent.name not in ("files", "submissions")
+                        or path.suffix.lower() not in TEXT_SUFFIXES):
+                    continue
+                number = re.search(r"-(\d+)$", path.stem)  # only files the sync named
+                if not number or path.with_name(path.name + ".md").exists() or not path.is_file():
+                    continue
+                local_path = path.relative_to(self.archive).as_posix()
+                if self.index.text_unread_reason(local_path, path.stat().st_mtime):
+                    continue
+                name = path.stem[:number.start()] + path.suffix
+                f = CourseFile(item_id=int(number[1]), title=name, file_name=name,
+                               course_code=path.parent.parent.name, local_path=local_path,
+                               status=FileStatus.SAVED)
+                self.index.stamp_first_seen(f)
+                try:
+                    if f.extract_text(path):
+                        f.text_path = f.local_path + ".md"
+                        self.index.add_item(f)
+                    self._remember_unread(f, path)
+                except OSError as e:
+                    self._text_failed(f, e, report)
+
+    def _index_text_copy(self, f: CourseFile, md: Path, tried: str) -> bool:
+        """Make the index match an unchanged file's text copy. True if the copy cannot be
+        trusted and the original must be read again. An OCR copy is indexed as it is."""
+        try:
+            text = md.read_text(encoding="utf-8")
+        except UnicodeDecodeError:
+            return True
+        from_ocr, text = split_ocr_header(text)
+        if self._indexed is None:
+            self._indexed = self.index.indexed_hashes()
+        indexed = self._indexed.get(item_key(f))
+        if indexed == hash(text):
+            return False
+        if indexed is None and not from_ocr and not tried:
+            return True
+        f.text, f.text_path = text, f.local_path + ".md"
+        self.index.add_item(f)
+        return False
+
+    def _text_failed(self, f: CourseFile, error: OSError, report: SyncReport) -> None:
+        self._transient_failure = True
+        self._text_failures.add(f.course_code)
+        report.record_missed(f.file_name or f.title,
+                             f"its text copy {_not_saved(error)}")
 
     def _finish_file(self, f: CourseFile, path: Path, wrote: bool, report: SyncReport) -> None:
         """After a file's text was read (or not): index a new .md, report the file if it is
@@ -562,6 +804,9 @@ class SyncCoursework:
             f.text_path = f.local_path + ".md"
             self.index.add_item(f)
         self._remember_ocr_results(f, path)
+        if unfinished(path):  # S3-14: visit this course again until every page is read
+            self._text_failures.add(f.course_code)
+        self._remember_unread(f, path)
         if f.status == FileStatus.UNREADABLE or is_partly_read(f):
             report.record_missed(f.file_name or f.title, f.status_reason)
 
@@ -580,7 +825,7 @@ class SyncCoursework:
             return
         waiting = sum(not job.future.done() for job in jobs)
         if waiting:
-            self.progress.message(f"Finishing OCR: {waiting} of {len(jobs)} scanned files still being read...")
+            self.progress.message(f"Finishing OCR: {waiting} of {len(jobs)} files still being checked for scans...")
         name = getattr(self.ocr, "name", "")
         with self.index.batch():
             for job in jobs:
@@ -588,14 +833,19 @@ class SyncCoursework:
                     result = job.future.result()
                 except Exception as e:  # the reader turns errors into reasons; this is a fallback
                     result = (None, f"OCR failed ({type(e).__name__})")
-                f, reader = job.f, _OcrResult(result, name)
-                if job.unchanged:
-                    wrote = f.check_still_readable(job.path, reader, job.tried,
-                                                   pages_not_read=job.pages_not_read)
+                f, reader = job.f, _OcrResult(result, name, getattr(self.ocr, "picks", False))
+                try:
+                    if job.unchanged:
+                        wrote = f.check_still_readable(job.path, reader, job.tried,
+                                                       pages_not_read=job.pages_not_read)
+                    else:
+                        wrote = f.extract_text(job.path, reader)
+                except OSError as e:
+                    self._text_failed(f, e, report)
                 else:
-                    wrote = f.extract_text(job.path, reader)
-                self._finish_file(f, job.path, wrote, report)
-                self.progress.ocr_done(f)
+                    self._finish_file(f, job.path, wrote, report)
+                if f.status_reason not in ("downloaded", "unchanged since the last sync"):
+                    self.progress.ocr_done(f)  # #136: nothing to say when OCR added nothing
 
     def _can_ocr(self) -> bool:
         return self.ocr is not None and not isinstance(self.ocr, MissingOcr)
@@ -605,6 +855,8 @@ class SyncCoursework:
         same unchanged file again. If a PDF was saved with pages not read, remember that too,
         so the next sync re-checks this PDF and skips the fully read ones (NFR-03)."""
         mtime = path.stat().st_mtime
+        if f.picked:
+            self.index.record_ocr_picked(f.local_path, mtime)
         if f.ocr_tried:
             self.index.record_ocr_tried(f.local_path, mtime, f.ocr_tried)
         if is_partly_read(f):
@@ -637,7 +889,10 @@ class SyncCoursework:
             return
         if result is None:
             return  # nothing handed in: not an error
-        assignment.submission = result
+        if assignment.submission is None:
+            assignment.submission = result
+        else:  # keep what the assignment list said (#146, #148); only the files are new
+            assignment.submission.attachments = result.attachments
         jobs: list[tuple[CourseFile, str, Future[tuple[bytes | None,
                                                        NotAvailable | CanvasUnreachable | None]] | None]] = []
         for attachment in result.attachments:

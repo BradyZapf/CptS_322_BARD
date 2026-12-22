@@ -11,6 +11,9 @@ UML -> Python naming: the diagram's camelCase becomes snake_case here
 from __future__ import annotations
 
 import logging
+import os
+import re
+import tempfile
 from abc import ABC, abstractmethod
 from collections.abc import Callable
 from dataclasses import dataclass, field
@@ -22,7 +25,16 @@ from typing import Any
 import docx
 from pypdf import PasswordType, PdfReader
 
-from .ocr import MIN_OCR_LETTERS, MissingOcr, count_letters
+from . import file_text, page_picker
+from .ocr import (
+    MIN_OCR_LETTERS,
+    WAITING,
+    MissingOcr,
+    clear_pages,
+    count_letters,
+    pages_left,
+    unfinished,
+)
 
 # pypdf warns about fonts and slightly broken PDFs on almost every file; a sync of a real course
 # printed hundreds of lines. Real errors (ERROR and above) still show.
@@ -41,12 +53,66 @@ DAMAGED_FILE_REASON = "damaged file: could not be read"
 
 # S3-12: OCR. Images get a .md copy only when OCR finds real text in them.
 _IMAGE_SUFFIXES = (".png", ".jpg", ".jpeg")
+# The reason where this copy cannot run OCR at all, so there is nothing to turn on.
+PLAIN_SCAN_REASON = "This file is a scan. You can open it, but search cannot look inside it."
 OCR_REASON = "read from a scan with OCR"
 OCR_NO_TEXT_REASON = "no text found, even with OCR"
 PAGES_NOT_READ = "pages not read: "  # e.g. "1 of 3 pages not read: OCR failed (ValueError)"
 # The first line of every .md made by OCR. It tells the reader the text may have mistakes, and
 # tells a later sync that this file was already OCR'd (check_still_readable).
 OCR_HEADER = "> Text read from a scan with OCR. It may contain mistakes."
+# #136: the header line may go on to say which engine read the file, so a reader can weigh it.
+_READ_BY = {"rapidocr": "Light", "xiaomi-ocr": "Accurate"}
+_OCR_HEADER_LINE = re.compile(re.escape(OCR_HEADER) + r"( Read by: (Light|Accurate)\.)?")
+
+
+def ocr_header(engine: str) -> str:
+    label = _READ_BY.get(engine)
+    return f"{OCR_HEADER} Read by: {label}." if label else OCR_HEADER
+
+
+def split_ocr_header(text: str) -> tuple[bool, str]:
+    """(True, the text under the header) for a .md made by OCR, else (False, `text`)."""
+    first, newline, rest = text.partition("\n")
+    if newline and _OCR_HEADER_LINE.fullmatch(first):
+        return True, rest.removeprefix("\n")
+    return False, text
+
+
+def pages_to_ocr(pages: list[str]) -> list[int]:
+    """Which pages of a PDF need OCR, given each page's own text: those with none. The one place
+    that decides."""
+    return [number for number, text in enumerate(pages) if not text.strip()]
+
+
+_PICTURE_SUFFIXES = (".docx", ".pptx")  # whose pictures the page picker can have read (#136)
+_SLIDE_LINE = re.compile(r"^(?=\[slide \d+\]$)", re.MULTILINE)
+_A_WORD = re.compile(r"[^\W\d_]{2,}|\d+")
+
+
+def new_lines(typed: str, read: str) -> list[str]:
+    """#136: the lines OCR read that the typed text does not already say: a line most of whose
+    words are typed is the typed text read back."""
+    known = set(_A_WORD.findall(typed.lower()))
+    return [line for line in read.splitlines()
+            if (words := _A_WORD.findall(line.lower()))
+            and sum(word in known for word in words) < 0.8 * len(words)]
+
+
+def add_read_text(typed: str, read: str) -> str:
+    """A page's text after OCR: what was read where there was no real text layer (none, or
+    garbled), else the typed text with only the new lines under it."""
+    if not read.strip():
+        return typed
+    if not typed.strip() or page_picker.is_garbled(typed):
+        return read
+    return "\n".join([typed, *new_lines(typed, read)])
+
+
+def page_marked(pages: list[str]) -> str:
+    """#136: the pages of a PDF that had OCR, each under its own `[page N]` line (1-based, the
+    PDF's page order), so a search hit says which page to open."""
+    return "\n".join(f"[page {number}]\n{text}" for number, text in enumerate(pages, start=1))
 
 
 @dataclass
@@ -59,6 +125,10 @@ class Course:
     term: str  # e.g. "2026 Fall"
     syllabus: str = ""
     items: list[CourseItem] = field(default_factory=list)  # composition: Course 1 -- 0..* CourseItem
+    # #148: what the course list said about the user's grade ({} when it said nothing), and what
+    # get_course_items read to work out grades.json ({} when it read nothing). Private.
+    canvas_grade: dict[str, Any] = field(default_factory=dict)
+    grade_data: dict[str, Any] = field(default_factory=dict)
 
     def upcoming_work(self, now: datetime) -> list[Assignment]:
         """FR-07. Assignments in this course due after `now`, soonest first."""
@@ -97,6 +167,9 @@ class StorageTotal:
     total_bytes: int = 0
     estimated_seconds: float | None = None
     complete: bool = True
+    # files of these courses the coursework folder already holds; not in file_count or total_bytes
+    saved_files: int = 0
+    saved_bytes: int = 0
 
 
 class FileStatus(StrEnum):
@@ -128,6 +201,43 @@ class CourseItem(ABC):
         """The readable text of this item, as saved in its .md file."""
 
 
+# #148/#149: everything under this heading in an assignment's .md is private (comments and rubric
+# scores). So are the Score and Group lines above the description.
+PRIVATE_HEADING = "## Grade and feedback (private)"
+_HEADER_LINES = ("# ", "Due: ", "Points: ", "Score: ", "Group: ")
+# Canvas's submission types for work that is not handed in through Canvas.
+_ELSEWHERE = {"none", "on_paper", "external_tool", "not_graded"}
+
+
+def without_private(text: str) -> str:
+    """An assignment's text with the score, group, comments and rubric taken out, for anything
+    that leaves this computer. It cuts at the first private heading, so a doubt removes more."""
+    lines = text.split(f"\n{PRIVATE_HEADING}\n", 1)[0].split("\n")
+    start = 0
+    while start < len(lines) and (not lines[start].strip() or lines[start].startswith(_HEADER_LINES)):
+        start += 1
+    header = [x for x in lines[:start] if not x.startswith(("Score: ", "Group: "))]
+    return "\n".join(header + lines[start:])
+
+
+def split_saved_description(text: str) -> str:
+    """The description inside an assignment's saved .md: after the header, before the private
+    section."""
+    lines = text.split(f"\n{PRIVATE_HEADING}\n", 1)[0].split("\n")
+    start = 0
+    while start < len(lines) and (not lines[start].strip() or lines[start].startswith(_HEADER_LINES)):
+        start += 1
+    return "\n".join(lines[start:]).strip("\n")
+
+
+def _same_number(grade: str, score: float) -> bool:
+    """True if Canvas's grade text only repeats the score ("17.5" for 17.5)."""
+    try:
+        return abs(float(grade) - score) < 0.01
+    except ValueError:
+        return False
+
+
 @dataclass
 class Submission:
     """The user's own submission to an assignment (an assignment has at most one)."""
@@ -138,6 +248,42 @@ class Submission:
     score: float | None = None
     # The files the user handed in. Filled by the submission download (S2-12); empty until then.
     attachments: list[CourseFile] = field(default_factory=list)
+    # #146: what Canvas says about it, so the saved text can tell "not graded yet" from zero.
+    workflow_state: str = ""  # Canvas's own word: "unsubmitted", "submitted", "graded", ...
+    excused: bool = False
+    missing: bool = False
+    late: bool = False
+    graded_at: datetime | None = None  # #148
+
+    def status(self, elsewhere: bool = False) -> str:
+        """#148. One of "excused", "graded", "hidden", "missing", "not graded". Work collected
+        outside Canvas (`elsewhere`) is never "missing": Canvas cannot know."""
+        if self.excused:
+            return "excused"
+        if self.score is not None or self.grade:
+            return "graded"
+        if self.workflow_state == "graded":
+            return "hidden"
+        return "missing" if self.missing and not elsewhere else "not graded"
+
+    def score_text(self, elsewhere: bool = False) -> str:
+        """#146. The result in words: "17.5", "5.0 (complete)", "excused", "not graded yet".
+        Never 0 unless the score really is 0 (mission rule 8)."""
+        if self.excused:
+            return "excused"
+        if self.score is not None:
+            result = str(round(self.score, 4))  # Canvas can send 2.3000000000000003
+            if self.grade and not _same_number(self.grade, self.score):
+                result += f" ({self.grade})"
+        elif self.grade:
+            result = self.grade
+        elif self.workflow_state == "graded":
+            result = "graded, but Canvas does not show the score yet"
+        else:
+            result = "not graded yet"
+        missing = self.missing and not elsewhere
+        flags = [name for name, on in (("late", self.late), ("missing", missing)) if on]
+        return ", ".join([result, *flags])
 
     def is_late(self, due_date: datetime | None) -> bool:
         return bool(due_date and self.submitted_at and self.submitted_at > due_date)
@@ -154,6 +300,17 @@ class Assignment(CourseItem):
     submission_types: list[str] = field(default_factory=list)
     description: str = ""
     submission: Submission | None = None
+    group_id: int | None = None  # #148: its assignment group
+    omit_from_final_grade: bool = False  # #148
+    rubric: list[dict[str, Any]] = field(default_factory=list)  # #149: Canvas's criteria
+    shared_feedback: bool = False  # #149: group or peer-review work, where classmates can comment
+    group_text: str = ""  # #148: "Homework (30% of the course grade)"
+    feedback: str = ""  # #149: private comments and rubric scores, written under the description
+
+    @property
+    def collected_elsewhere(self) -> bool:
+        """True when Canvas is not where this work is handed in."""
+        return bool(self.submission_types) and set(self.submission_types) <= _ELSEWHERE
 
     def is_graded(self) -> bool:
         return bool(self.submission and self.submission.score is not None)
@@ -164,7 +321,31 @@ class Assignment(CourseItem):
 
     def to_text(self) -> str:
         due = self.due_date.isoformat() if self.due_date else "no due date"
-        return f"# {self.title}\n\nDue: {due}\nPoints: {self.points_possible}\n\n{self.description}\n"
+        # #146: no Score line when Canvas said nothing about a submission (unknown is not zero)
+        score = (f"Score: {self.submission.score_text(self.collected_elsewhere)}\n"
+                 if self.submission else "")
+        group = f"Group: {self.group_text}\n" if self.group_text else ""
+        private = f"\n{PRIVATE_HEADING}\n\n{self.feedback}\n" if self.feedback else ""
+        return (f"# {self.title}\n\nDue: {due}\nPoints: {self.points_possible}\n{score}{group}"
+                f"\n{self.description}\n{private}")
+
+
+# The header line Announcement.to_text() writes under the title. Strict, so that a message which
+# itself begins with "Posted:" (in a copy saved before the line existed) is left alone.
+_POSTED_HEADER = re.compile(
+    r"Posted: (no date|\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d(?:\.\d+)?[+-]\d\d:\d\d)")
+
+
+def split_posted_header(body: str) -> tuple[datetime | None, str]:
+    """An announcement's saved text after the title, as (posted date, message). A copy saved
+    before the date was written has no header: (None, body)."""
+    first, _, rest = body.partition("\n")
+    found = _POSTED_HEADER.fullmatch(first)
+    second, _, message = rest.partition("\n")
+    if not found or second:
+        return None, body
+    date = found.group(1)
+    return (None if date == "no date" else datetime.fromisoformat(date)), message
 
 
 @dataclass
@@ -173,7 +354,8 @@ class Announcement(CourseItem):
     body: str = ""
 
     def to_text(self) -> str:
-        return f"# {self.title}\n\n{self.body}\n"
+        posted = self.posted_at.isoformat() if self.posted_at else "no date"
+        return f"# {self.title}\n\nPosted: {posted}\n\n{self.body}\n"
 
 
 @dataclass
@@ -279,6 +461,7 @@ class CourseFile(CourseItem):
     # S3-12: why OCR could not read this file on this sync; "" if OCR was not tried or worked.
     # The sync remembers it in index.db, so an unchanged file is not OCR'd again every sync.
     ocr_tried: str = ""
+    picked: bool = False  # #136: its pages or pictures were picked over for OCR, all of them
 
     def to_text(self) -> str:
         return self.text
@@ -312,6 +495,8 @@ class CourseFile(CourseItem):
             return self._save_pdf_text(path, ocr, on_ocr)
         if suffix in _IMAGE_SUFFIXES:
             return self._ocr_image(path, ocr, on_ocr)
+        if suffix in _PICTURE_SUFFIXES and getattr(ocr, "picks", False):
+            return self._save_with_pictures(path, ocr, on_ocr)
         text, reason = self._read_text(path)
         if text is None:
             if reason:  # a Word file that could not be read, not just "not applicable"
@@ -322,7 +507,7 @@ class CourseFile(CourseItem):
 
     def check_still_readable(self, path: Path, ocr: Any = None, tried: str = "",
                              on_ocr: Callable[[], None] | None = None,
-                             pages_not_read: str = "") -> bool:
+                             pages_not_read: str = "", picked: bool = False) -> bool:
         """S2-11. On a sync where `path` is unchanged (so it is not re-downloaded and its .md,
         if any, is not rewritten), re-check the saved original so a file that was unreadable is
         still reported as unreadable, with its reason, instead of silently going quiet. Only
@@ -339,10 +524,19 @@ class CourseFile(CourseItem):
         remembered as saved with pages not read (`pages_not_read` is that reason, or ""), or one
         where OCR failed: it is re-checked, to report the missing pages again, or to OCR them
         now that OCR is installed.
+
+        #136: with a reader that picks pages, a PDF, slide deck or Word file saved without OCR
+        is picked over once; `picked` says the sync remembers that it was.
         """
         md = path.with_name(path.name + ".md")
+        if left := unfinished(path):  # the time limit stopped a sync partway through this file
+            if _can_ocr(ocr) and not tried:
+                return self.extract_text(path, ocr, on_ocr)
+            self.status_reason = _pages_waiting(left)
+            return False
         if _starts_with_ocr_header(md):
-            self.status, self.status_reason = FileStatus.SAVED, OCR_REASON
+            # pages OCR failed on are still missing: keep saying so
+            self.status, self.status_reason = FileStatus.SAVED, pages_not_read or OCR_REASON
             return False
         suffix = path.suffix.lower()
         if suffix in _IMAGE_SUFFIXES:
@@ -350,6 +544,9 @@ class CourseFile(CourseItem):
                 return self.extract_text(path, ocr, on_ocr)
             return False
         has_text = md.is_file() and md.stat().st_size > 0
+        if (getattr(ocr, "picks", False) and not picked and not tried
+                and (suffix in _PICTURE_SUFFIXES or (suffix == _PDF_SUFFIX and has_text))):
+            return self.extract_text(path, ocr, on_ocr)
         if suffix != _PDF_SUFFIX:
             if has_text:
                 return False
@@ -357,11 +554,14 @@ class CourseFile(CourseItem):
             if reason:
                 self.status, self.status_reason = FileStatus.UNREADABLE, reason
             return False
+        if picked and pages_not_read:  # #136: pictures of typed pages OCR failed on
+            self.status_reason = pages_not_read
+            return False
         if has_text and not pages_not_read and tried in ("", OCR_NO_TEXT_REASON):
             return False  # every page was read, or its blank pages were OCR'd and are empty
         pages, reason = _pdf_pages(path)
         pages = pages or []
-        blank = sum(not p.strip() for p in pages)
+        blank = len(pages_to_ocr(pages))
         if not reason and blank == len(pages):  # no text on any page (or no pages at all)
             reason = SCANNED_REASON
         if blank and not tried and (_can_ocr(ocr) or (reason and isinstance(ocr, MissingOcr))):
@@ -377,10 +577,11 @@ class CourseFile(CourseItem):
             self.status, self.status_reason = FileStatus.UNREADABLE, reason
         return False
 
-    def _write_md(self, path: Path, text: str, from_ocr: bool = False) -> None:
+    def _write_md(self, path: Path, text: str, read_by: str | None = None) -> None:
+        """Save the text copy. `read_by` is the OCR engine's name when OCR made any of it."""
         self.text = text
-        body = f"{OCR_HEADER}\n\n{text}" if from_ocr else text
-        path.with_name(path.name + ".md").write_text(body, encoding="utf-8")
+        body = text if read_by is None else f"{ocr_header(read_by)}\n\n{text}"
+        write_atomic(path.with_name(path.name + ".md"), body)
 
     def _save_pdf_text(self, path: Path, ocr: Any, on_ocr: Callable[[], None] | None) -> bool:
         """A PDF: pages with text are read with pypdf; pages without are read with OCR."""
@@ -388,7 +589,9 @@ class CourseFile(CourseItem):
         if pages is None:
             self.status, self.status_reason = FileStatus.UNREADABLE, reason
             return False
-        blank = [i for i, text in enumerate(pages) if not text.strip()]
+        if pages and getattr(ocr, "picks", False):
+            return self._save_picked_pdf(path, pages, ocr, on_ocr)
+        blank = pages_to_ocr(pages)
         if not blank:
             if not pages:  # a PDF with no pages at all
                 self.status, self.status_reason = FileStatus.UNREADABLE, SCANNED_REASON
@@ -399,14 +602,31 @@ class CourseFile(CourseItem):
             if on_ocr:
                 on_ocr()
             texts, why = ocr.read_pdf(path, blank)
-            if texts is not None and count_letters("".join(texts)) < MIN_OCR_LETTERS:
+            left = sum(text is None for text in texts or [])
+            if texts is not None and not left and count_letters("".join(texts)) < MIN_OCR_LETTERS:
                 texts, why = None, OCR_NO_TEXT_REASON
-            if texts is not None:
+            if texts is not None and left < len(blank):
                 for number, text in zip(blank, texts, strict=True):
-                    pages[number] = text
-                self._write_md(path, "\n".join(pages), from_ocr=True)
+                    pages[number] = text if text is not None else (
+                        "(not read yet)" if pages_left(path) else "(not read)")
+                self._write_md(path, page_marked(pages), read_by=getattr(ocr, "name", ""))
                 self.status, self.status_reason = FileStatus.SAVED, OCR_REASON
+                if waiting := pages_left(path):
+                    self.status_reason = _pages_waiting(waiting)
+                    return True
+                clear_pages(path)
+                if left:  # OCR failed on these
+                    self.ocr_tried = why
+                    self.status_reason = _pages_not_read(left, len(pages), why)
                 return True
+            if texts is not None:  # the time was up before a page was read: waiting, not an error
+                self.status = FileStatus.SAVED
+                self.status_reason = _pages_waiting(pages_left(path) or left)
+                if len(blank) == len(pages):
+                    return False
+                self._write_md(path, "\n".join(pages))
+                return True
+            clear_pages(path)
             self.ocr_tried = why
         else:
             why = _no_ocr_reason(ocr)
@@ -422,6 +642,99 @@ class CourseFile(CourseItem):
             self.status_reason = _pages_not_read(len(blank), len(pages), why)
         return True
 
+    def _save_picked_pdf(self, path: Path, pages: list[str], ocr: Any,
+                         on_ocr: Callable[[], None] | None) -> bool:
+        """#136: the reader picks which pages to read. Typed text is saved first and never
+        lost: what OCR reads is added to it."""
+        typed = "\n".join(pages)
+        untyped = pages_to_ocr(pages)
+        if len(untyped) < len(pages):
+            self._write_md(path, typed)  # there to search while OCR works, or if it is stopped
+        if untyped and on_ocr:
+            on_ocr()
+        texts, why = ocr.read_pdf(path, list(range(len(pages))))
+        merged = pages if texts is None else [add_read_text(p, t or "")
+                                              for p, t in zip(pages, texts, strict=True)]
+        added = merged != pages
+        if added and len(untyped) == len(pages) and count_letters("".join(merged)) < MIN_OCR_LETTERS:
+            merged, added = pages, False
+        waiting = 0 if texts is None else pages_left(path)
+        missed = [i for i in range(len(pages)) if texts is None or texts[i] is None]
+        if added:
+            for i in missed:
+                if i in untyped:
+                    merged[i] = "(not read yet)" if waiting else "(not read)"
+            self._write_md(path, page_marked(merged), read_by=getattr(ocr, "name", ""))
+        if not waiting:
+            clear_pages(path)
+            self.picked = True
+            self.ocr_tried = why if missed else ""
+        if not added and len(untyped) == len(pages):  # nothing to save
+            if waiting:
+                self.status, self.status_reason = FileStatus.SAVED, _pages_waiting(waiting)
+            else:
+                self.ocr_tried = why or OCR_NO_TEXT_REASON
+                self.status, self.status_reason = FileStatus.UNREADABLE, self.ocr_tried
+            return False
+        if added:
+            self.status, self.status_reason = FileStatus.SAVED, OCR_REASON
+        else:
+            self.text = typed
+        if waiting:
+            self.status, self.status_reason = FileStatus.SAVED, _pages_waiting(waiting)
+        elif missed and why:
+            self.status_reason = _pages_not_read(len(missed), len(pages), why)
+        return len(untyped) < len(pages) or added
+
+    def _save_with_pictures(self, path: Path, ocr: Any, on_ocr: Callable[[], None] | None) -> bool:
+        """#136: a slide deck or Word file, and the writing in its pictures: a slide's under its
+        `[slide N]` line, a Word file's at the end."""
+        typed, reason = self._read_text(path)
+        deck = path.suffix.lower() != _WORD_SUFFIX
+        pictures = (file_text.pptx_pictures if deck else file_text.docx_pictures)(path)
+        if not pictures:
+            self.picked = True
+            if typed is None:
+                self.status, self.status_reason = FileStatus.UNREADABLE, reason
+                return False
+            self._write_md(path, typed)
+            return True
+        if typed is not None:
+            self._write_md(path, typed)
+        elif on_ocr:
+            on_ocr()
+        texts, why = ocr.read_pictures(path, pictures)
+        parts = _SLIDE_LINE.split(typed or "") if deck else [typed or ""]
+        parts = [part.rstrip("\n") for part in parts if part.strip()]
+        added = False
+        for picture, read in zip(pictures, texts or [], strict=False):
+            if not read:
+                continue
+            heading = f"[slide {picture.slide}]"
+            at = next((i for i, part in enumerate(parts)
+                       if not deck or part.split("\n")[0] == heading), None)
+            if at is None:
+                parts.append(heading if deck else "")
+                at = len(parts) - 1
+            if lines := new_lines(parts[at], read):
+                parts[at] = "\n".join([*([parts[at]] if parts[at] else []), *lines])
+                added = True
+        if deck:
+            parts.sort(key=lambda part: int(found[1]) if (found := re.match(r"\[slide (\d+)", part)) else 0)
+        waiting = 0 if texts is None else pages_left(path)
+        if added:
+            self._write_md(path, "\n\n".join(parts), read_by=getattr(ocr, "name", ""))
+            self.status, self.status_reason = FileStatus.SAVED, OCR_REASON
+        if waiting:
+            self.status, self.status_reason = FileStatus.SAVED, _pages_waiting(waiting)
+        else:
+            clear_pages(path)
+            self.picked = True
+            self.ocr_tried = why
+            if not added and typed is None:
+                self.status, self.status_reason = FileStatus.UNREADABLE, why or reason
+        return added or typed is not None
+
     def _ocr_image(self, path: Path, ocr: Any, on_ocr: Callable[[], None] | None) -> bool:
         """A PNG/JPG: read with OCR when OCR is installed. An image with no real text in it
         (a photo, a diagram) is normal, so its status is left alone either way."""
@@ -430,30 +743,64 @@ class CourseFile(CourseItem):
         if on_ocr:
             on_ocr()
         text, why = ocr.read_image_file(path)
+        if why == WAITING:
+            self.status_reason = _pages_waiting(1)
+            return False
         if text is not None and count_letters(text) < MIN_OCR_LETTERS:
             text, why = None, OCR_NO_TEXT_REASON
         if text is None:
             self.ocr_tried = why
             return False
-        self._write_md(path, text, from_ocr=True)
+        self._write_md(path, text, read_by=getattr(ocr, "name", ""))
         self.status, self.status_reason = FileStatus.SAVED, OCR_REASON
         return True
 
     def _read_text(self, path: Path) -> tuple[str | None, str]:
-        """The text at `path`, read but not written. (None, "") if this is not a PDF or Word
-        file. (None, reason) if it is one but its text could not be read. (text, "") on success.
+        """The text at `path`, read but not written. (None, "") if this type is not read.
+        (None, reason) if it should be readable but is not. (text, "") on success.
         """
         suffix = path.suffix.lower()
         if suffix == _PDF_SUFFIX:
             return _pdf_text(path)
         if suffix == _WORD_SUFFIX:
             return _word_text(path)
+        if suffix in file_text.TEXT_SUFFIXES:  # slides, sheets, HTML, notebooks, text and code
+            return file_text.read_text(path)
         return None, ""
+
+
+SAVING_PREFIX = ".saving-"
+
+
+def write_atomic(path: Path, data: bytes | str, mtime: float | None = None,
+                 outdated: Path | None = None) -> None:
+    """Write `path` whole or not at all, so a full disk or a kill never damages the old copy.
+
+    The temporary copy sits in a hidden folder beside `path`: everything that lists coursework
+    skips folders there. `outdated` (the old text copy) is removed just before the swap."""
+    with tempfile.TemporaryDirectory(dir=path.parent, prefix=SAVING_PREFIX,
+                                     ignore_cleanup_errors=True) as folder:
+        part = Path(folder) / path.name
+        if isinstance(data, str):
+            part.write_text(data, encoding="utf-8")
+        else:
+            part.write_bytes(data)
+        if mtime is not None:
+            os.utime(part, (mtime, mtime))
+        if outdated is not None:
+            outdated.unlink(missing_ok=True)
+        os.replace(part, path)
 
 
 def _pages_not_read(blank: int, total: int, why: str) -> str:
     """The reason on a PDF saved with only some of its pages: the scanned ones were not read."""
+    if why == PLAIN_SCAN_REASON:
+        why = "those pages are scans. You can open the file, but search cannot look inside them."
     return f"{blank} of {total} {PAGES_NOT_READ}{why}"
+
+
+def _pages_waiting(left: int) -> str:
+    return f"{left} page{'' if left == 1 else 's'} {WAITING}"
 
 
 def is_partly_read(f: CourseFile) -> bool:
@@ -464,7 +811,10 @@ def is_partly_read(f: CourseFile) -> bool:
 
 def _no_ocr_reason(ocr: Any) -> str:
     """Why scanned pages were not read when there is no OCR: the S2-11 reason, plus how to turn
-    OCR on when `canvas-getter sync` looked and found none."""
+    OCR on when `canvas-getter sync` looked and found none. An empty hint means OCR cannot run
+    in this copy, so nothing is suggested."""
+    if isinstance(ocr, MissingOcr) and not ocr.hint:
+        return PLAIN_SCAN_REASON
     return SCANNED_REASON + (f"; {ocr.hint}" if isinstance(ocr, MissingOcr) else "")
 
 
@@ -476,7 +826,7 @@ def _can_ocr(ocr: Any) -> bool:
 def _starts_with_ocr_header(md: Path) -> bool:
     try:
         with md.open(encoding="utf-8") as f:
-            return f.readline().rstrip("\n") == OCR_HEADER
+            return _OCR_HEADER_LINE.fullmatch(f.readline().rstrip("\n")) is not None
     except (OSError, UnicodeDecodeError):
         return False
 

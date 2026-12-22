@@ -8,6 +8,7 @@ the computer's folder window is a stand-in and the home folder is a throwaway on
 
 from __future__ import annotations
 
+import html
 import json
 import os
 import shutil
@@ -529,12 +530,26 @@ def test_the_window_fills_in_the_box_and_saves_nothing(home, config):
 
 
 @pytest.mark.parametrize("result, words", [(folder_dialog.CANCELLED, "Nothing changed"),
-                                           (folder_dialog.UNAVAILABLE, "Type the")])
+                                           (folder_dialog.UNAVAILABLE, "Paste the")])
 def test_cancelling_or_having_no_window_is_said(config, result, words):
     server, client = _server(_user(config))
     server.ask_folder = lambda: (result, "")
     resp = _post(server, client, "setup/folder/choose")
     assert words in _get(server, client, resp.headers["Location"].split(server.secret + "/")[1])
+
+
+@pytest.mark.parametrize("result", [folder_dialog.CANCELLED, folder_dialog.UNAVAILABLE])
+def test_a_pasted_folder_stays_in_the_box_when_no_folder_was_picked(home, config, result):
+    server, client = _server(_user(config))
+    server.ask_folder = lambda: (result, "")
+    pasted = str(home / 'My "own" <place>')
+    resp = _post(server, client, "setup/folder/choose", folder=pasted)
+    assert "place" not in resp.headers["Location"]
+    page = _get(server, client, resp.headers["Location"].split(server.secret + "/")[1])
+    assert pasted in html.unescape(page) and "<place>" not in page
+    # one form, so the browser sends the box along; the Enter key presses its first button, which saves
+    form = page.split('id="folder-form"')[1].split("</form>")[0]
+    assert form.index("Use this folder") < form.index("setup/folder/choose")
 
 
 def test_only_one_window_opens_and_the_page_does_not_stop_meanwhile(config):
@@ -551,14 +566,16 @@ def test_only_one_window_opens_and_the_page_does_not_stop_meanwhile(config):
     first = threading.Thread(target=_post, args=(server, server.app.test_client(), "setup/folder/choose"))
     first.start()
     assert opened.wait(WAIT) and server.busy()
-    assert _post(server, client, "setup/folder/choose").status_code == 303
+    again = _post(server, client, "setup/folder/choose", folder="/pasted/here")
+    page = _get(server, client, again.headers["Location"].split(server.secret + "/")[1])
+    assert "already open" in page and "/pasted/here" in page
     close.set()
     first.join(WAIT)
     assert calls == [1] and not server.busy()
 
 
 @pytest.mark.parametrize("platform, tool, program", [
-    ("win32", None, "powershell"), ("darwin", None, "osascript"),
+    ("darwin", None, "osascript"),
     ("linux", "zenity", "zenity"), ("linux", "kdialog", "kdialog"), ("linux", None, None)])
 def test_each_computer_has_its_own_window(monkeypatch, platform, tool, program):
     monkeypatch.setattr(folder_dialog.sys, "platform", platform)
@@ -580,6 +597,7 @@ def test_what_the_window_answers(monkeypatch, code, out, err, expected):
         if isinstance(code, Exception):
             raise code
         return subprocess.CompletedProcess(args, code, out, err)
+    monkeypatch.setattr(folder_dialog.sys, "platform", "linux")
     monkeypatch.setattr(folder_dialog, "command", lambda: ["window"])
     monkeypatch.setattr(folder_dialog.subprocess, "run", run)
     assert folder_dialog.ask() == expected
@@ -643,3 +661,19 @@ def test_the_demo_never_uses_a_folder_outside_its_own(home):
     assert user.folder_picked is False
     inside = throwaway / "My coursework"
     assert _post(server, client, "setup/folder", folder=str(inside)).status_code == 303
+
+
+def _broken():
+    raise OSError("blocked")
+
+
+@pytest.mark.parametrize("window, expected", [
+    (lambda: "C:\\Mine", (folder_dialog.PICKED, "C:\\Mine")), (lambda: "", (folder_dialog.CANCELLED, "")),
+    (_broken, (folder_dialog.UNAVAILABLE, ""))])
+def test_windows_opens_its_own_window_without_starting_a_program(monkeypatch, capsys, window, expected):
+    """The real window is checked on Windows by packaging/windows/check_folder_step.py."""
+    monkeypatch.setattr(folder_dialog.sys, "platform", "win32")
+    monkeypatch.setattr(folder_dialog, "_windows_window", window)
+    monkeypatch.setattr(folder_dialog.subprocess, "run", lambda *a, **k: pytest.fail("started a program"))
+    assert folder_dialog.ask() == expected
+    assert ("did not open: blocked" in capsys.readouterr().err) == (window is _broken)

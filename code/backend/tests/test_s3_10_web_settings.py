@@ -49,7 +49,12 @@ def user(tmp_path) -> User:
 def status(monkeypatch):
     """What this computer has, set by each test: no real model is looked for."""
     now = {"ocr": extras.NO_MODEL, "meaning": extras.NO_MODEL}
-    monkeypatch.setattr(extras, "ocr_status", lambda: now["ocr"])
+    monkeypatch.setattr(extras, "ocr_status", lambda saved="": now["ocr"])
+    # a Python install with only the accurate engine; test_s3_12_light_ocr.py covers both
+    monkeypatch.setattr(extras, "engine_offers",
+                        lambda: [] if now["ocr"] == extras.NO_EXTRA else [ocr.ACCURATE])
+    monkeypatch.setattr(extras, "engine_state",
+                        lambda engine: "ready" if now["ocr"] == extras.READY else "needed")
     monkeypatch.setattr(extras, "meaning_status", lambda: now["meaning"])
     return now
 
@@ -96,8 +101,8 @@ def test_ocr_is_off_by_default_and_labelled_not_for_laptops(user, status):
     assert '<strong id="ocr-now">off</strong>' in page
     assert ocr.LAPTOP_WARNING in page
     part = _ocr_part(page)
-    # #132: an on/off box inside the page's one form, unticked, saved with the page's Save
-    assert 'id="ocr-on" type="checkbox" name="ocr" value="on">' in part
+    # #136: Off or an engine inside the page's one form, Off ticked, saved with the page's Save
+    assert 'id="ocr-off" type="radio" name="ocr" value="off" checked>' in part
 
 
 def test_the_ocr_section_explains_why_when_the_cost_and_that_it_is_experimental(user, status):
@@ -110,32 +115,29 @@ def test_the_ocr_section_explains_why_when_the_cost_and_that_it_is_experimental(
     # when: lots of scans, a desktop or always-on computer
     assert "lots of scans" in part and "desktop or a computer that stays on" in part
     # the cost: ONE size (#132: the page said 1.7 GB on the button and 2.5 GB in the text)
-    assert f"a one-time download of {ocr.MODEL_DOWNLOAD_SIZE}" in part
+    assert f"Downloads {ocr.MODEL_DOWNLOAD_SIZE} once" in " ".join(part.split())
     assert "2.5 GB" not in part and "your AI tool" not in part
     assert "20 to 45 seconds a page" in part and "laptop" in part and "can take hours" in part
     assert "Still experimental:" in part
 
 
-def test_the_ocr_section_links_to_its_readme_section_on_github(user, status):
+def test_the_ocr_section_links_to_its_guide_on_github(user, status):
     import re
     server, client = _server(user)
     part = _ocr_part(_settings(server, client))
     href = re.search(r'<a href="(https://github\.com/[^"]+)"[^>]*>Read more', part).group(1)
-    assert href == "https://github.com/BradyZapf/CptS_322_BARD#reading-scanned-files-ocr"
-    # GitHub makes the anchor from the README heading: lower case, punctuation dropped,
-    # spaces to hyphens. A renamed heading breaks the link, so this test fails.
-    headings = [line[3:].strip() for line in (ROOT / "README.md").read_text().splitlines()
-                if line.startswith("## ")]
-    slugs = [re.sub(r"[^a-z0-9 -]", "", h.lower()).replace(" ", "-") for h in headings]
-    assert href.split("#", 1)[1] in slugs
+    assert href == "https://github.com/BradyZapf/CptS_322_BARD/blob/main/docs/guide/ocr.md"
+    # A moved or retitled guide breaks the link, so this test fails.
+    guide = ROOT / href.split("/blob/main/", 1)[1]
+    assert guide.read_text(encoding="utf-8").startswith("# Reading scanned files (OCR)\n")
 
 
 def test_each_download_shows_its_size_before_downloading(user, status):
     server, client = _server(user)
     page = _settings(server, client)
     assert f"Download ({ocr.MODEL_DOWNLOAD_SIZE})" in page and ocr.MODEL_DOWNLOAD_SIZE == "about 1.7 GB"
-    assert 'form="ocr-download"' in page  # its own small form, not the page's Save
-    assert "Downloading does not turn it on." in page
+    assert 'form="ocr-setup-accurate"' in page  # its own small form, not the page's Save
+    assert "nothing is downloaded until you click" in " ".join(page.split())
 
 
 _TERMINAL_WORDS = ("pip", "python", "venv", "terminal", "canvas-getter-launch", "canvas-getter ocr", "PATH",
@@ -195,13 +197,13 @@ def test_a_ready_ocr_model_says_so(user, status):
     status["ocr"] = extras.READY
     server, client = _server(user)
     part = _ocr_part(_settings(server, client))
-    assert "Downloaded and ready." in part and "Download (" not in part
+    assert ">Ready.</p>" in part and "Download (" not in part
 
 
 # ------------------------------------------------------------------ downloading
 
 
-def test_downloading_runs_in_the_background_and_never_turns_ocr_on(user, status):
+def test_the_download_button_is_the_opt_in_and_runs_in_the_background(user, status):
     server, client = _server(user)
     said: list[str] = []
     _fake_downloads(server, said)
@@ -209,11 +211,12 @@ def test_downloading_runs_in_the_background_and_never_turns_ocr_on(user, status)
     assert resp.status_code == 303 and resp.headers["Location"].endswith("?done=download#ocr")
     assert server.download_job.wait("ocr", WAIT)
     assert said == ["ocr"]
-    assert user.load_choices().ocr is False  # installing is not turning it on (#130)
+    assert user.load_choices().ocr is True  # #136: the click is the opt-in
+    assert ocr.saved_engine(user.config_file) == ocr.ACCURATE
     snap = client.get(f"/{server.secret}/setup/download/status?kind=ocr").get_json()
     assert snap["state"] == "done" and snap["lines"] == ["fetching ocr"]
     page = _settings(server, client)
-    assert "Download finished." in page and '<strong id="ocr-now">off</strong>' in page
+    assert "Ready." in page and '<strong id="ocr-now">on</strong>' in page
 
 
 def test_a_failed_download_says_it_did_not_finish(user, status):
@@ -221,7 +224,7 @@ def test_a_failed_download_says_it_did_not_finish(user, status):
     _fake_downloads(server, [], worked=False)
     _post(server, client, "setup/download", {"kind": "ocr"})
     assert server.download_job.wait("ocr", WAIT)
-    assert "The download did not finish." in _ocr_part(_settings(server, client))
+    assert "The setup did not finish." in _ocr_part(_settings(server, client))
 
 
 def test_a_crashing_download_ends_plainly(user, status):
@@ -251,6 +254,8 @@ def test_one_download_of_each_at_a_time(user):
 def test_the_page_uses_the_commands_own_download_functions(monkeypatch):
     # Wiring: the OCR download is `canvas-getter ocr download`'s function; the meaning one is semantic's.
     calls: list[str] = []
+    monkeypatch.setattr(ocr, "_extra_installed", lambda: True)
+    monkeypatch.setattr(ocr, "model_downloaded", lambda: True)
     monkeypatch.setattr(ocr, "download_and_check",
                         lambda say, again: calls.append("ocr") or 0)
     monkeypatch.setattr(semantic, "download_model", lambda: calls.append("meaning") or Path("/m"))

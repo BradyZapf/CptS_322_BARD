@@ -8,8 +8,10 @@ rejected. Canvas is the hand-written FakeCanvas; the scheduler is never touched.
 
 from __future__ import annotations
 
+import errno
 import json
 import os
+import sqlite3
 import stat
 import subprocess
 import sys
@@ -22,6 +24,7 @@ from canvas_getter import cli, last_sync, schedule
 from canvas_getter.user import User
 from canvas_getter.web import extras
 from canvas_getter.web.server import WebServer
+from canvas_getter.web.sync_job import SyncJob
 from fakes import TOKEN, URL, FakeCanvas, text_pdf
 
 WAIT = 30
@@ -32,7 +35,7 @@ ROOT = Path(__file__).resolve().parents[3]
 def nothing_real(tmp_path, monkeypatch):
     monkeypatch.setattr(schedule, "home_dir", lambda: tmp_path / "home")
     monkeypatch.setattr(schedule, "status", lambda: "off")
-    monkeypatch.setattr(extras, "ocr_status", lambda: extras.NO_MODEL)
+    monkeypatch.setattr(extras, "ocr_status", lambda saved="": extras.NO_MODEL)
     monkeypatch.setattr(extras, "meaning_status", lambda: extras.READY)
 
 
@@ -195,7 +198,9 @@ def test_this_pages_own_failed_sync_is_not_said_twice(connected_user, monkeypatc
     assert server.sync_job.wait(WAIT)
     assert last_sync.read(connected_user.config_file).state == last_sync.FAILED
     page = _get(server, client, "sync")
-    assert "The sync stopped because of an unexpected error" in page and "sync-banner" not in page
+    assert "Canvas Getter could not reach Canvas, so nothing new was downloaded" in page
+    assert "saved files are safe" in page and "press Sync now" in page
+    assert "unexpected error" not in page and "sync-banner" not in page
 
 
 def test_a_key_rejected_in_a_scheduled_sync_shows_the_banner_until_reconnecting(connected_user):
@@ -282,3 +287,95 @@ def test_the_demo_answers_a_wrong_address_like_the_real_app(user):
         resp = _post(server, client, "connect", {"url": "https://example.canvas.com", "token": TOKEN})
     assert resp.status_code == 400
     assert b"Could not reach Canvas at https://example.canvas.com" in resp.data
+
+
+@pytest.mark.parametrize("error, words", [
+    (requests.Timeout("slow"), "could not reach Canvas"),
+    (OSError(errno.ENOSPC, "No space left on device"), "Your disk is full"),
+    (sqlite3.OperationalError("database or disk is full"), "Your disk is full"),
+    (PermissionError(errno.EACCES, "denied"), "unexpected error"),
+])
+def test_a_sync_that_raises_says_what_happened(connected_user, error, words):
+    def run(user, progress):
+        raise error
+    job = SyncJob(connected_user, run=run)
+    job.start()
+    assert job.wait(WAIT)
+    assert words in job.message
+
+
+def _run_with(user, monkeypatch, missed):
+    """A finished first-sync page whose report missed `missed`, for one chosen course."""
+    real = cli.SyncCoursework.sync
+
+    def sync(self, term=None):
+        report = real(self, term)
+        for code in [c.code for c in report.courses][:1]:
+            report.record_missed(code, missed)
+        return report
+
+    monkeypatch.setattr(cli.SyncCoursework, "sync", sync)
+    server, client = _server(user)
+    with FakeCanvas() as fc:
+        _canvas(fc)
+        _post(server, client, "sync", {"then": "first-sync"})
+        assert server.sync_job.wait(WAIT)
+    return " ".join(_get(server, client, "setup/first-sync").split())
+
+
+def test_a_skipped_course_is_not_setup_complete_nor_a_good_last_sync(connected_user, monkeypatch):
+    page = _run_with(connected_user, monkeypatch,
+                     "not tried: Canvas was unreachable for 3 courses in a row")
+    assert "Setup is not finished" in page and "1 course is still missing" in page
+    assert "saved files are safe" in page and "press Sync again" in page
+    assert "Setup complete" not in page and "instructor's choice" not in page
+    assert last_sync.read(connected_user.config_file).state == last_sync.FAILED
+
+
+def test_a_course_canvas_refuses_still_finishes_setup(connected_user, monkeypatch):
+    page = _run_with(connected_user, monkeypatch, "forbidden by the instructor (403)")
+    assert "Setup complete" in page and "not finished" not in page
+    assert last_sync.read(connected_user.config_file).state == last_sync.DONE
+
+
+def test_a_scan_is_saved_but_not_searchable_and_more_points_to_the_full_report(
+        connected_user, monkeypatch):
+    real = cli.SyncCoursework.sync
+
+    def sync(self, term=None):
+        report = real(self, term)
+        report.record_missed("scan.pdf", "no text found, probably a scan")
+        for n in range(21):
+            report.record_missed(f"locked{n}.pdf", "locked")
+        return report
+
+    monkeypatch.setattr(cli.SyncCoursework, "sync", sync)
+    server, client = _server(connected_user)
+    with FakeCanvas() as fc:
+        _canvas(fc)
+        _post(server, client, "sync", {"then": "first-sync"})
+        assert server.sync_job.wait(WAIT)
+    page = " ".join(_get(server, client, "setup/first-sync").split())
+    assert "Saved, but not searchable" in page
+    assert 'href="#sync-result">Full report</a>' in page and "Coverage page" not in page
+
+
+def test_a_full_disk_is_not_setup_complete_nor_a_good_last_sync(connected_user, monkeypatch):
+    from canvas_getter import models
+    real = os.replace
+
+    def replace(source, target):
+        if models.SAVING_PREFIX in str(source):
+            raise OSError(errno.ENOSPC, "No space left on device")
+        real(source, target)
+
+    monkeypatch.setattr(models.os, "replace", replace)
+    server, client = _server(connected_user)
+    with FakeCanvas() as fc:
+        _canvas(fc)
+        _post(server, client, "sync", {"then": "first-sync"})
+        assert server.sync_job.wait(WAIT)
+    page = " ".join(_get(server, client, "setup/first-sync").split())
+    assert "Setup is not finished" in page and "Free up some space" in page
+    assert "Check your internet" not in page and "Setup complete" not in page
+    assert last_sync.read(connected_user.config_file).state == last_sync.FAILED

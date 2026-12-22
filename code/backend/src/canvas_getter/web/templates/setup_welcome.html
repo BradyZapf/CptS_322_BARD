@@ -8,7 +8,7 @@ course ends and can search all of it in one place.</p>
 <h2>You'll need</h2>
 <ul id="you-need">
   <li>Your school's Canvas open in another tab, and signed in.</li>
-  <li>About 2 minutes to make an access key in Canvas. The next step shows you how.</li>
+  <li>About 2 minutes to make an access key in Canvas. Step 3 shows you how.</li>
   <li>An internet connection. The first sync can take a while; you can leave it running.</li>
 </ul>
 <h2>What is saved</h2>
@@ -20,12 +20,17 @@ course ends and can search all of it in one place.</p>
 <ul>
   <li>Your coursework is saved in a folder on this computer. We suggest
     <code class="folder-path">{{ storage }}</code>; the next step lets you choose another.</li>
-  <li>Canvas Getter only <strong>reads</strong> from Canvas. It never changes, submits or deletes
-    anything there.</li>
+  <li>Canvas Getter only <strong>reads</strong> from Canvas. It never submits, edits or deletes
+    anything there. Whatever it opens is opened as you, so your school's Canvas may record that you
+    viewed a page or file, and a module may count it as viewed.</li>
   <li>Canvas Getter itself talks only to your school's Canvas, plus one download of its
     search-by-meaning model. No account, no cloud, no tracking. If you let an AI tool read your coursework, what it reads goes
     to that AI's provider.</li>
-  <li>You can erase everything Canvas Getter saved at any time from the Setup page.</li>
+  <li>Discussions include your classmates' names and replies, so keep the folder to yourself. You
+    can leave discussions out in step 5.</li>
+  <li>You can erase your saved coursework and access key at any time, at the bottom of step 3.</li>
 </ul>
+<p class="muted">Canvas Getter is a student project from Washington State University. It is not made or
+endorsed by Canvas or by any school.</p>
 <p class="wizard-next"><a class="button-link" href="{{ base }}/setup/folder">Next: choose a folder</a></p>
 {% endblock %}

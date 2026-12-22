@@ -105,7 +105,7 @@ def test_a_rejected_token_saves_nothing_says_so_and_is_not_sent_back(user):
         resp = _connect(server, client, token=NEW_TOKEN)
     assert resp.status_code == 400
     page = resp.data.decode()
-    assert "Canvas rejected that token." in page
+    assert "Canvas did not accept that access key." in page
     assert NEW_TOKEN not in page
     assert f'value="{URL}"' in page  # the address is kept, so only the token is typed again
     assert not user.config_file.exists()
@@ -148,7 +148,7 @@ def test_a_failed_replace_keeps_the_old_token(user):
         page = _get(server, client, "setup/connect")
         assert "Use a different access key" in page
         resp = _connect(server, client, token=NEW_TOKEN)
-    assert "old token is still saved" in resp.data.decode()
+    assert "new access key was not saved; your old one is still saved" in resp.data.decode()
     assert json.loads(user.config_file.read_text())["token"] == TOKEN
 
 

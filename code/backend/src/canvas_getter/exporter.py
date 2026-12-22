@@ -28,6 +28,7 @@ from .models import (
     CourseItem,
     Module,
     Page,
+    without_private,
 )
 
 
@@ -143,7 +144,12 @@ class Exporter:
             meta.append(f"- Canvas date: {date.isoformat()}")
         if item.local_path:
             meta.append(f"- Source: {item.local_path}")
-        body = item.to_text().strip("\n")
+        body = item.to_text()
+        if isinstance(item, Assignment):  # #148: scores, comments and rubric stay here
+            body = without_private(body)
+        body = body.strip("\n")
+        if isinstance(item, Announcement) and item.posted_at is None:
+            body = body.replace("\n\nPosted: no date", "", 1)  # saved before dates: claim nothing
         return "\n".join(meta) + "\n\n" + body + "\n"
 
     def item_size(self, item: CourseItem) -> int:
@@ -182,13 +188,32 @@ class Exporter:
         least gets it; the UI warns about the size. Each part is headed ``# Part N of M`` so the
         order is clear once pasted into separate messages.
         """
-        sections = [self.render_item(item) for item in items]
+        return self._pack([self.render_item(item) for item in items], self.size_limit)
+
+    def paste_parts(self, items: list[CourseItem]) -> list[str]:
+        """Like :meth:`export_parts`, but every part, heading included, fits the limit, so each
+        can be pasted on its own. An item too big for one part is cut at a line end."""
+        room = max(1, self.size_limit - len("# Part 99999 of 99999\n\n"))
+        pieces: list[str] = []
+        for item in items:
+            section = self.render_item(item)
+            while len(section) >= room:
+                cut = section.rfind("\n", 0, room) + 1 or room
+                pieces.append(section[:cut])
+                section = section[cut:]
+            if section:
+                pieces.append(section)
+        return self._pack(pieces, room)
+
+    @staticmethod
+    def _pack(sections: list[str], limit: int) -> list[str]:
+        """Whole sections, in order, into headed parts of at most ``limit`` characters each."""
         parts: list[list[str]] = []
         current: list[str] = []
         current_size = 0
         for section in sections:
             section_size = len(section) + 1  # +1 for the join newline
-            if current and current_size + section_size > self.size_limit:
+            if current and current_size + section_size > limit:
                 parts.append(current)
                 current, current_size = [], 0
             current.append(section)

@@ -10,7 +10,7 @@
 {% if note %}<p class="notice" role="status">{{ note }}</p>{% endif %}
 <p class="muted">Downloads new and changed coursework from Canvas, using the courses and parts
 you chose in <a href="{{ base }}/setup">Setup</a>. Canvas Getter only reads from Canvas; it never
-changes anything there.</p>
+submits, edits or deletes anything there.</p>
 {% if not connected %}
 <p class="status-reason">Not connected to Canvas yet. <a href="{{ base }}/setup/connect">Connect to Canvas</a> first.</p>
 {% endif %}
@@ -27,14 +27,35 @@ changes anything there.</p>
     {%- if snapshot.state == "running" %}Syncing&#8230;
     {%- elif snapshot.state == "done" %}Finished.
     {%- elif snapshot.state == "failed" %}Stopped.
-    {%- else %}No sync has run since this page started.{% endif -%}
+    {%- elif last %}Last synced: {{ last.when | local_time }}
+    {%- else %}No sync has been recorded yet.{% endif -%}
   </p>
-  <progress id="sync-bar" max="100" value="{{ snapshot.progress.percent }}"{% if snapshot.state == "idle" %} hidden{% endif %}>{{ snapshot.progress.percent }}%</progress>
+  {% if next_sync %}<p class="muted">Next automatic sync: {{ next_sync | local_time }}, if this computer is on.</p>{% endif %}
+  {% if last %}
+  <div id="sync-last">
+    {% if snapshot.state != "idle" %}<p>Last synced: {{ last.when | local_time }}</p>{% endif %}
+    <p>Saved {{ last.saved }} item{{ "" if last.saved == 1 else "s" }}.
+      {% if last.unfinished and key_rejected %}That sync was not finished: Canvas stopped accepting your access key. Your saved files are safe. <a href="{{ base }}/setup/connect">Connect again</a>.
+      {% elif last.unfinished %}That sync was not finished. Your saved files are safe. Press Sync now to get the rest.{% endif %}</p>
+    {% if last.courses %}
+    <table class="setup-courses">
+      <thead><tr><th scope="col">Course</th><th scope="col">Saved</th><th scope="col">In Canvas</th></tr></thead>
+      <tbody>
+      {% for code, name, saved, listed in last.courses %}
+        <tr><td>{{ code }}{% if name and name != code %} <span class="muted">{{ name }}</span>{% endif %}</td><td>{{ saved }}</td><td>{{ listed }}</td></tr>
+      {% endfor %}
+      </tbody>
+    </table>
+    {% endif %}
+    {% if last.missed_total %}<p>{{ last.missed_total }} thing{{ "" if last.missed_total == 1 else "s" }} could not be saved or read. <a href="{{ base }}/coverage">See why on Coverage</a>.</p>{% endif %}
+  </div>
+  {% endif %}
+  <progress id="sync-bar" aria-label="Sync progress" max="100" value="{{ snapshot.progress.percent }}"{% if snapshot.state == "idle" %} hidden{% endif %}>{{ snapshot.progress.percent }}%</progress>
   <p id="sync-where" class="muted">{{ snapshot.progress.text }}</p>
-  <pre id="sync-log" class="sync-log" tabindex="0" aria-label="Sync progress">{{ snapshot.lines | join("\n") }}</pre>
+  <pre id="sync-log" class="sync-log" tabindex="0" aria-label="Sync log">{{ snapshot.lines | join("\n") }}</pre>
 
   <div id="sync-result"{% if not snapshot.summary and not snapshot.coverage and not snapshot.message %} hidden{% endif %}>
-    <p id="sync-message" class="status-reason">{{ snapshot.message }}</p>
+    <p id="sync-message" class="status-reason" role="alert">{{ snapshot.message }}</p>
     <h2>Report</h2>
     <pre id="sync-summary" class="sync-report">{{ snapshot.summary }}</pre>
     <h2>Coverage</h2>

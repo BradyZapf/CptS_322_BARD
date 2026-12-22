@@ -36,10 +36,10 @@ the whole test suite, does not need `mcp` installed.
 
 ## Steps
 
-1. Rewrite `ai_connector.py`: the `_resolve` guard, then the nine read-only tool methods, each
+1. Rewrite `ai_connector.py`: the `_resolve` guard, then the read-only tool methods (eleven with `view_page` and `study_overview`), each
    reading the archive via the shared helpers.
 2. Keep `search`, `read_document` and a renamed upcoming-work tool compatible with the old
-   placeholder names where sensible; the nine agreed tools are the contract.
+   placeholder names where sensible; the eleven agreed tools are the contract.
 3. Add `serve()` with the lazy MCP import and a `main()` for the `canvas-getter-mcp` entry point.
 4. Add `mcp>=2,<3` to dependencies and the `canvas-getter-mcp` entry point in `pyproject.toml`.
 5. Write `test_s2_e_ai_connector.py`: build a small archive on disk with a fake course, run
@@ -52,5 +52,5 @@ the whole test suite, does not need `mcp` installed.
 ## Before you start
 
 The story: turn the `AiConnector` placeholder into a real read-only stdio MCP server exposing
-nine tools that read the archive folder, refuse any path outside it, and never write. Proven by
+eleven tools that read the archive folder, refuse any path outside it, and never write. Proven by
 `test_s2_e_ai_connector.py`.

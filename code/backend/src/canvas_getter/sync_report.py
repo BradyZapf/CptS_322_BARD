@@ -8,6 +8,7 @@ from __future__ import annotations
 from collections import Counter
 from datetime import datetime, timezone
 
+from .coverage_report import group_unread, saved_files
 from .models import Course
 
 
@@ -38,6 +39,8 @@ class SyncReport:
             lines.append(f"Could not get {len(self.missed)}:")
             for reason, n in Counter(r for _, r in self.missed).most_common():
                 lines.append(f"  {n} x {reason}")
+        for kind, reason, files in group_unread(saved_files(self.courses)):
+            lines.append(f"Saved but not searched: {len(files)} {kind} ({reason}).")
         if self.meaning_note:
             lines.append(self.meaning_note)
         return "\n".join(lines)

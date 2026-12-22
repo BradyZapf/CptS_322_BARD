@@ -6,8 +6,12 @@
 #            Apple chips (M1 and later, macos-latest) and for Intel Macs (macos-15-intel; GitHub
 #            retired macos-13), as the artifacts CanvasGetter-macOS-apple-chip and
 #            CanvasGetter-macOS-intel
-# Python and search by meaning are bundled (its model is downloaded during first-time setup);
-# OCR is not (see packaging/canvas-getter.spec).
+# On a version tag they also go on the public Releases page (#138), with SHA256SUMS.txt and
+# docs/releases/v<version>.md as the "what's new" text. Windows must have built; a Linux or Mac
+# download that did not is left out with a warning. A tag with a dash (v0.2.0-rc1) becomes a
+# test release ("pre-release"). To release: set __version__, write that file, then push the tag.
+# Python, search by meaning (its model is downloaded during first-time setup) and the light OCR
+# engine are bundled; the accurate OCR engine is not (see packaging/canvas-getter.spec).
 name: Installers
 
 on:
@@ -33,13 +37,18 @@ jobs:
           - os: macos-15-intel
             artifact: CanvasGetter-macOS-intel
     runs-on: ${{ matrix.os }}
+    timeout-minutes: 60     # a hung Mac build must not hold up the release
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
         with:
           python-version: "3.11"
       - name: Install Canvas Getter with the build tools
-        run: python -m pip install ".[build]"
+        # Newer cryptography has no ready-made Intel Mac build. Built from source there, it needs a
+        # newer OpenSSL than the one that ends up in the app, and the AI connector cannot start.
+        env:
+          PIP_ONLY_BINARY: cryptography
+        run: python -m pip install ".[build,ocr-light]"
 
       - name: Linux bundle
         if: runner.os == 'Linux'
@@ -53,6 +62,12 @@ jobs:
           test -x "$T/data/canvas-getter-app/CanvasGetter/CanvasGetter"
           grep -q "Exec=" "$T/data/applications/canvas-getter.desktop"
           CANVAS_GETTER_HOME="$T/home" CANVAS_GETTER_CONFIG="$T/cfg/config.json" "$T/data/canvas-getter-app/CanvasGetter/CanvasGetter" --help
+          # the MCP connector answers, on a made-up course
+          mkdir -p "$T/home/DEMO-101"
+          echo "# Made-up page" > "$T/home/DEMO-101/page.md"
+          CANVAS_GETTER_HOME="$T/home" CANVAS_GETTER_CONFIG="$T/cfg/config.json" python packaging/check_connector.py "$T/data/canvas-getter-app/CanvasGetter/canvas-getter-mcp"
+          # #136: the light OCR engine reads a made-up scan in the built app, set up and synced
+          python packaging/check_ocr.py "$T/data/canvas-getter-app/CanvasGetter/CanvasGetter"
 
       - name: Windows installer
         if: runner.os == 'Windows'
@@ -60,13 +75,108 @@ jobs:
         run: |
           python -m PyInstaller --noconfirm --clean --distpath dist/pyinstaller --workpath build/pyinstaller packaging/canvas-getter.spec
           choco install innosetup --no-progress -y
-          & "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe" packaging\windows\canvas-getter.iss
+          $version = python -c "import canvas_getter; print(canvas_getter.__version__)"
+          $iscc = (Get-Item "${env:ProgramFiles(x86)}\Inno Setup *\ISCC.exe", "$env:ProgramFiles\Inno Setup *\ISCC.exe" -ErrorAction SilentlyContinue | Select-Object -Last 1).FullName
+          & $iscc "/DAppVersion=$version" packaging\windows\canvas-getter.iss
+          if ($LASTEXITCODE -ne 0) { throw "Inno Setup failed" }
+      - name: Windows smoke test (install, update over it, sync on and off, uninstall; the coursework stays)
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = "Stop"
+          function Run($file, $arguments) {
+            $p = Start-Process $file -ArgumentList $arguments -PassThru
+            $null = $p.Handle     # without this ExitCode can stay empty
+            if (-not $p.WaitForExit(180000)) { $p.Kill(); throw "$file did not finish" }
+            if ($p.ExitCode -ne 0) { throw "$file $arguments exited with $($p.ExitCode)" }
+          }
+          function OpenApp {
+            Start-Process "$app\CanvasGetter.exe"
+            Start-Sleep -Seconds 15
+            if (-not (Get-Process CanvasGetter -ErrorAction SilentlyContinue)) { throw "the app did not stay open" }
+          }
+          function Schedule($call) {
+            python -c "from canvas_getter import schedule; schedule.$call"
+            if ($LASTEXITCODE -ne 0) { throw "schedule.$call failed" }
+          }
+          function TaskXml {
+            $xml = schtasks /Query /TN "Canvas Getter Sync" /XML 2>$null | Out-String
+            if ($LASTEXITCODE -ne 0) { return $null }
+            return $xml
+          }
+          $app = "$env:LOCALAPPDATA\Programs\CanvasGetter"
+          $coursework = "$env:USERPROFILE\Canvas Getter\DEMO-101\page.md"
+          $settings = "$env:USERPROFILE\.canvas-getter\config.json"
+          $setup = "/VERYSILENT /SUPPRESSMSGBOXES /NORESTART /RESTARTEXITCODE=3010"
+          New-Item -ItemType File -Force -Path $coursework -Value "made-up coursework" | Out-Null
+          New-Item -ItemType File -Force -Path $settings -Value "{}" | Out-Null
+          foreach ($time in "install", "update") {
+            # the update happens while the app is open: it must be closed, with no restart asked
+            if ($time -eq "update") { OpenApp }
+            Run "dist\CanvasGetter-setup.exe" $setup
+            if (Get-Process CanvasGetter -ErrorAction SilentlyContinue) { throw "$time left the old app running" }
+            Run "$app\CanvasGetter.exe" "--help"
+            if ((Get-Content $coursework) -ne "made-up coursework") { throw "$time changed the coursework" }
+            if ((Get-Content $settings) -ne "{}") { throw "$time changed the settings" }
+          }
+
+          # the MCP connector an AI app starts answers, from the saved coursework above
+          python packaging/check_connector.py "$app\canvas-getter-mcp.exe"
+          if ($LASTEXITCODE -ne 0) { throw "the MCP connector does not work" }
+
+          # setup's Folder step: the folder window opens and a pasted address is kept
+          OpenApp
+          python packaging/windows/check_folder_step.py
+          if ($LASTEXITCODE -ne 0) { throw "the Folder step does not work" }
+          taskkill /F /IM CanvasGetter.exe | Out-Null
+
+          # #136: the light OCR engine reads a made-up scan in the installed app, set up and synced
+          python packaging/check_ocr.py "$app\CanvasGetter.exe"
+          if ($LASTEXITCODE -ne 0) { throw "reading scans does not work" }
+          Get-Process CanvasGetter -ErrorAction SilentlyContinue | Stop-Process -Force
+
+          # automatic sync on the real Task Scheduler, from a folder whose name needs escaping
+          $env:CANVAS_GETTER_CONFIG = "$env:RUNNER_TEMP\Zoë & Jo\config.json"
+          Schedule "enable('daily')"
+          $xml = TaskXml
+          if (-not $xml) { throw "automatic sync was not registered" }
+          if ($xml -notmatch "<DisallowStartIfOnBatteries>false<") { throw "the sync would not run on battery" }
+          if ($xml -notmatch "<StopIfGoingOnBatteries>false<") { throw "the sync would stop on battery" }
+          Schedule "disable()"
+          if (TaskXml) { throw "turning automatic sync off left the task" }
+          Schedule "enable('weekly')"
+          if (-not (TaskXml)) { throw "weekly automatic sync was not registered" }
+          Remove-Item Env:CANVAS_GETTER_CONFIG
+
+          OpenApp
+          Run "$app\unins000.exe" "/VERYSILENT /SUPPRESSMSGBOXES /NORESTART"
+          foreach ($try in 1..30) {
+            if (-not (Test-Path "$app\CanvasGetter.exe") -and -not (TaskXml)) { break }
+            Start-Sleep -Seconds 2
+          }
+          if (Test-Path "$app\CanvasGetter.exe") { throw "uninstalling left the program" }
+          if (TaskXml) { throw "uninstalling left the automatic sync task" }
+          if (-not (Test-Path $coursework)) { throw "uninstalling deleted the coursework" }
+          if (-not (Test-Path $settings)) { throw "uninstalling deleted the settings" }
+          exit 0     # the last schtasks query is meant to fail
 
       - name: macOS disk image
         if: runner.os == 'macOS'
         run: |
           python -m PyInstaller --noconfirm --clean --distpath dist/pyinstaller --workpath build/pyinstaller packaging/canvas-getter.spec
           sh packaging/macos/build_dmg.sh
+      - name: macOS smoke test (the app as copied out of the disk image)
+        if: runner.os == 'macOS'
+        run: |
+          T=$(mktemp -d)
+          hdiutil attach -nobrowse -readonly -mountpoint "$T/dmg" dist/CanvasGetter.dmg
+          cp -R "$T/dmg/CanvasGetter.app" "$T/"
+          hdiutil detach "$T/dmg"
+          codesign --verify --deep "$T/CanvasGetter.app"
+          mkdir -p "$T/home/DEMO-101"
+          echo "# Made-up page" > "$T/home/DEMO-101/page.md"
+          CANVAS_GETTER_HOME="$T/home" CANVAS_GETTER_CONFIG="$T/cfg/config.json" python packaging/check_connector.py "$T/CanvasGetter.app/Contents/MacOS/canvas-getter-mcp"
+          python packaging/check_ocr.py "$T/CanvasGetter.app/Contents/MacOS/CanvasGetter"
 
       - uses: actions/upload-artifact@v4
         with:
@@ -76,3 +186,55 @@ jobs:
             dist/CanvasGetter-setup.exe
             dist/CanvasGetter.dmg
           if-no-files-found: error
+
+  # Only for a version tag. It runs even when a build failed or was cancelled, and publishes what
+  # was built, as long as Windows was: its file is uploaded only after its smoke test passed.
+  release:
+    needs: build
+    if: always() && startsWith(github.ref, 'refs/tags/v')
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write     # to make the release; the build job can only read
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          path: built
+      - name: Publish on the Releases page
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ github.ref_name }}
+        run: |
+          VERSION=$(sed -n 's/^__version__ = "\(.*\)"$/\1/p' code/backend/src/canvas_getter/__init__.py)
+          BASE=${TAG#v}; BASE=${BASE%%-*}
+          if [ "$BASE" != "$VERSION" ]; then
+            echo "::error::The tag is $TAG but the code says $VERSION"; exit 1
+          fi
+          NOTES="docs/releases/v$VERSION.md"
+          if [ ! -f "$NOTES" ]; then
+            echo "::error::$NOTES is missing"; exit 1
+          fi
+          # link to this release's own README, not to whatever main says later
+          sed "s|/blob/main/|/blob/$TAG/|g" "$NOTES" > notes.md
+          mkdir -p built files
+          # found by name: a download of one artifact alone has no folder of its own
+          take() {   # take <file found> <name on the Releases page>
+            if [ -n "$1" ] && [ -f "$1" ]; then cp "$1" "files/$2"; else echo "::warning::$2 was not built"; fi
+          }
+          take "$(find built -name CanvasGetter-setup.exe)" CanvasGetter-setup.exe
+          if [ ! -f files/CanvasGetter-setup.exe ]; then
+            echo "::error::The Windows installer was not built, so nothing is published"; exit 1
+          fi
+          take "$(find built -name CanvasGetter-linux.tar.gz)" CanvasGetter-linux.tar.gz
+          take built/CanvasGetter-macOS-apple-chip/CanvasGetter.dmg CanvasGetter-Mac-apple-chip.dmg
+          take built/CanvasGetter-macOS-intel/CanvasGetter.dmg CanvasGetter-Mac-intel.dmg
+          (cd files && sha256sum * > ../SHA256SUMS.txt)
+          mv SHA256SUMS.txt files/
+          PRE=""; case "$TAG" in *-*) PRE="--prerelease" ;; esac
+          if gh release view "$TAG" >/dev/null 2>&1; then
+            # run again after a failed build: add what is new
+            gh release upload "$TAG" files/* --clobber
+          else
+            gh release create "$TAG" files/* --verify-tag --title "Canvas Getter ${TAG#v}" \
+              --notes-file notes.md $PRE
+          fi

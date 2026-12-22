@@ -26,11 +26,16 @@ ALLOWED_SKIP_REASONS = (
     "file modes differ on Windows",
     "this OS account cannot make symbolic links",
     "checks the Windows branch",  # #59: the Windows-only test is skipped on Linux and macOS
+    "needs /proc (Linux)",  # install.sh finds the running app through /proc, which only Linux has
     # S3-12: OCR is an optional install (torch and a 1.7 GB model), so a teammate's computer
     # without it may skip these. CI installs it on every OS, and CANVAS_GETTER_REQUIRE_OCR=1 there turns
     # a missing model into a failure, so CI never skips them.
     "real OCR model: not installed on this computer",
     "needs the [ocr] extra",
+    # #136: the light engine is an optional install for a Python copy; the installer build proves it
+    "RapidOCR is not installed on this computer",
+    # view_page: a copy installed before these became dependencies cannot draw pages
+    "page pictures need pypdfium2 and Pillow",
 )
 
 # Collected during the run, graded at the end.
@@ -85,13 +90,18 @@ def pytest_sessionfinish(session, exitstatus):
 
 
 @pytest.fixture(autouse=True)
-def no_real_ocr(monkeypatch):
+def no_real_ocr(monkeypatch, tmp_path_factory):
     """S3-12. `canvas-getter sync` asks canvas_getter.ocr.find_engine() what OCR this computer has. Every test
     sees "none", so a test never depends on whether that machine has the OCR model
     downloaded. The OCR tests pass a fake engine, or call the real find_engine on purpose."""
     from canvas_getter import ocr
 
     monkeypatch.setattr(ocr, "find_engine", lambda: ocr.MissingOcr())
+    # #136: the light engine is "not installed" unless a test says so, and each test has its own
+    # record of what passed the self-check
+    monkeypatch.setattr(ocr, "_light_installed", lambda: False)
+    checks = tmp_path_factory.mktemp("ocr-checks")
+    monkeypatch.setattr(ocr, "_check_file", lambda engine: checks / f"ocr-check-{engine}")
 
 
 @pytest.fixture

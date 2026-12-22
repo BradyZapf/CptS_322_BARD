@@ -16,11 +16,20 @@ import multiprocessing
 import re
 import sqlite3
 import threading
+from contextlib import closing
 from dataclasses import dataclass, field
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
-from canvas_getter.models import CourseFile, FileStatus
+from canvas_getter.file_text import PICTURES_REASON, TEXT_SUFFIXES
+from canvas_getter.models import (
+    OCR_NO_TEXT_REASON,
+    SCANNED_REASON,
+    CourseFile,
+    FileStatus,
+    _starts_with_ocr_header,
+    split_posted_header,
+)
 from canvas_getter.web.archive import course_folders
 from canvas_getter.web.modules import parse_module_md
 
@@ -41,6 +50,7 @@ KIND_LABELS: dict[str, str] = {
     "file": "File",
     "submission": "Your submission",
     "module": "Module",
+    "grades": "Grades",
 }
 # The folders the sync rewrites on every run, so their newest change is when it last ran.
 _REWRITTEN_EVERY_SYNC = ("assignments", "pages", "announcements", "discussions", "modules")
@@ -50,9 +60,12 @@ _MODULE_TYPE_KIND = {"Assignment": "assignment", "Page": "page", "Discussion": "
 # One course's sync rewrites its text files within this long. Older text files are items
 # Canvas no longer lists, so they do not mark when the last sync started.
 SYNC_WINDOW = timedelta(hours=6)
-_TEXT_COPY_SUFFIXES = (".pdf", ".docx")
+_TEXT_COPY_SUFFIXES = (".pdf", ".docx", *TEXT_SUFFIXES)
 
 NOT_IN_ARCHIVE = "not in the archive"
+# Saved, openable files that search cannot fully read. Not problems: the page shows them in gray.
+SCAN = "scan"  # no page has text
+PARTLY_SCANNED = "partly scanned"  # some pages have text, the scanned ones were not read
 NOT_IN_ARCHIVE_REASON = ("A module lists it, but it was not downloaded. The report printed after "
                          "the last sync says why.")
 
@@ -67,8 +80,9 @@ class ItemView:
     item_id: int | None
     text_path: str = ""  # a PDF or Word file's .md text copy (S2-10), "" if none
     due_date: datetime | None = None  # assignments: aware UTC, as saved
-    posted: str = ""  # discussions: the "Posted:" date, as saved
-    status: str = ""  # files: "" when saved and readable, else FileStatus or NOT_IN_ARCHIVE
+    posted: str = ""  # discussions and announcements: the "Posted:" date, in local time
+    # files: "" when saved and readable, else SCAN, PARTLY_SCANNED, a FileStatus or NOT_IN_ARCHIVE
+    status: str = ""
     status_reason: str = ""
     first_seen: datetime | None = None
     is_new: bool = False
@@ -80,6 +94,10 @@ class ItemView:
     @property
     def is_file(self) -> bool:
         return self.kind in ("file", "submission")
+
+    @property
+    def is_scan(self) -> bool:
+        return self.status in (SCAN, PARTLY_SCANNED)
 
 
 @dataclass
@@ -142,6 +160,15 @@ def _line_value(path: Path, prefix: str) -> str:
     except (OSError, UnicodeDecodeError):
         pass
     return ""
+
+
+def _announcement_date(path: Path) -> datetime | None:
+    """Only the header under the title counts, never a "Posted:" line inside the message."""
+    try:
+        lines = path.read_text(encoding="utf-8").splitlines()
+    except (OSError, UnicodeDecodeError):
+        return None
+    return split_posted_header("\n".join(lines[2:]))[0]
 
 
 def due_date_of(path: Path) -> datetime | None:
@@ -241,14 +268,34 @@ def _file_status(path: Path, text_path: Path) -> tuple[str, str]:
     try:
         probe = CourseFile(item_id=0, title=path.name, course_code="")
         probe.check_still_readable(path)
-        status = ((str(FileStatus.UNREADABLE), probe.status_reason)
-                  if probe.status == FileStatus.UNREADABLE else ("", ""))
+        status = ("", "")
+        if probe.status == FileStatus.UNREADABLE:
+            # with no OCR given, a scan gets exactly SCANNED_REASON; anything else is broken
+            scan = probe.status_reason in (SCANNED_REASON, PICTURES_REASON)
+            status = (SCAN if scan else str(FileStatus.UNREADABLE), probe.status_reason)
         with _STATUS_CACHE_LOCK:
             _STATUS_CACHE[key] = status
         return status
     finally:
         with _STATUS_CACHE_LOCK:
             _STATUS_IN_FLIGHT.pop(key).set()
+
+
+def _partly_read(storage: Path) -> dict[str, float]:
+    """The PDFs the sync saved with some pages not read: archive path -> file time. Read-only;
+    none if there is no index.db yet or it has no such table."""
+    index = storage / "index.db"
+    if not index.is_file():
+        return {}
+    try:
+        with closing(sqlite3.connect(f"{index.resolve().as_uri()}?mode=ro", uri=True)) as db:
+            # not those OCR has since read and found blank: nothing is missing from them
+            return dict(db.execute(
+                "select path, mtime from pages_not_read p where not exists (select 1 from ocr_tried t "
+                "where t.path = p.path and abs(t.mtime - p.mtime) < 2 and t.reason = ?)",
+                (OCR_NO_TEXT_REASON,)))
+    except sqlite3.Error:
+        return {}
 
 
 def read_course_view(storage: Path, code: str, seen: dict[str, datetime] | None = None,
@@ -260,7 +307,11 @@ def read_course_view(storage: Path, code: str, seen: dict[str, datetime] | None 
     course_dir = storage / code
     seen = first_seen_times(storage) if seen is None else seen
     started, finished = _sync_times(course_dir)
-    view = CourseView(code=code, last_synced=finished)
+    # A course with only files rewrites nothing on a later sync: then the newest first-seen time
+    # is the best this computer knows.
+    newest_seen = max((t for key, t in seen.items() if key.startswith(f"{code}/")), default=None)
+    view = CourseView(code=code, last_synced=finished or newest_seen)
+    partly = _partly_read(storage) if check_files else {}
 
     for folder, kind, class_name in KINDS:
         kind_dir = course_dir / folder
@@ -282,10 +333,16 @@ def read_course_view(storage: Path, code: str, seen: dict[str, datetime] | None 
                     item.text_path = text_copy.relative_to(storage).as_posix()
                 if check_files:
                     item.status, item.status_reason = _file_status(path, text_copy)
+                    # the note is for this file time, and a later OCR text copy replaces it
+                    if (rel in partly and abs(partly[rel] - path.stat().st_mtime) < 2
+                            and text_copy.is_file() and not _starts_with_ocr_header(text_copy)):
+                        item.status = PARTLY_SCANNED
             elif kind == "assignment":
                 item.due_date = due_date_of(path)
             elif kind == "discussion":
                 item.posted = format_local(_parse(_line_value(path, "Posted: ")))
+            elif kind == "announcement":
+                item.posted = format_local(_announcement_date(path))
             item.first_seen = seen.get(f"{code}/{class_name}/{item_id}")
             # New in the last sync: first seen after it started. The sync stamps first_seen
             # right after writing the item, so an item it added is never stamped before `started`.
@@ -427,6 +484,8 @@ def upcoming(storage: Path, now: datetime) -> list[tuple[CourseView, ItemView]]:
 def kind_of_path(local_path: str) -> str:
     """The kind of an archive path from its folder: "CODE/pages/x.md" -> "page"."""
     parts = local_path.split("/")
+    if len(parts) == 2 and parts[1] in ("grades.md", "grades.json"):  # #148
+        return "grades"
     folder = parts[1] if len(parts) >= 3 else ""
     for name, kind, _ in KINDS:
         if folder == name:

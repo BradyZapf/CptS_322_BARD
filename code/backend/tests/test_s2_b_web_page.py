@@ -310,7 +310,7 @@ def test_course_view_announcement_not_in_module_goes_to_unorganised(tmp_path):
     body = resp.data.decode()
     # "Exam moved" announcement (id=9) is not in any module entry, so it should be unorganised
     assert "Exam moved" in body
-    assert "Unorganised" in body
+    assert "Not in a module" in body
 
 
 def test_course_view_unknown_course_returns_404(tmp_path):

@@ -24,9 +24,10 @@
 access key</strong> (Canvas calls it a &ldquo;token&rdquo;). An access key is like a password
 made just for this app.</p>
 <ul>
-  <li>Anyone who has the key can see everything you can see in Canvas: your courses, grades and
-  messages. It is kept on this computer, readable by you alone.</li>
-  <li>Canvas Getter only <strong>reads</strong>. It never changes, submits or posts anything in Canvas.</li>
+  <li>Treat it like your password: anyone who has it can use Canvas as you. It is kept on this
+  computer, in a file only your user account can read. Never send it to anyone.</li>
+  <li>Canvas Getter only <strong>reads</strong>. It never submits, edits or posts anything in
+  Canvas. Canvas records what it opens as opened by you.</li>
   <li>You can delete the key in Canvas at any time. Syncing then stops until you make a new one.</li>
 </ul>
 {% endif %}
@@ -34,14 +35,15 @@ made just for this app.</p>
 <form id="connect-form" class="connect-form" method="post" action="{{ base }}/connect"
       data-token-page="{{ token_page }}">
   <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
-  {% if account %}<h2>Use a different access key</h2>{% endif %}
+  {% if account %}<h2>Use a different access key</h2>
+  <p>If your key expired, paste a new one here. You do not need to disconnect.</p>{% endif %}
   <p><label for="canvas-url">Your Canvas address</label><br>
     <input id="canvas-url" name="url" type="text" inputmode="url" autocomplete="url" required
-           placeholder="https://wsu.instructure.com" value="{{ url }}" size="40"
+           placeholder="https://yourschool.instructure.com" value="{{ url }}" size="40"
            aria-describedby="canvas-url-help canvas-url-seen"><br>
     <span id="canvas-url-help" class="muted">Open Canvas in another tab of your browser, copy the
     address from the bar at the top, and paste it here. Any Canvas page works; only the first part
-    is kept.</span>
+    is kept. Only use the phone app? Search the web for your school's name and "Canvas login".</span>
     <span id="canvas-url-seen" class="muted" role="status" aria-live="polite"></span></p>
 
   <ol class="token-steps">
@@ -57,8 +59,9 @@ made just for this app.</p>
   </ol>
   <details class="muted">
     <summary>I don't see &ldquo;+ New Access Token&rdquo;</summary>
-    <p>Your school has turned access keys off for students. Canvas Getter cannot connect without
-    one; ask your school's Canvas help desk whether students can make access tokens.</p>
+    <p>Check that you are on Account, then Settings, and scrolled down to Approved Integrations.
+    Still missing? Your school has probably turned access keys off for students. Canvas Getter
+    cannot connect without one; ask your school's Canvas help desk whether students can make access tokens.</p>
   </details>
 
   <p><label for="canvas-token">Canvas access key</label><br>
@@ -85,7 +88,7 @@ made just for this app.</p>
   <p class="muted">Deletes all downloaded coursework and the saved access key.
   <a href="{{ base }}/setup/erase">Erase everything&#8230;</a></p>
 </section>
-<p class="wizard-next"><a href="{{ base }}/setup/welcome">Back</a>{% if account %} &middot; <a class="button-link" href="{{ base }}/setup/terms">Next: choose terms</a>{% endif %}</p>
+<p class="wizard-next"><a href="{{ base }}/setup/folder">Back</a>{% if account %} &middot; <a class="button-link" href="{{ base }}/setup/terms">Next: choose terms</a>{% endif %}</p>
 <script src="{{ url_for('static', filename='js/connect.js') }}"></script>
 <script src="{{ url_for('static', filename='js/settings.js') }}"></script>
 {% endblock %}

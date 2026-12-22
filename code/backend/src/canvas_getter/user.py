@@ -136,12 +136,28 @@ class User:
         config: dict[str, object] = {"url": url, "token": token}
         if conn.user_name:
             config["name"] = conn.user_name
-        old = self._read_config()
-        if isinstance(old.get("choices"), dict):
-            config["choices"] = old["choices"]
+        choices = self._read_config().get("choices")
+        if not isinstance(choices, dict):
+            choices = self._read_kept_choices()  # kept by the last disconnect
+        if choices is not None:
+            config["choices"] = choices
         self._save_config(json.dumps(config))
+        with suppress(OSError):
+            self.choices_file.unlink(missing_ok=True)
         self.connection = conn
         return True
+
+    @property
+    def choices_file(self) -> Path:
+        """Where the sync choices wait between a disconnect and the next connect."""
+        return self.config_file.with_name("sync-choices.json")
+
+    def _read_kept_choices(self) -> dict | None:
+        try:
+            choices = json.loads(self.choices_file.read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            return None
+        return choices if isinstance(choices, dict) else None
 
     def _read_config(self) -> dict:
         """The saved config as a dict, or {} when there is none or it is damaged."""
@@ -160,7 +176,7 @@ class User:
         name = config.get("name")
         return config["url"], name if isinstance(name, str) else ""
 
-    def _save_config(self, payload: str) -> None:
+    def _save_config(self, payload: str, target: Path | None = None) -> None:
         """NFR-06, #60. Write the config next to the old one, then swap it in with os.replace,
         so a crash or a full disk partway through leaves the old token as it was, never an
         empty file. mkstemp creates the temp file 0600, so the token is never readable by
@@ -175,7 +191,7 @@ class User:
                 f.flush()
                 os.fsync(f.fileno())
             os.chmod(tmp, 0o600)  # mkstemp already does this on POSIX; say it plainly
-            os.replace(tmp, self.config_file)
+            os.replace(tmp, target or self.config_file)
         except BaseException:
             Path(tmp).unlink(missing_ok=True)
             raise
@@ -234,10 +250,15 @@ class User:
         return self.connection
 
     def disconnect(self) -> bool:
-        """S2-17. Remove the saved token file and nothing else: the archive stays. False if no
-        token was saved. An OSError from removing the file is left for the caller to report."""
+        """S2-17. Remove the saved token file: the archive and the sync choices stay. The choices
+        move to their own file, with automatic sync off. False if no token was saved. An OSError
+        from removing the token file is left for the caller to report."""
         if not self.config_file.exists():
             return False
+        choices = self._read_config().get("choices")
+        if isinstance(choices, dict):
+            with suppress(OSError):  # keeping the choices must never stop the key being removed
+                self._save_config(json.dumps({**choices, "schedule": "off"}), self.choices_file)
         self.config_file.unlink()
         self.connection = None
         return True
@@ -273,6 +294,7 @@ class User:
             (blank line)
             Due: <iso-timestamp>  OR  Due: no due date
             Points: <float>       OR  Points: None
+            Score: <result>       (#146; absent in older archives, and not read back here)
             (blank line)
             <html body ...>
         """
@@ -352,7 +374,8 @@ class User:
                 shutil.rmtree(self.storage_path)
             except OSError as e:
                 failed.append(f"{e.filename or self.storage_path}: {e.strerror or e}")
-        for saved in (self.config_file, last_sync.record_path(self.config_file)):
+        for saved in (self.config_file, self.choices_file, last_sync.record_path(self.config_file),
+                      last_sync.result_path(self.config_file)):
             try:
                 saved.unlink(missing_ok=True)
             except OSError as e:

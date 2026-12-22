@@ -18,6 +18,12 @@
   var where = document.getElementById('sync-where');
   var connected = panel.getAttribute('data-connected') === 'yes';
   var reloadUrl = panel.getAttribute('data-reload-when-done');
+  // A screen reader hears each new course once; the line with the file count is left quiet.
+  var announce = document.createElement('p');
+  announce.className = 'visually-hidden';
+  announce.setAttribute('role', 'status');
+  panel.appendChild(announce);
+  var course = '';
   var WORDS = { running: 'Syncing…', done: 'Finished.', failed: 'Stopped.' };
 
   function show(snapshot) {
@@ -29,6 +35,8 @@
     if (snapshot.progress) {
       if (bar) { bar.hidden = false; bar.value = snapshot.progress.percent; bar.textContent = snapshot.progress.percent + '%'; }
       if (where) { where.textContent = snapshot.progress.text; }
+      var now = /^Course \d+ of \d+: [^,]+/.exec(snapshot.progress.text || '');
+      if (now && now[0] !== course) { course = now[0]; announce.textContent = course; }
     }
     if (snapshot.state === 'running') { return; }
     stateEl.textContent = WORDS[snapshot.state] || '';
@@ -37,10 +45,11 @@
       window.location.replace(reloadUrl);  // its own query, so this always loads the page again
       return;
     }
-    document.getElementById('sync-message').textContent = snapshot.message;
     document.getElementById('sync-summary').textContent = snapshot.summary;
     document.getElementById('sync-coverage').textContent = snapshot.coverage;
     result.hidden = !(snapshot.message || snapshot.summary || snapshot.coverage);
+    // written after the box is shown, so a failure (role="alert") is read out
+    document.getElementById('sync-message').textContent = snapshot.message;
     if (button && connected) { button.disabled = false; }
   }
 
@@ -52,7 +61,7 @@
         if (snapshot.state === 'running') { setTimeout(poll, 1000); }
       })
       .catch(function () {
-        stateEl.textContent = 'Lost contact with the page. Reload to see the progress.';
+        stateEl.textContent = 'Lost contact with the page. Canvas Getter may have closed. Open it again from its shortcut. Your saved files are safe.';
       });
   }
 

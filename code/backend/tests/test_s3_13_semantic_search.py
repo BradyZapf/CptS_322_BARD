@@ -697,7 +697,7 @@ def test_the_web_page_says_when_search_by_meaning_is_off(tmp_path):
     index_with(server.storage_path, page(1, EXAM, title="Exam 1 date"))
     body = client.get(f"/{server.secret}/search?q=Oct+12").data.decode()
     assert "Exam 1 date" in body
-    assert '<p class="meaning-note">Search by meaning is off' in body
+    assert '<p class="meaning-note">Showing exact-word matches only.' in body
     assert '<span class="match">' not in body  # no label when only keyword search ran
 
 

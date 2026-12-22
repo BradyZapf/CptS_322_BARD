@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "canvas-getter"
-version = "0.1.0"
+version = "0.2.0"
 description = "Your Canvas coursework, downloaded to your own computer and searchable."
 requires-python = ">=3.11"
 dependencies = [
@@ -21,6 +21,9 @@ dependencies = [
     # needs. The model itself (~67 MB) is fetched once, during first-time setup or by
     # `canvas-getter semantic download`, never during a sync or a search.
     "fastembed>=0.8",
+    # #136: view_page draws a PDF page as a picture for the connected AI app, and OCR draws pages
+    "pypdfium2>=4",
+    "pillow>=10",
 ]
 
 [project.optional-dependencies]
@@ -31,6 +34,10 @@ dev = ["pytest>=8", "pytest-cov>=5", "responses>=0.25", "behave>=1.2", "ruff>=0.
 # huggingface-hub 2.x, and fastembed (a main dependency) needs <2.0, so Canvas Getter and [ocr]
 # could not be installed together. 5.24 is tested with the real model.
 ocr = ["torch>=2.6", "torchvision>=0.21", "transformers>=5.24,<5.25", "pillow>=10", "pypdfium2>=4"]
+# #136 the light OCR engine (RapidOCR on the ONNX Runtime above; its three small models are in the
+# package, so nothing is downloaded). Pinned: ocr.py holds the SHA-256 of those files. The
+# installers include it.
+ocr-light = ["rapidocr==3.10.1", "pillow>=10", "pypdfium2>=4"]
 # #132: only for building the installers (packaging/); never needed to run Canvas Getter.
 build = ["pyinstaller>=6.10"]
 

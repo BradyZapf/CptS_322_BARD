@@ -173,7 +173,16 @@ FakeCanvas; the scheduler lock lives in a throwaway home.
   `test_without_a_desktop_folder_only_the_menu_entry_is_written`,
   `test_an_incomplete_download_is_refused_plainly`,
   `test_remove_deletes_the_app_and_shortcuts_but_keeps_the_archive`,
-  `test_remove_refuses_a_folder_not_named_canvas_getter_app`. SIGTERM:
+  `test_remove_refuses_a_folder_not_named_canvas_getter_app`,
+  `test_remove_turns_automatic_sync_off_before_the_program_goes`,
+  `test_remove_still_removes_when_sync_cannot_be_turned_off`,
+  `test_nothing_changes_while_the_app_is_running` (2 cases); task files:
+  `test_the_windows_task_file_is_real_utf16_xml_for_any_user_name` (2 cases),
+  `test_the_windows_task_also_syncs_on_battery`, `test_the_mac_job_file_is_xml_for_any_user_name`;
+  Windows installer and release:
+  `test_the_windows_installer_closes_the_app_and_removes_automatic_sync`,
+  `test_the_windows_smoke_test_turns_sync_on_and_off_and_updates_while_open`,
+  `test_a_release_needs_windows_and_publishes_whatever_else_was_built`. SIGTERM:
   `test_main_uses_the_users_archive` (test_s3_10_launcher.py). Not-connected schedule text on the
   page: `test_not_connected_the_page_points_to_connect_and_the_cli_to_the_command`
   (test_s3_10_web_setup.py).

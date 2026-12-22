@@ -17,6 +17,17 @@ or `specs/`.
 **Deferred:** the "earlier copy keeps its `.md` too" bullet needs the re-upload work on
 `feature/S2-partA-reupload-versions`, not yet in `main`. See `notes.md`.
 
+**Other file types:**
+
+- `src/canvas_getter/file_text.py` (new): reads slides, sheets, HTML, notebooks, text and code, and
+  lists and reads the pictures embedded in .pptx and .docx (for OCR page picking later).
+- `models.py`: `_read_text()` hands those types to it.
+- `sync.py`: they join `TEXT_SOURCES`; `_read_saved_files()` picks up files saved earlier.
+- `search_index.py`: remembers unreadable files; names the slide or sheet in a snippet.
+- `coverage_report.py`, `sync_report.py`, `web/`, `ai_connector.py`: list unread types, show the
+  text copy as written.
+- `tests/test_s2_c_file_types.py`.
+
 ## S2-11 Mark scanned and locked PDFs as unreadable
 
 - `src/canvas_getter/models.py`: `CourseFile.extract_text()` now sets `status`/`status_reason` to
@@ -48,6 +59,32 @@ or `specs/`.
   before its submission.
 - `tests/test_s2_c_file_work.py`: the S2-12 tests, same shared file.
 - `models.py`: unchanged — `Submission.attachments` already existed (added in #34).
+
+## #146 Save the student's scores with each assignment
+
+- `src/bard/canvas_connection.py`: both assignment listings ask for `include[]=submission`; new
+  `_listed_submission()` turns it into a `Submission`.
+- `src/bard/models.py`: `Submission` gains `workflow_state`, `excused`, `missing` and `late`, all
+  with defaults, and `score_text()`; `Assignment.to_text()` writes the `Score:` line.
+- `src/bard/user.py`: docstring only, the format of the saved .md.
+- `tests/fakes.py`: `FakeAssignment.graded()`, and the assignment list answers
+  `include[]=submission` only when asked, as Canvas does.
+- `tests/test_s2_c_file_work.py`: the #146 tests. `README.md`: scores are saved.
+
+## #148 and #149 Course grade, comments and rubric scores
+
+- `src/canvas_getter/grades.py` (new): builds and writes `grades.json`, `grades.md` and each
+  assignment's private section. No network.
+- `canvas_connection.py`: the course list also asks for `total_scores` and `teachers`; per course,
+  one paged `students/submissions` (with `submission_comments` and `rubric_assessment`), one
+  `assignment_groups`, and one grading standard only when the course names one.
+  `get_own_submission()` answers from the bulk read and never asks for the assignment itself.
+- `sync.py`: writes the grade files, and gives finished courses their grades once.
+  `search_index.py`: the `done_grades` table.
+- `models.py` (additive, all with defaults): the grade fields and `without_private()`.
+- `exporter.py`, `web/server.py`, `web/browse.py`, `web/templates/course.html`, `style.css`,
+  `ai_guide.py`: leave private text out of exports and show it on the pages.
+- `tests/test_s2_c_grades.py`, `tests/fakes.py`.
 
 Do not change other files except to wire your code in. If a later item needs a `models.py`
 change beyond a default-valued addition, open a separate pull request for it first.

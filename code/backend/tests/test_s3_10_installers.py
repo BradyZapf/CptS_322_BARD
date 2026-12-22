@@ -14,6 +14,7 @@ import subprocess
 import sys
 import tomllib
 from pathlib import Path
+from xml.etree import ElementTree
 
 import pytest
 
@@ -44,8 +45,9 @@ def test_every_scheduler_uses_the_same_command(monkeypatch, tmp_path, frozen):
     monkeypatch.setattr(sys, "frozen", frozen, raising=False)
     monkeypatch.setattr(schedule, "home_dir", lambda: tmp_path)
     args = " ".join(schedule.sync_arguments())
-    assert schedule._cron_command().endswith(args) if hasattr(schedule, "_cron_command") else True
-    assert f" {args} >> " in schedule._windows_task_xml("daily")
+    assert f" {args} >> " in schedule._cron_line("daily")
+    task = ElementTree.fromstring(schedule._windows_task_xml("daily").encode("utf-16"))
+    assert f" {args} >> " in task.findtext(f".//{_TASK_NS}Arguments")
     middle = "".join(f"<string>{a}</string>" for a in schedule.sync_arguments())
     monkeypatch.setattr(schedule, "_run", lambda *a, **k: None)
     schedule._enable_macos("daily")
@@ -68,6 +70,47 @@ def test_the_app_with_no_command_opens_the_page(monkeypatch):
     monkeypatch.setattr(sys, "argv", ["Canvas Getter"])
     monkeypatch.setattr(launcher.signal, "signal", lambda *a: None)
     assert launcher.main() == 0 and len(opened) == 1
+
+
+_TASK_NS = "{http://schemas.microsoft.com/windows/2004/02/mit/task}"
+_AWKWARD = "Zoë & Jö's"  # a user name that is not safe to paste into XML
+
+
+def _awkward_install(monkeypatch, tmp_path: Path) -> Path:
+    program = tmp_path / _AWKWARD / "CanvasGetter.exe"
+    monkeypatch.setattr(sys, "frozen", True, raising=False)
+    monkeypatch.setattr(schedule, "interpreter_path", lambda: program)
+    monkeypatch.setattr(schedule, "home_dir", lambda: tmp_path / _AWKWARD)
+    monkeypatch.setenv("CANVAS_GETTER_CONFIG", str(tmp_path / _AWKWARD / "config.json"))
+    monkeypatch.setattr(schedule, "_run", lambda *a, **k: None)
+    return program
+
+
+@pytest.mark.parametrize("every", ["daily", "weekly"])
+def test_the_windows_task_file_is_real_utf16_xml_for_any_user_name(monkeypatch, tmp_path, every):
+    program = _awkward_install(monkeypatch, tmp_path)
+    schedule._enable_windows(every)
+    data = (tmp_path / _AWKWARD / "canvas-getter-sync.xml").read_bytes()
+    assert data.startswith((b"\xff\xfe", b"\xfe\xff"))  # the byte order mark
+    task = ElementTree.fromstring(data)  # the parser reads the bytes as schtasks would
+    arguments = task.findtext(f".//{_TASK_NS}Arguments")
+    log = tmp_path / _AWKWARD / "sync.log"
+    assert arguments == f'/d /c ""{program}" sync --quiet >> "{log}" 2>&1"'
+
+
+def test_the_windows_task_also_syncs_on_battery(monkeypatch, tmp_path):
+    monkeypatch.setattr(schedule, "_state_dir", lambda: tmp_path)
+    task = ElementTree.fromstring(schedule._windows_task_xml("daily").encode("utf-16"))
+    for setting in ("DisallowStartIfOnBatteries", "StopIfGoingOnBatteries"):
+        assert task.findtext(f"{_TASK_NS}Settings/{_TASK_NS}{setting}") == "false"
+
+
+def test_the_mac_job_file_is_xml_for_any_user_name(monkeypatch, tmp_path):
+    program = _awkward_install(monkeypatch, tmp_path)
+    schedule._enable_macos("daily")
+    plist = (tmp_path / _AWKWARD / "Library" / "LaunchAgents" / schedule._PLIST).read_bytes()
+    texts = [node.text for node in ElementTree.fromstring(plist).iter("string")]
+    assert str(program) in texts and texts.count(str(tmp_path / _AWKWARD / "sync.log")) == 2
 
 
 # ------------------------------------------------------------------ build files
@@ -103,6 +146,51 @@ def test_the_bundle_has_search_by_meaning_and_leaves_out_ocr():
     assert launch.index("multiprocessing.freeze_support()") < launch.index("sys.exit(main())")
 
 
+def test_the_bundle_has_the_mcp_connector_as_a_second_console_program():
+    spec = (PACKAGING / "canvas-getter.spec").read_text()
+    assert 'analysis("canvas_getter_mcp_launch.py")' in spec
+    assert 'program(connector, name="canvas-getter-mcp", console=True)' in spec  # console on every system
+    assert spec.index("coll = COLLECT(mcp_exe,") < spec.index("exe, a.binaries")  # the app last
+    assert '"LSBackgroundOnly": False' in spec and '"CFBundleExecutable": "CanvasGetter"' in spec
+    assert "mcp.server.stdio" in _spec_list(spec, "CONNECTOR")
+    assert "mcp" in _spec_list(spec, "CONNECTOR_METADATA")
+    launch = (PACKAGING / "canvas_getter_mcp_launch.py").read_text()
+    assert launch.index("multiprocessing.freeze_support()  #") < launch.index("ai_connector import")
+    assert "print(" not in launch  # stdout is MCP only
+
+
+def test_the_windows_installer_also_closes_the_connector():
+    iss = (PACKAGING / "windows" / "canvas-getter.iss").read_text()
+    kill = "/F /IM canvas-getter-mcp.exe"
+    assert kill in iss[iss.index("function PrepareToInstall"):]
+    assert kill in iss[iss.index("\n[UninstallRun]"):iss.index("\n[Code]")]
+
+
+def test_both_smoke_tests_talk_to_the_built_connector():
+    flow = (ROOT / ".github" / "workflows" / "installers.yml").read_text()
+    assert 'check_connector.py "$T/data/canvas-getter-app/CanvasGetter/canvas-getter-mcp"' in flow
+    assert 'check_connector.py "$app\\canvas-getter-mcp.exe"' in flow
+
+
+@pytest.mark.skipif(not Path("/proc/self/exe").exists(), reason="needs /proc (Linux)")
+@posix_only
+@pytest.mark.parametrize("args", [(), ("--remove",)])
+def test_nothing_changes_while_an_ai_app_runs_the_connector(tmp_path, args):
+    stage = _fake_download(tmp_path)
+    shutil.copy(os.path.realpath("/bin/sh"), stage / "CanvasGetter" / "canvas-getter-mcp")
+    assert _install(stage, tmp_path).returncode == 0
+    app = tmp_path / "data" / "canvas-getter-app" / "CanvasGetter"
+    (app / "old-file").write_text("old")
+    running = subprocess.Popen([str(app / "canvas-getter-mcp"), "-c", "read line"],
+                               stdin=subprocess.PIPE)
+    try:
+        result = _install(stage, tmp_path, *args)
+    finally:
+        running.communicate(b"\n", timeout=30)
+    assert result.returncode == 1 and "An AI app is using Canvas Getter" in result.stderr
+    assert (app / "old-file").exists()
+
+
 def test_search_by_meaning_is_a_main_dependency():
     project = tomllib.loads((ROOT / "pyproject.toml").read_text())["project"]
     assert any(d.startswith("fastembed") for d in project["dependencies"])
@@ -113,6 +201,38 @@ def test_the_windows_installer_is_per_user_with_a_desktop_shortcut():
     iss = (PACKAGING / "windows" / "canvas-getter.iss").read_text()
     assert "PrivilegesRequired=lowest" in iss
     assert "{userdesktop}\\Canvas Getter" in iss and "OutputBaseFilename=CanvasGetter-setup" in iss
+
+
+def test_the_windows_installer_closes_the_app_and_removes_automatic_sync():
+    iss = (PACKAGING / "windows" / "canvas-getter.iss").read_text()
+    assert "CloseApplications=force" in iss and "RestartApplications=no" in iss
+    update = iss[iss.index("function PrepareToInstall"):]
+    assert "taskkill.exe" in update and "/F /IM CanvasGetter.exe" in update
+    run = iss[iss.index("\n[UninstallRun]"):iss.index("\n[Code]")]
+    # stop the running app, then turn sync off with the program, then by name as a fallback
+    assert run.index("/F /IM CanvasGetter.exe") < run.index('Parameters: "schedule off"') \
+        < run.index('/Delete /TN ""Canvas Getter Sync"" /F')
+
+
+def test_the_windows_smoke_test_turns_sync_on_and_off_and_updates_while_open():
+    flow = (ROOT / ".github" / "workflows" / "installers.yml").read_text()
+    smoke = flow[flow.index("Windows smoke test"):flow.index("name: macOS disk image")]
+    for step in ('Schedule "enable(\'daily\')"', 'Schedule "disable()"',
+                 'schtasks /Query /TN "Canvas Getter Sync"', 'if ($time -eq "update") { OpenApp }',
+                 "uninstalling left the automatic sync task", "/RESTARTEXITCODE=3010"):
+        assert step in smoke
+
+
+def test_a_release_needs_windows_and_publishes_whatever_else_was_built():
+    flow = (ROOT / ".github" / "workflows" / "installers.yml").read_text()
+    release = flow[flow.index("\n  release:"):]
+    assert "if: always() && startsWith(github.ref, 'refs/tags/v')" in release
+    assert "The Windows installer was not built, so nothing is published" in release
+    for name in ("CanvasGetter-setup.exe", "CanvasGetter-linux.tar.gz",
+                 "CanvasGetter-Mac-apple-chip.dmg", "CanvasGetter-Mac-intel.dmg"):
+        assert f" {name}\n" in release
+    assert "sha256sum * > ../SHA256SUMS.txt" in release and 'NOTES="docs/releases/v$VERSION.md"' in release
+    assert '*-*) PRE="--prerelease"' in release
 
 
 def test_the_workflow_builds_all_three_on_a_tag_or_by_hand():
@@ -144,6 +264,46 @@ def _install(stage: Path, tmp_path: Path, *args: str) -> subprocess.CompletedPro
            "XDG_DATA_HOME": str(tmp_path / "data"), "CANVAS_GETTER_DESKTOP_DIR": str(tmp_path / "desk")}
     return subprocess.run(["sh", str(stage / "install.sh"), *args], env=env,
                           capture_output=True, text=True, timeout=60)
+
+
+@posix_only
+def test_remove_turns_automatic_sync_off_before_the_program_goes(tmp_path):
+    stage = _fake_download(tmp_path)
+    calls = tmp_path / "calls"
+    (stage / "CanvasGetter" / "CanvasGetter").write_text(f'#!/bin/sh\necho "$@" >> "{calls}"\n')
+    assert _install(stage, tmp_path).returncode == 0
+    assert not calls.exists()
+    result = _install(stage, tmp_path, "--remove")
+    assert result.returncode == 0, result.stderr
+    assert calls.read_text() == "schedule off\n"
+
+
+@posix_only
+def test_remove_still_removes_when_sync_cannot_be_turned_off(tmp_path):
+    stage = _fake_download(tmp_path)
+    (stage / "CanvasGetter" / "CanvasGetter").write_text("#!/bin/sh\nexit 1\n")
+    assert _install(stage, tmp_path).returncode == 0
+    result = _install(stage, tmp_path, "--remove")
+    assert result.returncode == 0 and "Automatic sync could not be turned off" in result.stderr
+    assert not (tmp_path / "data" / "canvas-getter-app").exists()
+
+
+@pytest.mark.skipif(not Path("/proc/self/exe").exists(), reason="needs /proc (Linux)")
+@pytest.mark.parametrize("args", [(), ("--remove",)])
+def test_nothing_changes_while_the_app_is_running(tmp_path, args):
+    stage = _fake_download(tmp_path)
+    # a real program (a script would show up as the shell that runs it): the shell, waiting
+    shutil.copy(os.path.realpath("/bin/sh"), stage / "CanvasGetter" / "CanvasGetter")
+    assert _install(stage, tmp_path).returncode == 0
+    app = tmp_path / "data" / "canvas-getter-app" / "CanvasGetter"
+    (app / "old-file").write_text("old")
+    running = subprocess.Popen([str(app / "CanvasGetter"), "-c", "read line"], stdin=subprocess.PIPE)
+    try:
+        result = _install(stage, tmp_path, *args)
+    finally:
+        running.communicate(b"\n", timeout=30)
+    assert result.returncode == 1 and "is running, so nothing was changed" in result.stderr
+    assert (app / "old-file").exists()
 
 
 @posix_only

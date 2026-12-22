@@ -73,6 +73,9 @@ QUOTA_WAIT_MAX = 10.0
 ANNOUNCEMENTS_FROM = "2000-01-01"
 ANNOUNCEMENTS_TO = "2100-01-01"
 
+# #148: with each course, the user's own grade and who teaches it. No extra request.
+COURSE_INCLUDES = ["term", "total_scores", "teachers"]
+
 # How a link names a file: /courses/1/files/123/download, /files/123/preview, ...
 # The start of the link (up to a space, quote, bracket or "=") is kept so its host can be checked.
 FILE_LINK = re.compile(r"""([^\s"'<>()=]*)/files/(\d+)""")
@@ -180,6 +183,9 @@ class CanvasConnection:
         # #132: the name Canvas gave for the token's owner at the last verify_token, so the page
         # can say who is connected. Not secret; "" when Canvas did not say.
         self.user_name = ""
+        # #149: course id -> {assignment id: the user's own submission}, from the one bulk read,
+        # so get_own_submission() does not ask for each assignment again.
+        self._submissions: dict[int, dict[int, object]] = {}
 
     def _client(self) -> Canvas:
         """A canvasapi client for this URL and token. Only GET calls are ever made through it."""
@@ -304,11 +310,12 @@ class CanvasConnection:
         # so list(...) reads every page here, inside _call, where errors are handled.
         if term is None and not all_terms:
             canvas_courses = self._call(
-                lambda: list(self._client().get_courses(enrollment_state="active", include=["term"], per_page=100))
+                lambda: list(self._client().get_courses(enrollment_state="active", include=COURSE_INCLUDES,
+                                                per_page=100))
             )
         else:
             canvas_courses = self._call(
-                lambda: list(self._client().get_courses(include=["term"], per_page=100))
+                lambda: list(self._client().get_courses(include=COURSE_INCLUDES, per_page=100))
             )
 
         # Step 2: turn each Canvas course into one of ours.
@@ -329,6 +336,7 @@ class CanvasConnection:
                 course_name=canvas_course.name,
                 code=canvas_course.course_code,
                 term=term_name,
+                canvas_grade=self._course_grade(canvas_course),
             ))
         return courses
 
@@ -339,6 +347,105 @@ class CanvasConnection:
         if term is None:
             return ""
         return term.get("name", "")
+
+    @staticmethod
+    def _course_grade(canvas_course: CanvasCourse) -> dict:
+        """#148. What the course list says about the user's own grade, and the teachers' names."""
+        teachers = {t.get("id"): t.get("display_name") or ""
+                    for t in getattr(canvas_course, "teachers", None) or [] if isinstance(t, dict)}
+        said: dict = {"teachers": teachers}
+        if getattr(canvas_course, "hide_final_grades", False):
+            return {**said, "hidden": True}
+        enrollments = [e for e in getattr(canvas_course, "enrollments", None) or [] if isinstance(e, dict)]
+        student = next((e for e in enrollments
+                        if str(e.get("type", "")).lower().startswith("student")), None)
+        if student is None:
+            return {**said, "not_student": True} if enrollments else said
+        fields = {"current_score": "computed_current_score", "current_grade": "computed_current_grade",
+                  "final_score": "computed_final_score", "final_grade": "computed_final_grade"}
+        if not any(name in student for name in fields.values()):
+            return said
+        return {**said, "scores": {ours: student.get(theirs) for ours, theirs in fields.items()}}
+
+    def _optional(self, fn: Callable[[], T]) -> tuple[T | None, str, bool]:
+        """#148. A read a sync can do without: (result, "", False), or (None, why, passing).
+        A 401, 403 or 404 here is about this one thing, so it never stops the sync (a token
+        that really is dead fails the next ordinary read). One retry, not the long wait."""
+        for attempt in (1, 2):
+            try:
+                return self._try_once(fn), "", False
+            except TokenRejected:
+                return None, "not allowed (401)", False
+            except NotAvailable as e:
+                return None, e.reason, False
+            except CanvasUnreachable as e:
+                return None, str(e), True
+            except _TryAgain as busy:
+                if attempt == 2:
+                    return None, busy.problem, True
+                _sleep(FIRST_WAIT)
+        raise AssertionError("unreachable")
+
+    def _grade_data(self, canvas_course: CanvasCourse, requested: set[str]) -> dict:
+        """#148/#149. Two paged reads per course (assignment groups; the user's own submissions
+        with comments and rubric scores), and a third only when the course names a grading
+        scheme. GET only, and "self" is the only student ever asked for."""
+        self._submissions.pop(canvas_course.id, None)
+        if not {"assignments", "submissions"} & requested:
+            return {}
+        # Also what get_own_submission() answers from. Never include "read_status": asking for
+        # it marks the submission as read in Canvas.
+        submissions, submissions_problem, submissions_passing = self._optional(
+            lambda: list(canvas_course.get_multiple_submissions(
+                student_ids=["self"], include=["submission_comments", "rubric_assessment"],
+                per_page=100)))
+        if submissions is not None:
+            self._submissions[canvas_course.id] = {
+                s.assignment_id: s for s in submissions if getattr(s, "assignment_id", None) is not None}
+        if "assignments" not in requested:  # scores live on the assignments: nothing else to read
+            return {}
+        groups, groups_problem, groups_passing = self._optional(
+            lambda: list(canvas_course.get_assignment_groups(per_page=100)))
+        data: dict = {
+            "weighted": getattr(canvas_course, "apply_assignment_group_weights", None),
+            "groups": None if groups is None else [self._group(g) for g in groups],
+            "groups_problem": groups_problem,
+            "submissions": None if submissions is None else {
+                s.assignment_id: {
+                    "user_id": getattr(s, "user_id", None),
+                    "grader_id": getattr(s, "grader_id", None),
+                    "comments": getattr(s, "submission_comments", None) or [],
+                    "rubric_assessment": getattr(s, "rubric_assessment", None) or {},
+                } for s in submissions if getattr(s, "assignment_id", None) is not None},
+            "submissions_problem": submissions_problem,
+            "scheme": None, "scheme_note": "", "scheme_failed": False,
+            "transient": groups_passing or submissions_passing,
+        }
+        standard = getattr(canvas_course, "grading_standard_id", None)
+        if standard is None:
+            data["scheme_note"] = "This course names no grading scheme."
+        elif standard == 0:
+            data["scheme_note"] = "This course uses Canvas's default grading scheme."
+        else:
+            found, problem, passing = self._optional(
+                lambda: canvas_course.get_single_grading_standard(standard))
+            if found is None:
+                data["scheme_note"] = f"Canvas would not show the grading scheme ({problem})."
+                data["scheme_failed"] = True
+                data["transient"] = data["transient"] or passing
+            else:
+                data["scheme"] = {"title": getattr(found, "title", ""),
+                                  "levels": getattr(found, "grading_scheme", None) or []}
+        return data
+
+    @staticmethod
+    def _group(g: object) -> dict:
+        rules = getattr(g, "rules", None) or {}
+        return {"id": g.id, "name": getattr(g, "name", "") or f"group {g.id}",
+                "weight": getattr(g, "group_weight", None),
+                "drop_lowest": rules.get("drop_lowest") or 0,
+                "drop_highest": rules.get("drop_highest") or 0,
+                "never_drop": list(rules.get("never_drop") or [])}
 
     def list_course_files(self, course: Course) -> list[CourseFile]:
         """S3-14 setup's one Files-list GET. It never asks for a file's contents."""
@@ -381,7 +488,7 @@ class CanvasConnection:
 
         # Step 2: assignments, pages and announcements, each turned into one of ours.
         canvas_assignments = (self._list_or_empty(
-            "assignments", lambda: canvas_course.get_assignments(per_page=100))
+            "assignments", lambda: canvas_course.get_assignments(include=["submission"], per_page=100))
                               if {"assignments", "submissions"} & requested else [])
         assignments = [self._assignment(a, course) for a in canvas_assignments]
         # The plain page list leaves out each page's body, so ask for it.
@@ -396,6 +503,9 @@ class CanvasConnection:
                                              end_date=ANNOUNCEMENTS_TO,
                                              per_page=100))]
                          if "announcements" in requested else [])
+
+        # #148: after the lists the sync cannot do without
+        course.grade_data = self._grade_data(canvas_course, requested)
 
         # Step 3: modules (S2-02). Their Page items may name pages the Pages list did not give.
         scan = (self._modules(canvas_course, course) if {"pages", "files"} & requested
@@ -445,7 +555,7 @@ class CanvasConnection:
         jobs = {
             "assignments": executor.submit(
                 self._list_or_empty, "assignments",
-                lambda: canvas_course.get_assignments(per_page=100), False),
+                lambda: canvas_course.get_assignments(include=["submission"], per_page=100), False),
             "pages": executor.submit(
                 self._list_or_empty, "pages",
                 lambda: canvas_course.get_pages(include=["body"], per_page=100), False),
@@ -468,6 +578,8 @@ class CanvasConnection:
         canvas_modules = jobs["modules"].result()
         canvas_files = jobs["files"].result()
 
+        course.grade_data = self._grade_data(canvas_course,
+                                             {"assignments", "submissions"})
         assignments = [self._assignment(a, course) for a in canvas_assignments]
         pages = [self._page(p, course) for p in canvas_pages]
         announcements = [self._announcement(t, course) for t in canvas_announcements]
@@ -825,6 +937,32 @@ class CanvasConnection:
             points_possible=getattr(a, "points_possible", None),
             submission_types=list(getattr(a, "submission_types", None) or []),
             description=getattr(a, "description", None) or "",  # null when locked
+            submission=CanvasConnection._listed_submission(getattr(a, "submission", None)),
+            group_id=getattr(a, "assignment_group_id", None),
+            omit_from_final_grade=bool(getattr(a, "omit_from_final_grade", False)),
+            rubric=[r for r in getattr(a, "rubric", None) or [] if isinstance(r, dict)],
+            shared_feedback=bool(getattr(a, "peer_reviews", False)
+                                 or getattr(a, "group_category_id", None)),
+        )
+
+    @staticmethod
+    def _listed_submission(s: dict | None) -> Submission | None:
+        """#146. The user's own submission as the assignment list carries it (include[]=submission):
+        the score, and whether it is excused, missing or late. Work graded without a Canvas
+        submission, like an in-person exam, has one too, with no submitted_at. Its files are not
+        listed here; get_own_submission() finds those."""
+        if not isinstance(s, dict):
+            return None
+        return Submission(
+            submission_id=s.get("id") or 0,
+            submitted_at=_utc(s.get("submitted_at")),
+            grade=s.get("grade"),
+            score=s.get("score"),
+            workflow_state=s.get("workflow_state") or "",
+            excused=bool(s.get("excused")),
+            missing=bool(s.get("missing")),
+            late=bool(s.get("late")),
+            graded_at=_utc(s.get("graded_at")),
         )
 
     @staticmethod
@@ -874,14 +1012,20 @@ class CanvasConnection:
         downloaded here (fetch_file does that); each comes back as a CourseFile, same as
         get_course_items hands back files.
         """
-        canvas_submission = self._call(
-            lambda: self._client().get_course(course.course_id)
-            .get_assignment(assignment_id).get_submission("self")
-        )
+        canvas_submission = self._submissions.get(course.course_id, {}).get(assignment_id)
+        if canvas_submission is None:
+            # Asked for alone. Not through GET .../assignments/:id first: in Canvas that marks
+            # the assignment as viewed for modules that require viewing.
+            canvas_submission = self._call(
+                lambda: CanvasAssignment(self._client()._Canvas__requester,
+                                         {"id": assignment_id, "course_id": course.course_id})
+                .get_submission("self")
+            )
         if not getattr(canvas_submission, "submitted_at", None):
             return None
         where = f"assignment {assignment_id}"
-        attachments = [self._course_file(f, course, where) for f in canvas_submission.attachments]
+        attachments = [self._course_file(f, course, where)
+                       for f in getattr(canvas_submission, "attachments", None) or []]
         return Submission(
             submission_id=canvas_submission.id,
             submitted_at=_utc(getattr(canvas_submission, "submitted_at", None)),

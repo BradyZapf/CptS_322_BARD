@@ -169,7 +169,11 @@ def test_nothing_is_loaded_from_another_site(synced):
     pages = [_get(server, client, p) for p in ("", "course/FAKE-101", "due", "coverage",
                                                 "search?q=midterm")]
     pages.append(client.get(f"/{server.secret}/static/css/style.css").data.decode())
-    for text in pages:
+    # The one outside address: the footer's link to newer versions, which is only followed on a click.
+    releases = ('<a href="https://github.com/BradyZapf/CptS_322_BARD/releases" target="_blank" '
+                'rel="noopener noreferrer">')
+    assert all(page.count(releases) == 1 for page in pages[:-1])
+    for text in (page.replace(releases, "<a>") for page in pages):
         assert "http://" not in text and "https://" not in text and "//fonts" not in text
         assert "@import" not in text
 
@@ -192,7 +196,8 @@ def test_every_form_control_has_a_label(synced):
 def test_course_list_shows_code_item_count_and_last_sync(synced):
     # Gherkin scenario 1 (the course name is not saved by the sync: plan.md, Known limits).
     newest = datetime(2026, 11, 30, 18, 5, tzinfo=timezone.utc)
-    md_files = [p for p in synced.rglob("*.md") if p.parent.name != "files"]
+    # grades.md (#148) is not an item, so it does not date a course
+    md_files = [p for p in synced.rglob("*.md") if p.parent.name != "files" and p.name != "grades.md"]
     for path in md_files:
         os.utime(path, (newest.timestamp() - 60, newest.timestamp() - 60))
     one = next(p for p in md_files if "FAKE-101" in p.parts)
@@ -218,6 +223,20 @@ def test_a_course_with_nothing_the_sync_rewrites_says_last_sync_unknown(archive)
     (archive / "OLD-1" / "files" / "slides-3.pdf").write_bytes(b"%PDF-1.4")
     server, client = _client(archive)
     assert "Last synced: unknown" in _get(server, client, "")
+
+
+def test_a_course_with_only_files_shows_one_last_synced_time_on_all_three_pages(archive):
+    (archive / "OLD-1" / "files").mkdir(parents=True)
+    (archive / "OLD-1" / "files" / "slides-3.pdf").write_bytes(b"%PDF-1.4")
+    when = datetime(2026, 5, 1, 12, 0, tzinfo=timezone.utc)
+    with sqlite3.connect(archive / "index.db") as db:
+        db.execute("create table if not exists first_seen (key text primary key, seen_at text not null)")
+        db.execute("insert into first_seen values (?, ?)", ("OLD-1/CourseFile/3", when.isoformat()))
+    server, client = _client(archive)
+    assert f"Last synced: {_local(when)}" in _get(server, client, "")
+    assert f"Last synced: {_local(when)}" in _get(server, client, "course/OLD-1")
+    coverage = _get(server, client, "coverage")
+    assert _local(when) in coverage and "unknown" not in coverage
 
 
 def test_hidden_folders_are_not_courses(synced):
@@ -297,8 +316,8 @@ def test_a_refused_file_shows_its_status_and_reason(synced):
 def test_an_unreadable_file_shows_the_reason_the_sync_gave(synced):
     server, client = _client(synced)
     row = _row(_get(server, client, "course/FAKE-101"), "scan")
-    assert '<span class="tag status">unreadable</span>' in row
-    assert SCANNED_REASON in row
+    assert '<span class="tag">scan</span>' in row  # gray, and no repeated sentence
+    assert SCANNED_REASON not in row and "tag status" not in row
 
 
 @pytest.fixture
@@ -332,7 +351,7 @@ def test_a_file_is_read_once_then_remembered_until_it_changes(synced, pdf_reads)
     second = _get(server, client, "course/FAKE-101")
     _get(server, client, "coverage")
     assert len(pdf_reads) == 1  # remembered, and still shown the same
-    assert SCANNED_REASON in _row(first, "scan") and SCANNED_REASON in _row(second, "scan")
+    assert ">scan</span>" in _row(first, "scan") and ">scan</span>" in _row(second, "scan")
 
     scan = next((synced / "FAKE-101" / "files").glob("scan-*.pdf"))
     later = scan.stat().st_mtime + 60
@@ -343,10 +362,10 @@ def test_a_file_is_read_once_then_remembered_until_it_changes(synced, pdf_reads)
 
 def test_a_text_copy_that_appears_later_clears_the_status(synced, pdf_reads):
     server, client = _client(synced)
-    assert "unreadable" in _row(_get(server, client, "course/FAKE-101"), "scan")
+    assert ">scan</span>" in _row(_get(server, client, "course/FAKE-101"), "scan")
     scan = next((synced / "FAKE-101" / "files").glob("scan-*.pdf"))
     scan.with_name(scan.name + ".md").write_text("Now readable.", encoding="utf-8")
-    assert "unreadable" not in _row(_get(server, client, "course/FAKE-101"), "scan")
+    assert ">scan</span>" not in _row(_get(server, client, "course/FAKE-101"), "scan")
 
 
 def test_a_pdf_links_to_both_the_original_and_its_text_copy(synced):
@@ -498,7 +517,7 @@ def test_coverage_counts_saved_items_and_lists_what_is_missing_or_unreadable(syn
     assert cells[:7] == ["1", "0", "1", "0", "2", "0", "1"]
     problems = body.split("Not readable or not saved", 1)[1]
     assert "answers" in problems and browse.NOT_IN_ARCHIVE in problems
-    assert "scan" in problems and SCANNED_REASON in problems
+    assert "FAKE-101: 1 scanned file<" in problems and ">scan</span>" in _row(problems, "scan-")
     assert "report printed after" in body  # says plainly what it cannot know
 
 
@@ -703,7 +722,7 @@ def test_after_the_warm_up_the_first_coverage_visit_reads_no_pdf(synced, pdf_rea
     browse.warm_file_status(synced)
     assert len(pdf_reads) == 1  # the scan with no text copy, read once in the background
     server, client = _client(synced)
-    assert SCANNED_REASON in _get(server, client, "coverage")
+    assert "FAKE-101: 1 scanned file<" in _get(server, client, "coverage")
     assert len(pdf_reads) == 1
 
 
@@ -732,9 +751,9 @@ def test_the_warm_up_reads_the_pdfs_in_another_process(synced, no_warm_up, pdf_r
     assert warm.pid is not None and warm.pid != os.getpid()
     assert warm.wait(60)
     assert pdf_reads == []  # nothing was read in this (the page's) process
-    assert ("unreadable", SCANNED_REASON) in browse._STATUS_CACHE.values()
+    assert ("scan", SCANNED_REASON) in browse._STATUS_CACHE.values()
     server, client = _client(synced)
-    assert SCANNED_REASON in _row(_get(server, client, "course/FAKE-101"), "scan")
+    assert ">scan</span>" in _row(_get(server, client, "course/FAKE-101"), "scan")
     assert pdf_reads == []  # the page used the answer it was handed
 
 
@@ -782,7 +801,7 @@ def test_a_warm_up_that_fails_leaves_the_page_reading_for_itself(synced, tmp_pat
     warm = browse.start_warm_up(not_a_folder)  # the check fails in its process
     assert warm.wait(60)
     server, client = _client(synced)
-    assert SCANNED_REASON in _row(_get(server, client, "course/FAKE-101"), "scan")
+    assert ">scan</span>" in _row(_get(server, client, "course/FAKE-101"), "scan")
     assert len(pdf_reads) == 1
 
 
@@ -822,7 +841,7 @@ def test_a_visit_during_the_warm_up_waits_for_a_file_instead_of_reading_it_again
     release.set()
     visit.join(5)
     warm.join(5)
-    assert len(reads) == 1 and SCANNED_REASON in result[0]
+    assert len(reads) == 1 and "scanned file" in result[0]
 
 
 def test_if_the_reader_fails_a_waiting_visit_reads_the_file_itself(synced, monkeypatch):
@@ -836,7 +855,7 @@ def test_if_the_reader_fails_a_waiting_visit_reads_the_file_itself(synced, monke
     monkeypatch.setitem(browse._STATUS_IN_FLIGHT, key, gone)  # someone is "reading" it
     threading.Timer(0.2, lambda: (browse._STATUS_IN_FLIGHT.pop(key), gone.set())).start()
     status = browse._file_status(scan, scan.with_name(scan.name + ".md"))  # their read failed
-    assert status == ("unreadable", SCANNED_REASON)
+    assert status == ("scan", SCANNED_REASON)
 
 
 # ------------------------------------------------------------------ send feedback

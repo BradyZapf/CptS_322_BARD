@@ -1,7 +1,7 @@
 {# #132: search by meaning is always on and has no setting: one quiet line saying what it is
    (so a download never starts unexplained) and whether its model is ready. The model downloads by itself once the user has connected; a failed download
    gets a retry, and syncs still work meanwhile (keyword search). settings.js follows a running
-   download and reloads when it ends. #}
+   download and updates this line when it ends. #}
 {% if meaning %}
 <div class="meaning-status download-progress" id="meaning" data-kind="meaning" data-state="{{ meaning.download.state }}"
      data-status-url="{{ base }}/setup/download/status?kind=meaning">

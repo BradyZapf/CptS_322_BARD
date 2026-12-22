@@ -18,7 +18,13 @@ from datetime import datetime
 from pathlib import Path
 
 from canvas_getter.exporter import Exporter
-from canvas_getter.models import Announcement, Assignment, CourseItem, Page
+from canvas_getter.models import (
+    Announcement,
+    Assignment,
+    CourseItem,
+    Page,
+    split_posted_header,
+)
 from canvas_getter.web.archive import read_course
 
 # How read_course() labels each kind -> the CourseItem class that renders it.
@@ -32,7 +38,7 @@ _ITEM_CLASS = {
 }
 
 
-def _body_from_md(md_text: str) -> str:
+def body_from_md(md_text: str) -> str:
     """The body of a saved .md, without the leading '# Title' header line the sync wrote."""
     lines = md_text.splitlines()
     if lines and lines[0].startswith("# "):
@@ -43,7 +49,7 @@ def _body_from_md(md_text: str) -> str:
     return md_text
 
 
-def _split_assignment_header(body: str) -> tuple[datetime | None, float | None, str]:
+def split_assignment_header(body: str) -> tuple[datetime | None, float | None, str]:
     """The due date and points an assignment's saved .md carries, and the text after them.
 
     Assignment.to_text() writes 'Due: <iso or "no due date">' and 'Points: <n or None>' above the
@@ -78,7 +84,7 @@ def _to_item(storage: Path, entry: dict) -> CourseItem | None:
     if cls is None:
         return None
     md_text = (storage / entry["local_path"]).read_text(encoding="utf-8")
-    body = _body_from_md(md_text)
+    body = body_from_md(md_text)
     item = cls(
         item_id=entry["item_id"] or 0,
         title=entry["title"],
@@ -87,7 +93,9 @@ def _to_item(storage: Path, entry: dict) -> CourseItem | None:
     )
     # Assignment keeps its text in .description; Page and Announcement in .body.
     if isinstance(item, Assignment):
-        item.due_date, item.points_possible, item.description = _split_assignment_header(body)
+        item.due_date, item.points_possible, item.description = split_assignment_header(body)
+    elif isinstance(item, Announcement):
+        item.posted_at, item.body = split_posted_header(body)
     else:
         item.body = body  # type: ignore[attr-defined]
     return item
@@ -140,3 +148,10 @@ def build_document(storage: Path, course_code: str, chosen: set[str],
     exporter = exporter or Exporter()
     items = selected_items(storage, course_code, chosen, exporter)
     return exporter.export_parts(items)
+
+
+def build_paste_parts(storage: Path, course_code: str, chosen: set[str],
+                      exporter: Exporter | None = None) -> list[str]:
+    """The parts the Copy buttons put on the clipboard, one each, all within the paste limit."""
+    exporter = exporter or Exporter()
+    return exporter.paste_parts(selected_items(storage, course_code, chosen, exporter))

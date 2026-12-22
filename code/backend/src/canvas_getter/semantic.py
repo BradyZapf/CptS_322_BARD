@@ -27,6 +27,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Protocol
 
+from .file_text import is_read_here
 from .names import CONFIG_FOLDER
 
 # --------------------------------------------------------------------------- passages (S3-13b)
@@ -35,6 +36,7 @@ MAX_PASSAGE_CHARS = 1000  # well under the model's 512-token limit, and precise 
 SPLITTER_VERSION = "1"  # change it when splitting changes, so every item is embedded again
 
 _HEADING = re.compile(r"^#{1,6}\s+\S")
+_PAGE_LINE = re.compile(r"^\[page \d+\]$")  # #136: every passage keeps its page's number
 _SENTENCE_END = re.compile(r"(?<=[.!?])\s+(?=\S)")
 
 
@@ -116,11 +118,12 @@ def plain_text(text: str) -> str:
     return html.unescape(_HTML_TAG.sub("", text))
 
 
-def split_text(text: str, limit: int = MAX_PASSAGE_CHARS) -> list[str]:
+def split_text(text: str, limit: int = MAX_PASSAGE_CHARS, markup: bool = True) -> list[str]:
     """The passages of one item's text. Headings ("# Title") start a section and stay with its
     text; blank lines separate blocks; a block is split at sentence ends. Plain and
     deterministic: the same text always gives the same passages."""
-    text = plain_text(text)
+    if markup:  # False for code and the like, where "<stdio.h>" is not a tag
+        text = plain_text(text)
     sections: list[tuple[str, list[str]]] = [("", [])]
     block: list[str] = []
 
@@ -129,10 +132,15 @@ def split_text(text: str, limit: int = MAX_PASSAGE_CHARS) -> list[str]:
             sections[-1][1].append(" ".join(line.strip() for line in block))
             block.clear()
 
+    page = ""
     for line in text.splitlines():
-        if _HEADING.match(line.strip()):
+        if _PAGE_LINE.match(line.strip()):
             end_block()
-            sections.append((line.strip().lstrip("#").strip(), []))
+            page = line.strip()
+            sections.append((page, []))
+        elif _HEADING.match(line.strip()):
+            end_block()
+            sections.append((f"{page} {line.strip().lstrip('#').strip()}".strip(), []))
         elif not line.strip():
             end_block()
         else:
@@ -157,7 +165,7 @@ def split_item(key: str, course: str, title: str, path: str, text: str,
     item_type = key.split("/")[-2] if key.count("/") >= 2 else ""
     return [Chunk(key=key, course=course, item_type=item_type, title=title, path=path,
                   position=i, text=p)
-            for i, p in enumerate(split_text(text, limit))]
+            for i, p in enumerate(split_text(text, limit, markup=not is_read_here(path)))]
 
 
 # --------------------------------------------------------------------------- the embedder
@@ -168,12 +176,12 @@ MODEL_NAME = "BAAI/bge-small-en-v1.5"
 # with scripts/eval_search.py (the highest score any "should find nothing" query reaches).
 MIN_SIMILARITY = {MODEL_NAME: 0.62}
 # #132: fastembed is a main dependency now, so this means a broken or partial install.
-INSTALL_HINT = ("Search by meaning is off: its part (fastembed) is missing from this copy of Canvas Getter. "
-                "Reinstall Canvas Getter (pip install . for a Python install), "
-                "then run  canvas-getter semantic download")
+# Both are also shown on the web page, so they name no terminal commands.
+INSTALL_HINT = ("Search by meaning is off: a part of it is missing from this copy of Canvas Getter. "
+                "Your saved files are safe and word search still works. Reinstall Canvas Getter to fix it.")
 # #132: the page's Settings step downloads it during first-time setup; the command is the other way.
-DOWNLOAD_HINT = ("Search by meaning is off until its model is downloaded: open Canvas Getter's Setup page "
-                 "(Settings retries the download), or run  canvas-getter semantic download  once")
+DOWNLOAD_HINT = ("Search by meaning is off until its model is downloaded: open Canvas Getter's Setup "
+                 "page, where Settings retries the download.")
 MODEL_DOWNLOAD_SIZE = "about 67 MB"
 MODEL_DOWNLOAD_MB = 67  # for the download progress line ("23 of about 67 MB")
 

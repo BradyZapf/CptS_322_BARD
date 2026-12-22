@@ -13,6 +13,7 @@ from collections.abc import Callable
 from contextlib import suppress
 from functools import partial
 from pathlib import Path
+from xml.sax.saxutils import escape
 
 from .names import (
     APP_NAME,
@@ -213,10 +214,10 @@ def _enable_macos(every: str) -> None:
 <!DOCTYPE plist PUBLIC \"-//Apple//DTD PLIST 1.0//EN\" \"http://www.apple.com/DTDs/PropertyList-1.0.dtd\">
 <plist version=\"1.0\"><dict>
 <key>Label</key><string>{LAUNCHD_LABEL}</string>
-<key>ProgramArguments</key><array><string>{interpreter_path()}</string>{"".join(f"<string>{a}</string>" for a in sync_arguments())}</array>
+<key>ProgramArguments</key><array><string>{escape(str(interpreter_path()))}</string>{"".join(f"<string>{escape(a)}</string>" for a in sync_arguments())}</array>
 <key>StartCalendarInterval</key><dict><key>Hour</key><integer>8</integer>{day}</dict>
-<key>StandardOutPath</key><string>{_log_path()}</string>
-<key>StandardErrorPath</key><string>{_log_path()}</string>
+<key>StandardOutPath</key><string>{escape(str(_log_path()))}</string>
+<key>StandardErrorPath</key><string>{escape(str(_log_path()))}</string>
 </dict></plist>
 """, encoding="utf-8")
     _run(["launchctl", "load", "-w", str(path)])
@@ -244,13 +245,16 @@ def _windows_task_xml(every: str) -> str:
         "    </CalendarTrigger>\n"
         "  </Triggers>\n"
         "  <Settings>\n"
+        # both default to true, which would skip the sync on a laptop that is not plugged in
+        "    <DisallowStartIfOnBatteries>false</DisallowStartIfOnBatteries>\n"
+        "    <StopIfGoingOnBatteries>false</StopIfGoingOnBatteries>\n"
         "    <StartWhenAvailable>true</StartWhenAvailable>\n"
         "    <Enabled>true</Enabled>\n"
         "  </Settings>\n"
         "  <Actions>\n"
         "    <Exec>\n"
         "      <Command>cmd.exe</Command>\n"
-        f"      <Arguments>{arguments}</Arguments>\n"
+        f"      <Arguments>{escape(arguments)}</Arguments>\n"
         "    </Exec>\n"
         "  </Actions>\n"
         "</Task>\n"
@@ -259,7 +263,8 @@ def _windows_task_xml(every: str) -> str:
 
 def _enable_windows(every: str) -> None:
     xml_file = _ensure_state_dir() / f"{SLUG}-sync.xml"
-    xml_file.write_text(_windows_task_xml(every), encoding="utf-8")
+    # real UTF-16 with its byte order mark, as the XML declaration says
+    xml_file.write_text(_windows_task_xml(every), encoding="utf-16")
     _run(["schtasks", "/Create", "/TN", WINDOWS_TASK, "/XML", str(xml_file), "/F"])
 
 

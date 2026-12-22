@@ -32,7 +32,7 @@
           }
         })
         .catch(function () {
-          stateEl.textContent = 'Lost contact with the page. Reload to see the scan.';
+          stateEl.textContent = 'Lost contact with the page. Canvas Getter may have closed. Open it again from its shortcut. Your saved files are safe.';
         });
     };
     poll();
@@ -43,6 +43,12 @@
   var totalUrl = form.getAttribute('data-total-url');
   var totalEl = document.getElementById('setup-total');
   var boxes = form.querySelectorAll('input[name="course"]');
+  var spaceEl = document.getElementById('setup-space');
+  var showSpace = function (warning) {
+    var text = document.getElementById('setup-space-text');
+    if (text.textContent !== (warning || '')) { text.textContent = warning || ''; }
+    spaceEl.hidden = !warning;
+  };
   var termBoxes = form.querySelectorAll('input.term-box');
 
   // A term's box ticks or unticks all its courses; it shows ticked when all are, and half
@@ -58,40 +64,31 @@
       termBox.indeterminate = ticked > 0 && ticked < courses.length;
     });
   };
-  // #132: the boxes are never greyed out. Ticking or unticking one means "only what I tick",
-  // so it chooses that option by itself and says so (a greyed box that ignores clicks did not).
-  var chosenRadio = document.getElementById('scope-chosen');
-  var scopeNote = document.getElementById('scope-note');
-  var chooseTicked = function () {
-    if (chosenRadio && !chosenRadio.checked) {
-      chosenRadio.checked = true;
-      if (scopeNote) { scopeNote.textContent = 'Switched to "Only the terms and courses I tick below".'; }
-    }
-  };
   termBoxes.forEach(function (termBox) {
     termBox.addEventListener('change', function () {
       courseBoxesOf(termBox.getAttribute('data-term')).forEach(function (box) {
         box.checked = termBox.checked;
       });
-      chooseTicked();
     });
   });
-  boxes.forEach(function (box) { box.addEventListener('change', chooseTicked); });
 
   var refresh = function () {
     var chosen = form.querySelector('input[name="scope"]:checked');
-    var all = !chosen || chosen.value === 'all';
-    var query = ['scope=' + (all ? 'all' : 'chosen')];
+    var scope = chosen ? chosen.value : 'all';
+    var query = ['scope=' + scope];
+    // The ticks count only with "Let me pick", so they show only then. They are kept meanwhile.
+    document.getElementById('pick-courses').hidden = scope !== 'chosen';
     boxes.forEach(function (box) {
-      if (box.checked) { query.push('course=' + encodeURIComponent(box.value)); }
+      if (scope === 'chosen' && box.checked) { query.push('course=' + encodeURIComponent(box.value)); }
     });
-    var pastTerms = form.querySelector('input[name="past_terms"]');
-    if (pastTerms && pastTerms.checked) { query.push('past_terms=on'); }
     showTerms();
     fetch(totalUrl + '?' + query.join('&'), { cache: 'no-store' })
       .then(function (r) { return r.json(); })
-      .then(function (data) { totalEl.textContent = data.total; })
-      .catch(function () { totalEl.textContent = 'Could not work out the total. Reload the page.'; });
+      .then(function (data) { totalEl.textContent = data.total; showSpace(data.space); })
+      .catch(function () {
+        totalEl.textContent = 'Could not work out the total. Reload the page.';
+        showSpace('');
+      });
   };
   form.addEventListener('change', refresh);
   refresh();

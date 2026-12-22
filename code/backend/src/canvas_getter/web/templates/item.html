@@ -4,6 +4,7 @@
 <p class="meta">
   <span class="tag">{{ label }}</span>
   {% if due %}<span>Due {{ due }}</span>{% elif label == "Assignment" %}<span>No due date</span>{% endif %}
+  {% if points is not none %}<span>{{ points }} points</span>{% endif %}
   {% if posted %}<span>Posted {{ posted }}</span>{% endif %}
   {% if first_seen %}<span>First saved by {{ app_name }} {{ first_seen }}</span>{% endif %}
 </p>

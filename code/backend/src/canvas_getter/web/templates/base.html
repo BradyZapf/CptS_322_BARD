@@ -18,7 +18,7 @@
     <nav class="site-nav" aria-label="Main">
       <ul>
       {# #132: during first-time setup the other tabs would all be empty #}
-      {% for key, label, href in nav if not setting_up or key == "setup" %}
+      {% for key, label, href in nav if (not setting_up or key == "setup") and (key != "ai" or ai_page) %}
         <li><a href="{{ href }}"{% if key == active %} aria-current="page"{% endif %}>{{ label }}</a></li>
       {% endfor %}
       </ul>
@@ -67,6 +67,7 @@ was down. Everything already saved is kept. <a href="{{ base }}/sync">Go to Sync
 <footer class="site-footer">
   <p><a href="{{ feedback_link }}">Send feedback</a> or email {{ feedback_email }}. Please leave out
   grades, coursework and your Canvas access key.</p>
+  <p>{{ app_name }} {{ version }} &middot; <a href="{{ releases }}" target="_blank" rel="noopener noreferrer">Get the newest version</a></p>
 </footer>
 </body>
 </html>

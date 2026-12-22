@@ -403,6 +403,8 @@ def test_a_past_course_whose_submission_could_not_be_read_is_tried_again(archive
         fc.course(1, term="2026 Fall", active=True)
         winter = fc.course(2, term="2026 Winter", active=False)
         homework = winter.assignment("Homework 1")
+        # #149: the bulk read, and the one-at-a-time read the sync falls back to
+        fc.fail(UNREACHABLE, path=f"/api/v1/courses/{winter.course_id}/students/submissions")
         fc.fail(UNREACHABLE,
                 path=f"/api/v1/courses/{winter.course_id}/assignments/{homework.assignment_id}/submissions/self")
 
@@ -884,7 +886,7 @@ def test_mac_and_windows_schedulers_use_the_absolute_interpreter(scheduled_home,
     assert "/XML" in create and "/F" in create
     xml_file = home / ".canvas-getter/canvas-getter-sync.xml"
     assert Path(create[create.index("/XML") + 1]) == xml_file
-    xml = xml_file.read_text()
+    xml = xml_file.read_text(encoding="utf-16")
     assert "<StartWhenAvailable>true</StartWhenAvailable>" in xml
     assert interpreter in xml
     assert TOKEN not in xml
@@ -912,7 +914,7 @@ def test_weekly_windows_task_uses_a_weekly_trigger(scheduled_home, monkeypatch):
 
     schedule.enable("weekly")
 
-    xml = (home / ".canvas-getter/canvas-getter-sync.xml").read_text()
+    xml = (home / ".canvas-getter/canvas-getter-sync.xml").read_text(encoding="utf-16")
     assert "<ScheduleByWeek>" in xml and "<Monday/>" in xml
     assert "<StartWhenAvailable>true</StartWhenAvailable>" in xml
 

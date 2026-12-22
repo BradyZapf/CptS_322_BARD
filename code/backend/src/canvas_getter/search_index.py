@@ -12,6 +12,7 @@ installed; search() merges the two. Without the model, search is keyword only, a
 from __future__ import annotations
 
 import os
+import re
 import sqlite3
 from collections.abc import Iterator
 from contextlib import contextmanager
@@ -19,7 +20,8 @@ from dataclasses import dataclass
 from datetime import datetime, timezone
 from pathlib import Path
 
-from .models import CourseItem, Page, Passage
+from .file_text import SHEET_SUFFIXES, SLIDE_SUFFIXES
+from .models import Announcement, CourseItem, Page, Passage
 from .semantic import Embedder, MeaningHit, VectorIndex, load_embedder
 
 # body is column 3: snippet() below picks its passage from that column.
@@ -36,6 +38,12 @@ OCR_TRIED_SCHEMA = ("create table if not exists ocr_tried "
 # they are unchanged re-opens only these, not every saved PDF (NFR-03, #110).
 PAGES_NOT_READ_SCHEMA = ("create table if not exists pages_not_read "
                          "(path text primary key, mtime real not null, reason text not null)")
+# S2-10. Files whose text could not be read, so an unchanged one is not opened again (NFR-03).
+TEXT_UNREAD_SCHEMA = ("create table if not exists text_unread "
+                      "(path text primary key, mtime real not null, reason text not null)")
+# #136: PDFs, slide decks and Word files the page picker has been over, so it is done once.
+OCR_PICKED_SCHEMA = ("create table if not exists ocr_picked "
+                     "(path text primary key, mtime real not null, reason text not null)")
 # S3-14: one row per past-term course that has been fully stored once. A finished course will
 # not change again, so after its one-time download sync records it here and skips it on later
 # runs, and setup shows its stored size instead of scanning Canvas again (#114). Only a course
@@ -45,10 +53,20 @@ PAGES_NOT_READ_SCHEMA = ("create table if not exists pages_not_read "
 DONE_COURSES_SCHEMA = ("create table if not exists done_courses (course_id integer primary key, "
                        "done_at text not null, file_count integer not null default 0, "
                        "total_bytes integer not null default 0, parts text not null default '')")
+# #148: past-term courses whose grades were saved. A table of its own, so an index.db made before
+# it still reads as before. A done course without a row gets its grades once more.
+DONE_GRADES_SCHEMA = ("create table if not exists done_grades "
+                      "(course_id integer primary key, version integer not null)")
 # Columns added after the first version of done_courses, for an index.db made by that version.
 _DONE_COURSES_ADDED = {"file_count": "integer not null default 0",
                        "total_bytes": "integer not null default 0",
                        "parts": "text not null default ''"}
+
+
+# The web page's one line when search by meaning is off, whatever the reason: meaning_off_reason()
+# can name terminal commands and raw errors, which are for the command line only.
+WEB_MEANING_OFF = ("Showing exact-word matches only. Run a sync from the Sync page to also "
+                   "search by meaning.")
 
 
 @dataclass(frozen=True)
@@ -100,6 +118,28 @@ def item_key(item: CourseItem) -> str:
     return f"{item.course_code}/{type(item).__name__}/{item.item_id}"
 
 
+# Around each matched word in a raw snippet, to find where in the file the match is.
+_HIT = "\x02"
+_PLACE = re.compile(r"^\[(?:slide \d+|sheet [^\n]*)\]$", re.M)
+
+
+def _placed(raw: str, body: str, path: str) -> str:
+    """The snippet on one line, led by "[slide 12]" or "[sheet Grades]" for slides and sheets."""
+    text = raw.replace(_HIT, "")
+    snippet = " ".join(text.split())
+    if not path.lower().endswith(SLIDE_SUFFIXES + SHEET_SUFFIXES):
+        return snippet
+    lead = 3 if raw.startswith("...") else 0
+    at = body.find(text[lead:].removesuffix("..."))
+    hit = raw.find(_HIT)
+    if at < 0 or hit < 0:
+        return snippet
+    places = _PLACE.findall(body[:at + hit - lead])
+    if not places or snippet.removeprefix("...").startswith(places[-1]):
+        return snippet
+    return f"{places[-1]} {snippet}"
+
+
 def quote_query(query: str) -> str:
     """Quote every word, so FTS5 reads AND / OR / NOT / - as plain words, not operators."""
     return " ".join('"' + word.replace('"', '""') + '"' for word in query.split())
@@ -146,7 +186,10 @@ class SearchIndex:
         db.execute(FIRST_SEEN_SCHEMA)
         db.execute(OCR_TRIED_SCHEMA)
         db.execute(PAGES_NOT_READ_SCHEMA)
+        db.execute(TEXT_UNREAD_SCHEMA)
+        db.execute(OCR_PICKED_SCHEMA)
         _ensure_done_courses(db)
+        db.execute(DONE_GRADES_SCHEMA)
         return db
 
     def ocr_tried_reason(self, path: str, mtime: float) -> str:
@@ -167,6 +210,20 @@ class SearchIndex:
         """S3-12. Remember that this PDF was saved with some pages not read, so an unchanged
         sync re-checks only these PDFs, not every saved one (NFR-03)."""
         self._note_file("pages_not_read", path, mtime, reason)
+
+    def text_unread_reason(self, path: str, mtime: float) -> str:
+        """S2-10. Why the text of the file at `path` could not be read, or "" if it was never
+        found unreadable (or the file has changed since)."""
+        return self._file_note("text_unread", path, mtime)
+
+    def record_text_unread(self, path: str, mtime: float, reason: str) -> None:
+        self._note_file("text_unread", path, mtime, reason)
+
+    def ocr_picked(self, path: str, mtime: float) -> bool:
+        return bool(self._file_note("ocr_picked", path, mtime))
+
+    def record_ocr_picked(self, path: str, mtime: float) -> None:
+        self._note_file("ocr_picked", path, mtime, "picked")
 
     def _file_note(self, table: str, path: str, mtime: float) -> str:
         db, owned = self._open()
@@ -214,15 +271,28 @@ class SearchIndex:
     def add_item(self, item: CourseItem) -> None:
         """Add (or replace) one item's text in the index."""
         key = item_key(item)
+        text = item.to_text()
+        if isinstance(item, Announcement):  # its date line is not for search or snippets
+            text = f"# {item.title}\n\n{item.body}\n"
         db, owned = self._open()
         try:
             db.execute("delete from docs where key = ?", (key,))
             db.execute("insert into docs (key, course, title, body, item_id, path) "
                        "values (?, ?, ?, ?, ?, ?)",
-                       (key, item.course_code, item.title, item.to_text(),
+                       (key, item.course_code, item.title, text,
                         item.item_id, item.local_path))
             if owned:
                 db.commit()
+        finally:
+            if owned:
+                db.close()
+
+    def indexed_hashes(self) -> dict[str, int]:
+        """A hash of the text the index holds for every item, by item key. Read in one pass:
+        key is not indexed, so a query per item would scan the whole table each time."""
+        db, owned = self._open()
+        try:
+            return {key: hash(body) for key, body in db.execute("select key, body from docs")}
         finally:
             if owned:
                 db.close()
@@ -243,6 +313,27 @@ class SearchIndex:
             if owned:
                 db.close()
         item.first_seen = datetime.fromisoformat(seen_at)
+
+    def graded_courses(self, version: int) -> set[int]:
+        """#148. The past-term courses whose grades are already saved in this format."""
+        db, owned = self._open()
+        try:
+            return {row[0] for row in db.execute(
+                "select course_id from done_grades where version >= ?", (version,))}
+        finally:
+            if owned:
+                db.close()
+
+    def mark_course_graded(self, course_id: int, version: int) -> None:
+        db, owned = self._open()
+        try:
+            db.execute("insert or replace into done_grades (course_id, version) values (?, ?)",
+                       (course_id, version))
+            if owned:
+                db.commit()
+        finally:
+            if owned:
+                db.close()
 
     def done_courses(self) -> dict[int, DoneCourse]:
         """S3-14. Every fully stored past-term course, by course id."""
@@ -304,7 +395,7 @@ class SearchIndex:
         try:
             rows = db.execute(
                 "select course, title, body, item_id, path, "
-                "snippet(docs, 3, '', '', '...', 20), bm25(docs), key "
+                "snippet(docs, 3, char(2), char(2), '...', 20), bm25(docs), key "
                 "from docs where docs match ? order by bm25(docs) limit ?",
                 (match, limit)).fetchall()
         finally:
@@ -312,7 +403,7 @@ class SearchIndex:
         # CourseItem is abstract; a Page carries everything source() needs.
         return [Passage(item=Page(item_id=int(item_id), title=title, course_code=course,
                                   local_path=path, body=body),
-                        snippet=" ".join(snippet.split()), score=-rank,  # bm25: lower is better, so flip it
+                        snippet=_placed(snippet, body, path), score=-rank,  # bm25: lower is better, so flip it
                         match=MATCH_EXACT, key=key)
                 for course, title, body, item_id, path, snippet, rank, key in rows]
 
