@@ -26,6 +26,7 @@ ALLOWED_SKIP_REASONS = (
     "file modes differ on Windows",
     "this OS account cannot make symbolic links",
     "checks the Windows branch",  # #59: the Windows-only test is skipped on Linux and macOS
+    "needs /proc (Linux)",  # install.sh finds the running app through /proc, which only Linux has
     # S3-12: OCR is an optional install (torch and a 1.7 GB model), so a teammate's computer
     # without it may skip these. CI installs it on every OS, and CANVAS_GETTER_REQUIRE_OCR=1 there turns
     # a missing model into a failure, so CI never skips them.

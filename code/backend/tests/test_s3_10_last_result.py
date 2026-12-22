@@ -5,6 +5,7 @@ scheduled sync. Canvas is the hand-written FakeCanvas; the scheduler is never to
 from __future__ import annotations
 
 import json
+import os
 import stat
 from datetime import datetime
 from pathlib import Path
@@ -61,7 +62,8 @@ def _result(user: User) -> last_sync.SyncResult | None:
 def test_a_sync_is_saved_privately_without_the_access_key(user):
     _sync(user, blocked=True)
     path = last_sync.result_path(user.config_file)
-    assert stat.S_IMODE(path.stat().st_mode) == 0o600
+    if os.name == "posix":  # Windows has no owner-only mode bits
+        assert stat.S_IMODE(path.stat().st_mode) == 0o600
     assert TOKEN not in path.read_text(encoding="utf-8")
     result = _result(user)
     assert result.courses[0][:2] == ("BIO-106", "Introductory Biology")

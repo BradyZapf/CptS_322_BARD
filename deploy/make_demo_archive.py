@@ -16,6 +16,7 @@ Drawing it needs Pillow (the [ocr] extra); without Pillow the handout is left ou
 from __future__ import annotations
 
 import io
+import os
 import sys
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
@@ -154,4 +155,10 @@ def main(argv: list[str]) -> int:
 
 
 if __name__ == "__main__":
-    sys.exit(main(sys.argv))
+    code = main(sys.argv)
+    sys.stdout.flush()
+    sys.stderr.flush()
+    # Skip the interpreter's shutdown: a background thread of the OCR and search libraries sometimes
+    # aborted there ("terminate called without an active exception") after everything was saved,
+    # which failed the image build at random. An error in main() still fails it.
+    os._exit(code)
