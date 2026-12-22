@@ -44,6 +44,10 @@ jobs:
         with:
           python-version: "3.11"
       - name: Install Canvas Getter with the build tools
+        # Newer cryptography has no ready-made Intel Mac build. Built from source there, it needs a
+        # newer OpenSSL than the one that ends up in the app, and the AI connector cannot start.
+        env:
+          PIP_ONLY_BINARY: cryptography
         run: python -m pip install ".[build,ocr-light]"
 
       - name: Linux bundle
