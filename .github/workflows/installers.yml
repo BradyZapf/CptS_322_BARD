@@ -10,8 +10,8 @@
 # docs/releases/v<version>.md as the "what's new" text. Windows must have built; a Linux or Mac
 # download that did not is left out with a warning. A tag with a dash (v0.2.0-rc1) becomes a
 # test release ("pre-release"). To release: set __version__, write that file, then push the tag.
-# Python and search by meaning are bundled (its model is downloaded during first-time setup);
-# OCR is not (see packaging/canvas-getter.spec).
+# Python, search by meaning (its model is downloaded during first-time setup) and the light OCR
+# engine are bundled; the accurate OCR engine is not (see packaging/canvas-getter.spec).
 name: Installers
 
 on:
@@ -161,6 +161,18 @@ jobs:
         run: |
           python -m PyInstaller --noconfirm --clean --distpath dist/pyinstaller --workpath build/pyinstaller packaging/canvas-getter.spec
           sh packaging/macos/build_dmg.sh
+      - name: macOS smoke test (the app as copied out of the disk image)
+        if: runner.os == 'macOS'
+        run: |
+          T=$(mktemp -d)
+          hdiutil attach -nobrowse -readonly -mountpoint "$T/dmg" dist/CanvasGetter.dmg
+          cp -R "$T/dmg/CanvasGetter.app" "$T/"
+          hdiutil detach "$T/dmg"
+          codesign --verify --deep "$T/CanvasGetter.app"
+          mkdir -p "$T/home/DEMO-101"
+          echo "# Made-up page" > "$T/home/DEMO-101/page.md"
+          CANVAS_GETTER_HOME="$T/home" CANVAS_GETTER_CONFIG="$T/cfg/config.json" python packaging/check_connector.py "$T/CanvasGetter.app/Contents/MacOS/canvas-getter-mcp"
+          python packaging/check_ocr.py "$T/CanvasGetter.app/Contents/MacOS/CanvasGetter"
 
       - uses: actions/upload-artifact@v4
         with:
