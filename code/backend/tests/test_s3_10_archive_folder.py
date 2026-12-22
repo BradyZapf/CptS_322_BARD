@@ -190,15 +190,21 @@ def test_text_that_is_no_full_address_is_refused(config, text):
     assert archive_folder.check(text, config).problem
 
 
+def _make_link(link: Path, target: Path) -> None:
+    try:
+        link.symlink_to(target, target_is_directory=True)
+    except (OSError, NotImplementedError):  # Windows gives this right only to some accounts
+        pytest.skip("this OS account cannot make symbolic links")
+
+
 def test_a_file_is_refused(home, config):
     (home / "file.txt").write_text("x")
     assert "file" in archive_folder.check(str(home / "file.txt"), config).problem
 
 
-@pytest.mark.skipif(os.name != "posix", reason="links need special rights on Windows")
 def test_a_link_is_stored_as_the_folder_it_leads_to(home, config):
     _make_archive(home / "real")
-    (home / "link").symlink_to(home / "real")
+    _make_link(home / "link", home / "real")
     assert archive_folder.check(str(home / "link"), config).path == (home / "real").resolve()
 
 
@@ -239,7 +245,7 @@ def test_a_folder_that_cannot_be_written_changes_nothing(home, config, monkeypat
     assert not (home / "Other").exists()
 
 
-@pytest.mark.skipif(os.name != "posix", reason="Windows has no folder mode to refuse")
+@pytest.mark.skipif(os.name != "posix", reason="file modes differ on Windows")
 def test_a_drive_that_cannot_limit_readers_still_works(home, config, monkeypatch):
     folder = home / "usb-folder"
     folder.mkdir(mode=0o755)
@@ -455,10 +461,9 @@ def test_a_scan_is_not_left_behind_in_a_folder_that_never_held_coursework(home, 
     assert not (home / "First" / SCAN_FILE).exists() and (home / "Second" / SCAN_FILE).is_file()
 
 
-@pytest.mark.skipif(os.name != "posix", reason="links need special rights on Windows")
 def test_choosing_the_folder_the_default_links_to_keeps_the_scan(home, config):
     (home / "real").mkdir()
-    (home / "Canvas Getter").symlink_to(home / "real")
+    _make_link(home / "Canvas Getter", home / "real")
     with FakeCanvas() as fc:
         fc.course(1).page("Week 1")
         server, client = _server(_user(config))
