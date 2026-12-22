@@ -110,6 +110,12 @@ jobs:
             if ((Get-Content $settings) -ne "{}") { throw "$time changed the settings" }
           }
 
+          # setup's Folder step: the folder window opens and a pasted address is kept
+          OpenApp
+          python packaging/windows/check_folder_step.py
+          if ($LASTEXITCODE -ne 0) { throw "the Folder step does not work" }
+          taskkill /F /IM CanvasGetter.exe | Out-Null
+
           # automatic sync on the real Task Scheduler, from a folder whose name needs escaping
           $env:CANVAS_GETTER_CONFIG = "$env:RUNNER_TEMP\Zoë & Jo\config.json"
           Schedule "enable('daily')"

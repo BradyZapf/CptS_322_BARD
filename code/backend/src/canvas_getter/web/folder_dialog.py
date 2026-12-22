@@ -66,11 +66,20 @@ def ask() -> tuple[str, str]:
                               creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
     except subprocess.TimeoutExpired:
         return CANCELLED, ""
-    except OSError:
+    except OSError as e:
+        _log(e)
         return UNAVAILABLE, ""
     folder = done.stdout.strip("\r\n")
     if done.returncode == 0 and folder:
         return PICKED, folder
     # 1 is Cancel in all of them (osascript says so in words); anything else did not open
     cancelled = done.returncode == 1 and ("execution error" not in done.stderr or "-128" in done.stderr)
+    if not cancelled:
+        _log(f"exit code {done.returncode}: {done.stderr.strip()[:500]}")
     return (CANCELLED if cancelled else UNAVAILABLE), ""
+
+
+def _log(why: object) -> None:
+    """Into the terminal, or web.log beside the settings in the installed app."""
+    if sys.stderr is not None:
+        print(f"The folder window did not open: {why}", file=sys.stderr, flush=True)

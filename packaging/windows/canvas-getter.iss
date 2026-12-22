@@ -17,6 +17,9 @@ AppPublisher=CptS 322 Canvas Getter team
 DefaultDirName={localappdata}\Programs\CanvasGetter
 DefaultGroupName=Canvas Getter
 DisableProgramGroupPage=yes
+; No "choose a folder" page: people took it for where their coursework goes. Setup asks that later,
+; in the browser. /DIR= still works, and an update goes where the app already is.
+DisableDirPage=yes
 PrivilegesRequired=lowest
 OutputDir=..\..\dist
 OutputBaseFilename=CanvasGetter-setup
