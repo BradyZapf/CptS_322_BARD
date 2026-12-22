@@ -272,6 +272,7 @@ class User:
             (blank line)
             Due: <iso-timestamp>  OR  Due: no due date
             Points: <float>       OR  Points: None
+            Score: <result>       (#146; absent in older archives, and not read back here)
             (blank line)
             <html body ...>
         """
