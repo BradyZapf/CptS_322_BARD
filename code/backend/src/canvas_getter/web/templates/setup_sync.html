@@ -78,6 +78,7 @@
       <button type="submit" class="secondary">Open folder</button>
     </form>
     <a class="button-link primary" href="{{ base }}/">See my courses</a>
+    {% if not complete.unfinished %}<a href="{{ base }}/ai">Use it with AI</a>{% endif %}
   </div>
 </section>
 {% endif %}

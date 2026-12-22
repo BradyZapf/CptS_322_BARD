@@ -58,6 +58,10 @@ jobs:
           test -x "$T/data/canvas-getter-app/CanvasGetter/CanvasGetter"
           grep -q "Exec=" "$T/data/applications/canvas-getter.desktop"
           CANVAS_GETTER_HOME="$T/home" CANVAS_GETTER_CONFIG="$T/cfg/config.json" "$T/data/canvas-getter-app/CanvasGetter/CanvasGetter" --help
+          # the MCP connector answers, on a made-up course
+          mkdir -p "$T/home/DEMO-101"
+          echo "# Made-up page" > "$T/home/DEMO-101/page.md"
+          CANVAS_GETTER_HOME="$T/home" CANVAS_GETTER_CONFIG="$T/cfg/config.json" python packaging/check_connector.py "$T/data/canvas-getter-app/CanvasGetter/canvas-getter-mcp"
 
       - name: Windows installer
         if: runner.os == 'Windows'
@@ -109,6 +113,10 @@ jobs:
             if ((Get-Content $coursework) -ne "made-up coursework") { throw "$time changed the coursework" }
             if ((Get-Content $settings) -ne "{}") { throw "$time changed the settings" }
           }
+
+          # the MCP connector an AI app starts answers, from the saved coursework above
+          python packaging/check_connector.py "$app\canvas-getter-mcp.exe"
+          if ($LASTEXITCODE -ne 0) { throw "the MCP connector does not work" }
 
           # setup's Folder step: the folder window opens and a pasted address is kept
           OpenApp

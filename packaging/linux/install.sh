@@ -25,10 +25,15 @@ ENTRY=canvas-getter.desktop
 # Changing the program's files under a running page or sync could break it: stop first.
 refuse_if_running() {
     program=$(readlink -f "$APP_DIR/CanvasGetter/CanvasGetter" 2>/dev/null) || return 0
+    # the MCP connector, which an AI app keeps running
+    connector=$(readlink -f "$APP_DIR/CanvasGetter/canvas-getter-mcp" 2>/dev/null) || connector=$program
     for exe in /proc/[0-9]*/exe; do
         case "$(readlink "$exe" 2>/dev/null || true)" in
             "$program" | "$program (deleted)")
                 echo "Canvas Getter is running, so nothing was changed. Close its browser tab, wait five minutes (or log out and back in), then run this again." >&2
+                exit 1 ;;
+            "$connector" | "$connector (deleted)")
+                echo "An AI app is using Canvas Getter, so nothing was changed. Quit that app completely (such as Claude), then run this again." >&2
                 exit 1 ;;
         esac
     done

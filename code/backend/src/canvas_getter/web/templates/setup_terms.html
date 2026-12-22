@@ -42,28 +42,26 @@
   <form id="setup-choices" class="setup-choices" method="post" action="{{ base }}/setup/save"
         data-total-url="{{ base }}/setup/total">
     <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+    {# one choice, so no two boxes can disagree; the ticks below belong to the last one only #}
     <fieldset>
-      <legend>Which courses</legend>
+      <legend>Which courses do you want?</legend>
       <label for="scope-all"><input id="scope-all" type="radio" name="scope" value="all"{% if scope == "all" %} checked{% endif %}>
-        All my current courses (a new term's courses are added automatically)</label>
+        My current courses</label>
+      <label for="scope-everything"><input id="scope-everything" type="radio" name="scope" value="everything"{% if scope == "everything" %} checked{% endif %}>
+        My current courses and every past term</label>
       <label for="scope-chosen"><input id="scope-chosen" type="radio" name="scope" value="chosen"{% if scope == "chosen" %} checked{% endif %}>
-        Only the terms and courses I tick below</label>
-      <p id="scope-note" class="muted" role="status" aria-live="polite">Ticking a term or a course below chooses this second option.</p>
+        Let me pick</label>
+      <p class="muted">With the first two, new courses are added by themselves each term. Past courses are downloaded once.</p>
     </fieldset>
-    <fieldset>
-      <legend>Past terms</legend>
-      <label for="past-terms"><input id="past-terms" type="checkbox" name="past_terms" value="on"{% if past_terms %} checked{% endif %}>
-        Download every past term too (one time)</label>
-      <p class="muted">This includes past courses you leave unticked below. To pick only some, leave this
-      off and tick them below. Each past course is downloaded on the first sync, then kept: a finished
-      course does not change, so it is not downloaded again.</p>
-    </fieldset>
+    <div id="pick-courses">
+    <h3>Tick what you want</h3>
+    <noscript><p class="muted">These boxes only count with "Let me pick". The term boxes need JavaScript; tick courses instead.</p></noscript>
     {% for term in terms %}{% set t = loop.index %}
     <div class="term" data-term="{{ t }}">
       <h3><label class="term-label"><input type="checkbox" class="term-box" data-term="{{ t }}" aria-describedby="term-{{ t }}-sum"> {{ term.name }}</label>
         {% if term.current %}<span class="tag">Current</span>{% endif %}</h3>
       <p id="term-{{ t }}-sum" class="muted term-sum">{{ term.count }} course{{ "" if term.count == 1 else "s" }}, {{ term.files }} file{{ "" if term.files == 1 else "s" }}, {{ term.size }}{% if term.unknown %} (at least: {{ term.unknown }} could not be counted){% endif %}</p>
-      <details{% if term.current and scope == "chosen" %} open{% endif %}>
+      <details{% if term.current %} open{% endif %}>
         <summary>Show the courses</summary>
     <table class="setup-courses">
       <thead><tr><th scope="col">Course</th><th scope="col">Files</th><th scope="col">Size</th><th scope="col">Time</th></tr></thead>
@@ -71,7 +69,7 @@
       {% for row in term.rows %}
         <tr>
           <td><label for="course-{{ row.course_id }}"><input id="course-{{ row.course_id }}" type="checkbox" name="course" value="{{ row.course_id }}" data-term="{{ t }}"
-            {%- if row.course_id in ticked or (scope == "all" and row.current) %} checked{% endif %}>
+            {%- if row.course_id in ticked or (scope != "chosen" and row.current) %} checked{% endif %}>
             {{ row.code }} <span class="muted">{{ row.name }}</span>{% if row.current %} <span class="tag">Current</span>{% endif %}</label></td>
           {% if row.reason %}
           <td colspan="3" class="status-reason">Unknown: {{ row.reason }}</td>
@@ -87,7 +85,7 @@
       </details>
     </div>
     {% endfor %}
-    <noscript><p class="muted">Tick the courses you want; the term boxes need JavaScript.</p></noscript>
+    </div>
     <p class="muted">Times are a rough guess from your courses and the number and size of files.</p>
     <p id="setup-total" class="setup-total" role="status" aria-live="polite">{{ total }}</p>
     <div role="status" aria-live="polite">

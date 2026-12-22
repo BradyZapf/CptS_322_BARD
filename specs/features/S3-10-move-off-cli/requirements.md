@@ -155,10 +155,10 @@ The issue suggests splitting the story. Each slice is one pull request on top of
   Sync tab), a progress bar, and when it finishes the step stays with "Setup complete" (R9).
 - A course chosen one by one from a past term is really synced: with chosen courses, sync looks
   them up among all of Canvas's courses (S3-14 change). "All my current courses" is unchanged.
-- Terms asks one question, "Download all your past terms too? (one time)" (a box, off until
-  ticked), saved with the courses as `SyncChoices.past_terms` (#115, S3-14 R2): every past-term
+- Terms is one choice: "My current courses", "My current courses and every past term", or "Let me
+  pick". The term and course boxes show only for the last one. The past-terms answer is saved with the courses as `SyncChoices.past_terms` (#115, S3-14 R2): every past-term
   course downloads on the next sync, then is not fetched again. The running total and the First
-  sync summary include past terms when it is ticked; saving Settings keeps the answer.
+  sync summary include past terms when that is chosen; saving Settings keeps the answer.
 - A rescan shows a past-term course already fully downloaded from the archive, marked "Already
   saved", without asking Canvas for it again (#114, S3-14 R1).
 

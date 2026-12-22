@@ -18,7 +18,7 @@
     <nav class="site-nav" aria-label="Main">
       <ul>
       {# #132: during first-time setup the other tabs would all be empty #}
-      {% for key, label, href in nav if not setting_up or key == "setup" %}
+      {% for key, label, href in nav if (not setting_up or key == "setup") and (key != "ai" or ai_page) %}
         <li><a href="{{ href }}"{% if key == active %} aria-current="page"{% endif %}>{{ label }}</a></li>
       {% endfor %}
       </ul>

@@ -172,7 +172,8 @@ matters, ask the student for the report from their last sync.
 
 {p} has a read-only connector for AI apps that speak MCP (the Model Context Protocol). The app
 starts `{MCP_COMMAND}` itself and talks to it over a pipe; no network port is opened and no
-token is involved. It comes with the Python version of {p}, not yet with the installed app. Add this to the app's MCP settings. It
+token is involved. In the installed app, {p}'s "Use it with AI" page has the settings to copy, with the right path
+already in them. With the Python version, add this to the AI app's MCP settings. It
 reads the folder chosen in setup. If {p} is installed in a
 virtual environment, the app will not find `{MCP_COMMAND}` by name: put its full path in
 `"command"` (`which {MCP_COMMAND}` on macOS and Linux, `where {MCP_COMMAND}` on Windows).

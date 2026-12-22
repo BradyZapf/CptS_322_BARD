@@ -21,9 +21,9 @@ The first time, it walks you through six steps.
    **+ New Access Token** button? Your school has turned access keys off for students, and Canvas
    Getter cannot connect.
 4. **Terms.** Canvas Getter scans your courses once and lists every term (Fall, Spring, or whatever
-   your school calls them) with how many courses and how much there is to download. Your current term is ticked.
-   Tick past terms too if you want them; downloading old terms is a one-time job. Open a term to
-   untick single courses (ticking anything switches to "Only the terms and courses I tick"). The
+   your school calls them) with how many courses and how much there is to download. Choose **My
+   current courses**, **My current courses and every past term**, or **Let me pick**, which shows a box
+   for each term and course. Past terms are downloaded once. The
    scan is saved, so you only do this once (use **Rescan** if your courses change). **Save and
    continue** saves your choices and moves on.
 5. **Settings.** Choose what to download, whether Canvas Getter syncs by itself (every day or

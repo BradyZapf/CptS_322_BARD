@@ -102,12 +102,13 @@ The first sync can take a while if you have a lot of files. You can leave it run
 stops. It never stops in the middle of a sync. Click the shortcut to open it again.
 
 **Use it with an AI tool (optional).** Canvas Getter has no AI inside and never writes text for you,
-but your own AI tool can read what it saved. See [Using it with an AI tool](docs/guide/ai-tools.md).
+but your own AI tool can read what it saved. The app's **Use it with AI** page shows how, including
+for the Claude app on your computer. See [Using it with an AI tool](docs/guide/ai-tools.md).
 
 ## Update
 
-1. Close Canvas Getter: close its tab and wait about 5 minutes, or restart your computer. Do not
-   update while it is syncing.
+1. Close Canvas Getter: close its tab and wait about 5 minutes, or restart your computer. Quit any AI app
+   that uses it. Do not update while it is syncing.
 2. Download the new version from the [Releases page](https://github.com/BradyZapf/CptS_322_BARD/releases) and
    install it the same way, over the old one. Do not uninstall first.
 

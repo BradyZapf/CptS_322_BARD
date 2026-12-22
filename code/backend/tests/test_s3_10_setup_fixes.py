@@ -14,6 +14,7 @@ from __future__ import annotations
 
 import json
 import os
+import re
 import stat
 import sys
 import threading
@@ -24,6 +25,7 @@ import pytest
 
 from canvas_getter import cli, ocr, schedule
 from canvas_getter.cli import SyncOutcome
+from canvas_getter.setup import SyncChoices
 from canvas_getter.user import User
 from canvas_getter.web import extras, launcher
 from canvas_getter.web.server import WebServer
@@ -189,11 +191,31 @@ def test_terms_has_one_way_forward_and_it_saves(user):
     assert user.load_choices().courses == [1001]
 
 
-def test_ticking_a_course_chooses_only_ticked_and_nothing_is_greyed_out():
-    js = (STATIC / "js" / "setup.js").read_text()
-    assert ".disabled = " not in js  # #132: greyed boxes swallowed clicks
-    assert "chosenRadio.checked = true" in js and "Switched to" in js
-    assert "boxes.forEach(function (box) { box.addEventListener('change', chooseTicked); });" in js
+def test_terms_is_one_choice_and_the_boxes_show_only_for_picking(user):
+    js = (STATIC / "js" / "setup.js").read_text(encoding="utf-8")
+    assert "getElementById('pick-courses').hidden = scope !== 'chosen'" in js
+    assert ".disabled = " not in js and ".checked = true" not in js  # a tick never changes the choice
+    with FakeCanvas() as fc:
+        server, client = _connected(fc, user)
+    page = _get(server, client, "setup/terms")
+    assert page.count('type="radio" name="scope"') == 3 and 'name="past_terms"' not in page
+    radios, boxes = page.split('id="pick-courses"')
+    assert 'type="checkbox"' not in radios and 'name="course"' in boxes
+    # boxes left ticked and then hidden do not count
+    _post(server, client, "setup/save", {"scope": "everything", "course": ["1001"]})
+    choices = user.load_choices()
+    assert (choices.courses, choices.past_terms) == (None, True)
+
+
+def test_an_older_choice_of_courses_plus_past_terms_shows_as_picked(user):
+    with FakeCanvas() as fc:
+        server, client = _connected(fc, user)
+    user.save_choices(SyncChoices(courses=[1001], past_terms=True))
+    page = _get(server, client, "setup/terms")
+    assert 'value="chosen" checked>' in page
+    past = [row["course_id"] for row in server.setup_job.snapshot()["courses"] if not row["current"]]
+    ticked = {int(i) for i in re.findall(r'name="course" value="(\d+)"[^>]*? checked>', page)}
+    assert ticked == {1001, *past}
 
 
 # ------------------------------------------------------------------ Settings: one Save

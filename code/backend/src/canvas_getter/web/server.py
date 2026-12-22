@@ -36,6 +36,7 @@ from __future__ import annotations
 
 import hmac
 import html
+import json
 import mimetypes
 import os
 import platform
@@ -266,7 +267,7 @@ SEARCH_LIMIT = 100  # results read from the index before the course and type fil
 # The main links in the header: (key for aria-current, label, path after the base).
 _NAV = [("courses", "Courses", "/"), ("due", "Due next", "/due"),
         ("coverage", "Coverage", "/coverage"), ("search", "Search", "/search"),
-        ("sync", "Sync", "/sync"), ("setup", "Setup", "/setup")]
+        ("sync", "Sync", "/sync"), ("ai", "Use it with AI", "/ai"), ("setup", "Setup", "/setup")]
 # The only routes that accept POST (S3-10), as paths after the base.
 _ACTION_PATHS = ("/sync", "/setup/scan", "/setup/save", "/setup/parts", "/setup/schedule",
                  "/setup/download", "/setup/feature", "/setup/settings",
@@ -378,6 +379,31 @@ def _feedback_link() -> str:
     body = quote("What were you trying to do?\r\n\r\n\r\nWhat happened, or what would you like?\r\n\r\n\r\n"
                  f"{APP_NAME} {__version__} on {system}")
     return f"mailto:{FEEDBACK_EMAIL}?subject={subject}&body={body}"
+
+
+def connector_path() -> Path:
+    """Where the MCP connector an AI app starts should be: in the installed app, beside the app's
+    own program; otherwise the canvas-getter-mcp command beside the running Python. The path is
+    not resolved: a virtual environment's python is a link to another folder."""
+    name = "canvas-getter-mcp.exe" if sys.platform == "win32" else "canvas-getter-mcp"
+    return Path(sys.executable).parent / name
+
+
+def _ai_page_context(storage: Path) -> dict[str, object]:
+    """What "Use it with AI" shows. json.dumps writes the path, so Windows backslashes are right."""
+    path = connector_path()
+    command = str(path)
+    # macOS runs an app opened from the disk image from a place that does not last
+    temporary = getattr(sys, "frozen", False) and sys.platform == "darwin" and (
+        command.startswith("/Volumes/") or "/AppTranslocation/" in command)
+    entry = f'"canvas-getter": {json.dumps({"command": command}, indent=2, ensure_ascii=False)}'
+    config = json.dumps({"mcpServers": {"canvas-getter": {"command": command}}}, indent=2,
+                        ensure_ascii=False)
+    return {"connector": path.is_file() and not temporary, "temporary": temporary,
+            "config": config, "entry": entry, "storage": str(storage),
+            "add_line": f'claude mcp add canvas-getter -- "{command}"',
+            "prompt": "Read README-for-AI.md first, then answer from these files and name the "
+                      "file you used. Do not change anything."}
 
 
 def _page(template: str, title: str, base: str, active: str = "",
@@ -736,7 +762,9 @@ class WebServer:
             # #132: only the Setup tab during first-time setup, and a banner when the last sync
             # was cut off or failed
             return {"setting_up": self.setting_up(), "sync_trouble": self.sync_trouble(),
-                    "folder_problem": self.folder_problem()}
+                    "folder_problem": self.folder_problem(),
+                    # "Use it with AI" shows this computer's paths: never on the public demo
+                    "ai_page": self.setup_job is not None}
 
         # ---- error pages ----
 
@@ -855,9 +883,19 @@ class WebServer:
                 abort(404)
             self.storage_path.mkdir(parents=True, exist_ok=True)
             opened = self.open_folder(self.storage_path)
-            back = "setup/first-sync" if flask_request.form.get("then") == "first-sync" else ""
-            anchor = "#setup-complete" if back else ""
+            then = flask_request.form.get("then")
+            back = {"first-sync": "setup/first-sync", "ai": "ai"}.get(then, "")
+            anchor = "#setup-complete" if then == "first-sync" else ""
             return redirect(f"{base}/{back}?folder={'opened' if opened else 'not-opened'}{anchor}", 303)
+
+        @app.route(f"{base}/ai")
+        def use_with_ai() -> str:
+            from flask import request as flask_request
+            if self.setup_job is None:
+                abort(404)  # the public demo: its paths are not the visitor's
+            return _page("ai.html", "Use it with AI", base, active="ai", csrf_token=self.csrf_token,
+                         folder_note=_FOLDER_NOTES.get(flask_request.args.get("folder", ""), ""),
+                         **_ai_page_context(self.storage_path))
 
         @app.route(f"{base}/course/<course_code>")
         def course_view(course_code: str) -> str:
@@ -1257,8 +1295,10 @@ class WebServer:
                 connected=job.user.config_file.exists(), snapshot=snapshot,
                 scanning=snapshot["state"] == SCAN_RUNNING, done=done, scanned_at=job.scanned_at,
                 terms=_by_term(snapshot["courses"]),
-                scope="all" if choices.courses is None else "chosen",
-                ticked=set(choices.courses or []), past_terms=choices.past_terms,
+                scope="chosen" if choices.courses is not None else "everything" if choices.past_terms else "all",
+                # picked courses plus every past term (an older choice): the same as ticking them all
+                ticked=set(choices.courses or []) | ({row["course_id"] for row in snapshot["courses"]
+                                                      if not row["current"]} if choices.past_terms else set()),
                 total=_total_line(size) if size else "",
                 space=_space_warning(size, self.storage_path) if size else "")
 
@@ -1374,7 +1414,7 @@ class WebServer:
 
         def _past_terms(form: MultiDict[str, str]) -> bool:
             """#115: the Terms step's one question, "download all your past terms too?"."""
-            return form.get("past_terms") == "on"
+            return form.get("scope") == "everything"
 
         @app.route(f"{base}/setup/total")
         def setup_total() -> Response:

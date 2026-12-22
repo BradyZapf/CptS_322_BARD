@@ -49,6 +49,8 @@ Filename: "{app}\CanvasGetter.exe"; Description: "Open Canvas Getter now (it ope
 ; These run in this order, before any file is removed. Uninstalling has no "close applications"
 ; step, so first stop a page or sync still running, or its files would stay behind.
 Filename: "{sys}\taskkill.exe"; Parameters: "/F /IM CanvasGetter.exe"; Flags: runhidden; RunOnceId: "StopApp"
+; An AI app such as Claude keeps the connector running, which would lock the files.
+Filename: "{sys}\taskkill.exe"; Parameters: "/F /IM canvas-getter-mcp.exe"; Flags: runhidden; RunOnceId: "StopConnector"
 ; Turn automatic sync off (task, saved choice). Without the program it could only fail every day.
 Filename: "{app}\CanvasGetter.exe"; Parameters: "schedule off"; Flags: runhidden skipifdoesntexist; RunOnceId: "SyncOff"
 ; And in case the program could not do that:
@@ -62,6 +64,8 @@ var
   ResultCode: Integer;
 begin
   Exec(ExpandConstant('{sys}\taskkill.exe'), '/F /IM CanvasGetter.exe', '', SW_HIDE, ewWaitUntilTerminated, ResultCode);
+  // the AI connector, which an AI app such as Claude keeps running
+  Exec(ExpandConstant('{sys}\taskkill.exe'), '/F /IM canvas-getter-mcp.exe', '', SW_HIDE, ewWaitUntilTerminated, ResultCode);
   Sleep(1000);
   Result := '';
 end;

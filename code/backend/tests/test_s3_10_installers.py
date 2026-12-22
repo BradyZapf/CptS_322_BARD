@@ -146,6 +146,50 @@ def test_the_bundle_has_search_by_meaning_and_leaves_out_ocr():
     assert launch.index("multiprocessing.freeze_support()") < launch.index("sys.exit(main())")
 
 
+def test_the_bundle_has_the_mcp_connector_as_a_second_console_program():
+    spec = (PACKAGING / "canvas-getter.spec").read_text()
+    assert 'analysis("canvas_getter_mcp_launch.py")' in spec
+    assert 'program(connector, name="canvas-getter-mcp", console=True)' in spec  # console on every system
+    assert spec.index("coll = COLLECT(mcp_exe,") < spec.index("exe, a.binaries")  # the app last
+    assert '"LSBackgroundOnly": False' in spec and '"CFBundleExecutable": "CanvasGetter"' in spec
+    assert "mcp.server.stdio" in _spec_list(spec, "CONNECTOR")
+    assert "mcp" in _spec_list(spec, "CONNECTOR_METADATA")
+    launch = (PACKAGING / "canvas_getter_mcp_launch.py").read_text()
+    assert launch.index("multiprocessing.freeze_support()  #") < launch.index("ai_connector import")
+    assert "print(" not in launch  # stdout is MCP only
+
+
+def test_the_windows_installer_also_closes_the_connector():
+    iss = (PACKAGING / "windows" / "canvas-getter.iss").read_text()
+    kill = "/F /IM canvas-getter-mcp.exe"
+    assert kill in iss[iss.index("function PrepareToInstall"):]
+    assert kill in iss[iss.index("\n[UninstallRun]"):iss.index("\n[Code]")]
+
+
+def test_both_smoke_tests_talk_to_the_built_connector():
+    flow = (ROOT / ".github" / "workflows" / "installers.yml").read_text()
+    assert 'check_connector.py "$T/data/canvas-getter-app/CanvasGetter/canvas-getter-mcp"' in flow
+    assert 'check_connector.py "$app\\canvas-getter-mcp.exe"' in flow
+
+
+@posix_only
+@pytest.mark.parametrize("args", [(), ("--remove",)])
+def test_nothing_changes_while_an_ai_app_runs_the_connector(tmp_path, args):
+    stage = _fake_download(tmp_path)
+    shutil.copy(os.path.realpath("/bin/sh"), stage / "CanvasGetter" / "canvas-getter-mcp")
+    assert _install(stage, tmp_path).returncode == 0
+    app = tmp_path / "data" / "canvas-getter-app" / "CanvasGetter"
+    (app / "old-file").write_text("old")
+    running = subprocess.Popen([str(app / "canvas-getter-mcp"), "-c", "read line"],
+                               stdin=subprocess.PIPE)
+    try:
+        result = _install(stage, tmp_path, *args)
+    finally:
+        running.communicate(b"\n", timeout=30)
+    assert result.returncode == 1 and "An AI app is using Canvas Getter" in result.stderr
+    assert (app / "old-file").exists()
+
+
 def test_search_by_meaning_is_a_main_dependency():
     project = tomllib.loads((ROOT / "pyproject.toml").read_text())["project"]
     assert any(d.startswith("fastembed") for d in project["dependencies"])

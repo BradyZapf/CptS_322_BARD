@@ -373,12 +373,12 @@ def test_the_terms_step_asks_once_about_past_terms_and_saves_the_answer(user, mo
     with FakeCanvas() as fc:
         server, client = _past_term_canvas(fc, user)
         page = _get(server, client, "setup/terms")
-        assert "Download every past term too (one time)" in page
-        assert 'name="past_terms" value="on">' in page  # not ticked until the user says so
-        resp = _post(server, client, "setup/save", {"scope": "all", "past_terms": "on"})
+        assert "My current courses and every past term" in page
+        assert 'value="everything">' in page  # not chosen until the user says so
+        resp = _post(server, client, "setup/save", {"scope": "everything"})
         assert resp.headers["Location"].endswith("/setup/settings?done=saved")
         assert user.load_choices().past_terms is True and user.load_choices().courses is None
-        assert 'name="past_terms" value="on" checked>' in _get(server, client, "setup/terms")
+        assert 'value="everything" checked>' in _get(server, client, "setup/terms")
         # the Settings step (parts, automatic sync and OCR) keeps the answer
         _post(server, client, "setup/parts", {"part": ["files"]})
         assert user.load_choices().past_terms is True
@@ -396,11 +396,11 @@ def test_the_running_total_counts_past_terms_only_when_asked(user):
     with FakeCanvas() as fc:
         server, client = _past_term_canvas(fc, user)
     without = client.get(f"/{server.secret}/setup/total?scope=all").get_json()["total"]
-    with_past = client.get(f"/{server.secret}/setup/total?scope=all&past_terms=on").get_json()["total"]
+    with_past = client.get(f"/{server.secret}/setup/total?scope=everything").get_json()["total"]
     assert without.startswith("1 course:") and with_past.startswith("2 courses:")
     js = (Path(__file__).resolve().parents[2] / "backend" / "src" / "canvas_getter" / "web" / "static" / "js"
           / "setup.js").read_text(encoding="utf-8")
-    assert "past_terms=on" in js
+    assert "'scope=' + scope" in js and "past_terms" not in js
 
 
 def test_past_terms_download_once_and_a_rescan_serves_them_from_the_archive(user):
@@ -408,7 +408,7 @@ def test_past_terms_download_once_and_a_rescan_serves_them_from_the_archive(user
     # the next sync does not touch it, and (#114) a rescan shows it from the archive.
     with FakeCanvas() as fc:
         server, client = _past_term_canvas(fc, user)
-        _post(server, client, "setup/save", {"scope": "all", "past_terms": "on"})
+        _post(server, client, "setup/save", {"scope": "everything"})
         _post(server, client, "sync", {"then": "first-sync"})
         assert server.sync_job.wait(WAIT)
         assert (user.storage_path / "FAKE-202" / "files").is_dir()

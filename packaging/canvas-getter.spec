@@ -21,32 +21,54 @@ EXCLUDES = [
 ]
 SEMANTIC = ["fastembed", "onnxruntime", "tokenizers", "huggingface_hub", "py_rust_stemmers"]
 
-a = Analysis(  # noqa: F821
-    [str(ROOT / "packaging" / "canvas_getter_launch.py")],
-    pathex=[str(ROOT / "code" / "backend" / "src")],
-    # the page's templates, stylesheet and scripts; fastembed's own data and package metadata
-    datas=collect_data_files("canvas_getter.web") + collect_data_files("fastembed")
-    + [m for name in SEMANTIC for m in copy_metadata(name)],
-    # fastembed is imported only inside functions (semantic.py), so name it and its parts here
-    hiddenimports=collect_submodules("canvas_getter")
-    + collect_submodules("fastembed") + ["onnxruntime", "tokenizers", "py_rust_stemmers"],
-    excludes=EXCLUDES,
-    noarchive=False,
-)
-pyz = PYZ(a.pure)  # noqa: F821
-exe = EXE(  # noqa: F821
-    pyz, a.scripts, [],
-    exclude_binaries=True,
-    name="CanvasGetter",
-    console=not WINDOWED,
-    icon=str(ROOT / "packaging" / ("canvas-getter.ico" if sys.platform == "win32" else "canvas-getter.png"))
-    if sys.platform != "darwin" else None,
-)
-coll = COLLECT(exe, a.binaries, a.datas, name="CanvasGetter")  # noqa: F821
+# The MCP connector's own needs (ai_connector.serve imports these inside the function). Not
+# collect_submodules("mcp"): that pulls in mcp.cli, which needs packages the app does not use.
+CONNECTOR = ["mcp.server", "mcp.server.stdio", "mcp.types", "mcp_types", "anyio._backends._asyncio",
+             "jsonschema"]
+CONNECTOR_METADATA = ["mcp", "mcp-types"]
+
+
+def analysis(script):
+    return Analysis(  # noqa: F821
+        [str(ROOT / "packaging" / script)],
+        pathex=[str(ROOT / "code" / "backend" / "src")],
+        # the page's templates, stylesheet and scripts; fastembed's own data and package metadata
+        datas=collect_data_files("canvas_getter.web") + collect_data_files("fastembed")
+        + [m for name in SEMANTIC + CONNECTOR_METADATA for m in copy_metadata(name)],
+        # fastembed is imported only inside functions (semantic.py), so name it and its parts here
+        hiddenimports=collect_submodules("canvas_getter") + CONNECTOR
+        + collect_submodules("fastembed") + ["onnxruntime", "tokenizers", "py_rust_stemmers"],
+        excludes=EXCLUDES,
+        noarchive=False,
+    )
+
+
+def program(a, name, console):
+    return EXE(  # noqa: F821
+        PYZ(a.pure), a.scripts, [],  # noqa: F821
+        exclude_binaries=True,
+        name=name,
+        console=console,
+        icon=str(ROOT / "packaging" / ("canvas-getter.ico" if sys.platform == "win32" else "canvas-getter.png"))
+        if sys.platform != "darwin" else None,
+    )
+
+
+a = analysis("canvas_getter_launch.py")
+connector = analysis("canvas_getter_mcp_launch.py")
+exe = program(a, name="CanvasGetter", console=not WINDOWED)
+# console on every system: an AI app talks to it over stdin and stdout
+mcp_exe = program(connector, name="canvas-getter-mcp", console=True)
+# one folder, the libraries shared. The app goes last: COLLECT (and so the Mac .app) takes its
+# console setting from the last program.
+coll = COLLECT(mcp_exe, connector.binaries, connector.datas,  # noqa: F821
+               exe, a.binaries, a.datas, name="CanvasGetter")
 if sys.platform == "darwin":
     app = BUNDLE(  # noqa: F821
         coll, name="CanvasGetter.app", bundle_identifier="edu.wsu.cpts322.canvas-getter",
         # the file is CanvasGetter.app; these are the name macOS shows people
         info_plist={"CFBundleName": "Canvas Getter", "CFBundleDisplayName": "Canvas Getter",
-                    "CFBundleShortVersionString": "0.1.0", "LSUIElement": False},
+                    "CFBundleShortVersionString": "0.1.0", "LSUIElement": False,
+                    # the connector is a console program; the app must still show in the Dock
+                    "LSBackgroundOnly": False, "CFBundleExecutable": "CanvasGetter"},
     )
