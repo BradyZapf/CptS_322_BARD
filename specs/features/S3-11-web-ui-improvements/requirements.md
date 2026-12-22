@@ -94,6 +94,12 @@ what the archive already holds; the sync is not changed (see "Known limits").
   contrast of at least 4.5:1 in both colour schemes, and a label on every form control. Checked
   by hand with a keyboard-only pass (Tab through every page).
 
+## Send feedback
+
+- Every page ends with a **Send feedback** link that opens an email to the address in `names.py`,
+  with the version and the system filled in and nothing from the archive. The address is also
+  shown as text, for a computer with no mail program set up. Canvas Getter sends nothing itself.
+
 ## Known limits (page only, by decision)
 
 The sync does not save these, and this story does not change the sync:

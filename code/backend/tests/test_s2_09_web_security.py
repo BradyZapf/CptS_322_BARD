@@ -23,13 +23,14 @@ All tests use Flask's test client; no real network or browser is needed.
 
 from __future__ import annotations
 
+import html
 from pathlib import Path
 
 import pytest
 
 from canvas_getter.models import Page
 from canvas_getter.search_index import SearchIndex
-from canvas_getter.web.server import WebServer
+from canvas_getter.web.server import WebServer, _feedback_link
 
 # ---------------------------------------------------------------------------
 # Shared helpers
@@ -266,7 +267,8 @@ def test_request_with_correct_secret_is_accepted(tmp_path: Path) -> None:
 
 
 def test_secret_is_present_in_every_page_link(tmp_path: Path) -> None:
-    """All href values on the course list page contain the secret."""
+    """All href values on the course list page contain the secret, except the one "Send feedback"
+    email link, which leaves the page and so must never carry it."""
     server, client = _make_server(tmp_path)
     (server.storage_path / "CSCI-101").mkdir()
     resp = client.get(f"/{server.secret}/")
@@ -274,6 +276,9 @@ def test_secret_is_present_in_every_page_link(tmp_path: Path) -> None:
     # Every href that isn't an anchor (#) must contain the secret.
     import re
     hrefs = re.findall(r'href="([^"#][^"]*)"', body)
+    feedback = html.escape(_feedback_link())
+    assert hrefs.count(feedback) == 1 and server.secret not in feedback
+    hrefs.remove(feedback)
     for href in hrefs:
         assert server.secret in href, (
             f"Link {href!r} does not contain the per-session secret"

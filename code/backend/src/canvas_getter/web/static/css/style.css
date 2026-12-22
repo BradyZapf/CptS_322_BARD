@@ -269,3 +269,6 @@ button.danger { background: var(--warn-text); color: var(--bg); border-color: va
 .connected-box { margin-bottom: 1rem; }
 .folder-path { word-break: break-all; }
 .wizard-next button { margin-left: .5rem; }
+
+/* Send feedback, at the bottom of every page */
+.site-footer { max-width: 64rem; margin: 0 auto; padding: 1rem var(--space); border-top: 1px solid var(--border); color: var(--muted); }

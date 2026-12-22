@@ -5,6 +5,7 @@ tests/test_s3_09_rename.py, so a name that changes here points at every file tha
 APP_NAME = "Canvas Getter"  # what people read
 SLUG = "canvas-getter"  # the command, the icons and the AI connector's id
 PROGRAM = "CanvasGetter"  # the installed program and the downloads: no spaces
+FEEDBACK_EMAIL = "ryan.brenner@wsu.edu"  # who gets "Send feedback" emails
 ARCHIVE_FOLDER = APP_NAME  # in the home folder, unless CANVAS_GETTER_HOME says otherwise
 CONFIG_FOLDER = f".{SLUG}"
 APP_FOLDER = f"{SLUG}-app"  # where the Linux installer puts the program

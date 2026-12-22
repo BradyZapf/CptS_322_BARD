@@ -215,6 +215,15 @@ for every feature are in `specs/` and `docs/`.
 
 ---
 
+## Feedback
+
+Found a problem or have an idea? Click **Send feedback** at the bottom of any page, or email
+ryan.brenner@wsu.edu or any of the
+[contributors](https://github.com/BradyZapf/CptS_322_BARD/graphs/contributors). Please leave out
+grades, coursework and your Canvas access key.
+
+---
+
 ## For developers
 
 The command line still does everything the page does (`python -m canvas_getter --help`). To work on
