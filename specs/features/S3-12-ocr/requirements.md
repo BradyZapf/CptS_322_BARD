@@ -25,7 +25,7 @@ index, which S3-07 export, S3-08 MCP and S3-13 semantic search read like any oth
 
 ## Rules (from the mission)
 
-- OCR runs on the user's computer only. No cloud OCR service, nothing leaves the computer
+- OCR runs on the user's computer only. No cloud OCR service: BARD sends nothing anywhere
   (rule 2), and no network call during a sync or a search (rule 6, NFR-02).
 - OCR reads text that is already on the page. It writes nothing of its own, so it fits rule 4
   ("BARD does not answer questions or write text"). The model can misread a word as another

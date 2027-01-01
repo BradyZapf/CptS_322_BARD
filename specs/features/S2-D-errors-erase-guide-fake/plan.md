@@ -22,6 +22,22 @@ One section per item. Each engineer adds the section for their own item in that 
 
 This covers all of [#14](https://github.com/BradyZapf/CptS_322_BARD/issues/14), including its "smaller" items (the link message and the exit code).
 
+## S2-15 Guide file for the user's AI tool
+
+**Files**
+
+- `code/backend/src/bard/ai_guide.py` (new): `guide_text()` and `write_guide()`, plus `PRODUCT_NAME` and the command names as constants, `STATUS_MEANINGS` (one line per `FileStatus`) and `CONNECTOR_TOOLS`. A helper like `coverage_report.py`, so it is not in the class diagram.
+- `code/backend/src/bard/sync.py`: one call to `write_guide()` at the end of `_sync_courses`, after the meaning index. Not on the early returns (rejected token, no course list), so a rejected token still saves nothing. The sequence diagram gets a `writeGuide()` step at the end (the PNG is not updated in this PR).
+- `code/backend/src/bard/ai_connector.py`: docstring only (the guide exists now).
+- `code/backend/tests/test_s2_d_guide_file.py` (new): the tests, using `FakeCanvas` through the real `CanvasConnection`.
+- `docs/TraceabilityMatrix.md`: a row for the new test file.
+
+**How it works**
+
+- The text is fixed: built only from the constants, never from course names or coursework, so it holds no token and no coursework by construction, and the test checks both against fake data.
+- `write_guide()` compares with the file on disk and writes only if it differs, through a temp file and `os.replace`, so a failed write keeps the old guide. The sync catches `OSError` from it, says so in the progress, and keeps the report.
+- The guide sits at the archive root, which every reader of the archive skips (they read course folders only), so it never shows up as a course, a search hit or an export.
+
 ## S2-16 A test harness: one fake Canvas for every test
 
 **Files**

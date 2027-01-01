@@ -13,8 +13,8 @@ coursework or my Canvas token.
 `~/BARD` (the archive) and `~/.bard` (the config folder holding the token) were created with
 `mkdir(parents=True, exist_ok=True)`, which uses the process umask. On a typical umask (022)
 that leaves them `0755`: group and other can list and read them. mission.md rule 5 requires the
-token to live in a file only the user can read, and NFR-01 keeps all coursework on the user's
-own machine; a world-readable parent folder undercuts both.
+token to live in a file only the user can read, and NFR-01 means BARD hands coursework to no one but
+the user; a world-readable parent folder undercuts both.
 
 ## Acceptance criteria
 

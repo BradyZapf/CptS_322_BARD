@@ -81,7 +81,7 @@ inside `index.db`, hybrid search behind the existing `SearchIndex.search()`, and
   snippet is the real passage text, shortened at a word. Nothing is generated (rule 4)
 - `Passage.match` says how a result matched: `exact words`, `similar meaning`, or
   `exact words + meaning`
-- The query is embedded on the user's computer. Nothing is sent anywhere
+- The query is embedded on the user's computer. BARD sends it nowhere
 - With no model or no vector index, hybrid search falls back to keyword search, and
   `SearchIndex.meaning_off_reason()` gives the one-line reason the CLI and web page show
 - Odd queries (empty, a lone quote, `AND`, SQL-injection text) behave as S2-08 and S2-09
@@ -114,6 +114,6 @@ inside `index.db`, hybrid search behind the existing `SearchIndex.search()`, and
 ## Rules (from the mission)
 
 - No AI generation: search returns real passages only (rule 4)
-- Nothing leaves the computer; no network call during a sync or a search (rules 2 and 6)
+- BARD sends nothing anywhere; no network call during a sync or a search, except the sync's own calls to Canvas (rules 2 and 6)
 - Tests use a hand-written fake embedder; no test downloads a model unless it is marked
   `real_model` (rule 7, and fast CI)

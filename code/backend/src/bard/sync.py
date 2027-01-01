@@ -18,6 +18,7 @@ from concurrent.futures import Future, ThreadPoolExecutor
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
+from .ai_guide import GUIDE_NAME, write_guide
 from .canvas_connection import (
     LOCKED_REASON,
     CanvasConnection,
@@ -318,6 +319,13 @@ class SyncCoursework:
 
         # S3-13c updateVectors(): embed what is new or changed, so search by meaning finds it
         self._update_meaning_index(report)
+
+        # S2-15 writeGuide(): README-for-AI.md at the archive root, for the user's own AI tool.
+        # Rewritten only when its text changed. A failure here never undoes the sync.
+        try:
+            write_guide(self.archive)
+        except OSError as e:
+            self.progress.message(f"Could not write {GUIDE_NAME}: {e}. Your coursework is saved.")
 
         # 1.1.4 summarize() happens in the UI, which calls report.summarize()
         return report

@@ -1,8 +1,10 @@
 # BARD — your Canvas coursework, on your computer
 
 BARD downloads a student's Canvas coursework to their own computer so they can search it,
-see what is due, and point their own AI tool at it. Everything stays on the user's machine,
-and BARD only reads from Canvas; it never writes to it.
+see what is due, and point their own AI tool at it. The app itself only sends network requests
+to the student's own Canvas (plus model downloads the student or setup asks for); anything the
+student lets an AI tool read is sent to that AI's provider, which is their choice. BARD only
+reads from Canvas; it never writes to it.
 
 New here? See [GETTING_STARTED.md](GETTING_STARTED.md).
 
@@ -21,8 +23,7 @@ New here? See [GETTING_STARTED.md](GETTING_STARTED.md).
 
 Canvas holds a lot (assignments, due dates, announcements, files) but makes it hard to act on
 quickly. Students juggling several courses lose track of what is due or where a file is. BARD
-pulls it all local, makes it searchable, and lets an AI tool work from it, without any of it
-leaving the student's machine.
+pulls it all local, makes it searchable, and lets the student's own AI tool work from it.
 
 ## How it works
 
@@ -36,17 +37,6 @@ server both read that archive. See
 - **Any student:** download your coursework and search it locally.
 - **With a browser AI:** export a course and paste it in.
 - **With an AI app or agent:** point it at the MCP server to search and read your coursework.
-
-## Demo
-
-A guided, press-Enter walkthrough runs the whole flow on made-up data (no real token, no
-network): connect, set up courses, sync with live progress, browse, search by meaning, and the
-MCP server answering a tool call.
-
-```bash
-# from a clone with the dev + ocr extras installed (see Setup)
-python demo/demo.sh          # or: see demo/README.md
-```
 
 ## Setup
 

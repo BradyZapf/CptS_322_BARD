@@ -16,8 +16,8 @@ Design
 - ``serve()`` wires the tools to an MCP ``Server`` over stdio. The ``mcp`` import is lazy, so
   importing this module (and running the whole test suite) does not require the SDK.
 
-The connector works without the #45 guide file and will use it once #45 lands; it does not wait
-on #45.
+The guide file README-for-AI.md (S2-15, #45, ``bard.ai_guide``) at the archive root explains
+how to set this connector up and names its tools.
 """
 
 from __future__ import annotations
