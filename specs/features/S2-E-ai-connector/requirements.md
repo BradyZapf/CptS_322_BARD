@@ -17,8 +17,9 @@ pipe (stdin/stdout). No network port is opened, so there is no token on this pat
 about the web page only). Every tool reads what is already in the archive folder; none writes
 anything, and none talks to Canvas.
 
-Built on the official MCP Python SDK (the `mcp` package). The new dependency is approved with
-this pull request (tech-stack.md lists it already). The connector works without the #45 guide
+Built on the official MCP Python SDK (the `mcp` package), version 2.x (`mcp>=2,<3`; 2.0 is the
+first release with the constructor handlers `serve()` uses, issue #129). The new dependency is
+approved with this pull request (tech-stack.md lists it already). The connector works without the #45 guide
 file and uses it once #45 lands; it does not wait on #45.
 
 ## The nine tools (all read-only)
@@ -59,6 +60,12 @@ file and uses it once #45 lands; it does not wait on #45.
 - The tool methods are plain Python, tested without the MCP SDK installed. `serve()` wires them
   to an `mcp.server.Server` over stdio; importing `mcp` is lazy so the rest of BARD and the
   tests do not need it.
+- The server is tested end to end (issue #129): a test starts the real server as a subprocess
+  over stdio, the way an AI app starts it, against a hand-written archive, completes the MCP
+  `initialize` handshake, sees all nine tools in `tools/list`, and gets real archive data back
+  from a `tools/call`. Refusals, an unknown tool and bad arguments come back as readable
+  results and the server keeps serving. If `serve()` breaks (for example an SDK upgrade
+  changes its API) the server dies or never answers, and the test fails.
 
 ## Honest reporting (mission rule 8)
 
