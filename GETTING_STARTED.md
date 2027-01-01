@@ -32,9 +32,15 @@ Optional: OCR for scanned PDFs and images (S3-12), with the Xiaomi-OCR-0 model o
 2. `pip install -e ".[dev,ocr]"` (Python 3.11 to 3.13).
 3. `bard ocr download` once: it downloads the model (about 1.7 GB, into
    `~/.cache/huggingface`) and reads a test image to prove it works. A sync never downloads.
+4. `bard ocr on`: OCR on sync is off until you turn it on; installing it never turns it on.
+   Not recommended on laptops: it is slow and keeps the CPU busy. To change it
+   for one sync only: `bard sync --ocr` or `bard sync --no-ocr`. `bard ocr status` says which.
+   The web page's Sync button follows the saved setting. A sync after turning it on reads the
+   scans skipped while it was off, without downloading them again.
 
 Reading a scan takes about 20 to 45 seconds a page and about 4.5 GB of memory. Without OCR, BARD
-works as before: scans are reported as unreadable with how to turn OCR on, and the tests that
+works as before: scans are reported as unreadable with how to turn OCR on (or, with OCR off,
+that it is turned off and `bard ocr on` turns it on). Nothing installs OCR for you. The tests that
 need the real model skip with the reason "real OCR model: not installed on this computer" (CI
 always runs them).
 

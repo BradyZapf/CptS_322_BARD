@@ -60,6 +60,11 @@ OCR_PROMPT = (
 
 OCR_HINT = 'OCR is not installed, see `pip install ".[ocr]"`, then `bard ocr download`'
 MODEL_HINT = "the OCR model is not downloaded yet, run `bard ocr download` once"
+# #130: OCR is off unless the user turns it on (installing it never does), so a sync without it
+# says how, and that it is not recommended on a laptop.
+LAPTOP_WARNING = "not recommended on laptops: it is slow and keeps the CPU busy"
+OCR_OFF_HINT = ("OCR is turned off, turn it on with `bard ocr on` (or `bard sync --ocr` for one "
+                f"sync); {LAPTOP_WARNING}")
 
 _WORD = re.compile(r"[^\W\d_]{2,}|\d+")  # runs of 2+ letters, or runs of digits
 _OTSL_CELL = re.compile(r"<(?:fcel|ecel|lcel|ucel|xcel|ched|rhed|srow)>")

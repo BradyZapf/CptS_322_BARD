@@ -1,0 +1,59 @@
+{% extends "base.html" %}
+{# #132 (S3-10 slice b): connect to Canvas from the page. The token goes only in the POST body:
+   it is never put back in this form, an address or a message. connect.js only points the
+   "Get my token" link at the address typed above it. #}
+{% block content %}
+<h1>Connect to Canvas</h1>
+{% if note %}<p class="notice" role="status">{{ note }}</p>{% endif %}
+{% if problem %}<div class="status-reason" role="alert">{% for line in problem %}<p>{{ line }}</p>{% endfor %}</div>{% endif %}
+{% if result_lines %}<div class="{{ 'notice' if result_worked else 'status-reason' }}" role="status">{% for line in result_lines %}<p>{{ line }}</p>{% endfor %}</div>{% endif %}
+
+{% if account %}
+<p class="connected" id="connected-as">Connected to <strong>{{ account[0] }}</strong>{% if account[1] %} as <strong>{{ account[1] }}</strong>{% endif %}.</p>
+{% else %}
+<p>BARD needs your school's Canvas address and an access token, a long code Canvas makes for
+you. BARD keeps the token on this computer only, readable by you alone, and uses it only to
+<strong>read</strong> your courses. It never changes anything in Canvas.</p>
+{% endif %}
+
+<form id="connect-form" class="connect-form" method="post" action="{{ base }}/connect"
+      data-token-page="{{ token_page }}">
+  <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+  {% if account %}<h2>Use a different token</h2>{% endif %}
+  <p><label for="canvas-url">Your school's Canvas address</label><br>
+    <input id="canvas-url" name="url" type="text" inputmode="url" autocomplete="url" required
+           placeholder="https://wsu.instructure.com" value="{{ url }}" size="40"></p>
+
+  <ol class="token-steps">
+    <li><a id="token-link" href="{% if url %}{{ url }}{{ token_page }}{% else %}#canvas-url{% endif %}" target="_blank" rel="noopener noreferrer">Get my token</a>
+      (opens your Canvas settings in a new tab; sign in if Canvas asks).</li>
+    <li>Scroll to <strong>Approved Integrations</strong> and press <strong>+ New Access Token</strong>.
+      For Purpose, type <em>BARD</em>; leave the date empty. Press <strong>Generate Token</strong>.</li>
+    <li>Copy the long token Canvas shows (it shows it only once) and paste it below.</li>
+  </ol>
+
+  <p><label for="canvas-token">Access token</label><br>
+    <input id="canvas-token" name="token" type="password" autocomplete="off" required size="40"
+           spellcheck="false"></p>
+  <button type="submit">{% if account %}Check and save the new token{% else %}Check and connect{% endif %}</button>
+  {% if account %}<p class="muted">If Canvas does not accept the new token, your old one stays saved.</p>{% endif %}
+</form>
+
+{% if account %}
+<section class="setup-section" aria-labelledby="disconnect-h">
+  <h2 id="disconnect-h">Disconnect</h2>
+  <p class="muted">Removes the saved token from this computer. Your downloaded coursework stays.</p>
+  <form method="post" action="{{ base }}/disconnect">
+    <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+    <button type="submit" class="secondary">Disconnect</button>
+  </form>
+</section>
+{% endif %}
+
+<section class="setup-section" aria-labelledby="erase-link-h">
+  <h2 id="erase-link-h">Erase everything</h2>
+  <p class="muted">Deletes all coursework BARD downloaded and the saved token.
+  <a href="{{ base }}/setup/erase">Erase everything&#8230;</a></p>
+</section>
+<script src="{{ url_for('static', filename='js/connect.js') }}"></script>
+{% endblock %}

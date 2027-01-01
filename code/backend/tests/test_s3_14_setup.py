@@ -74,17 +74,18 @@ def test_setup_groups_courses_by_term_and_saves_selected_choices(tmp_path, monke
     assert saved == [setup.SyncChoices(courses=[1], parts={"files", "pages"})]
 
 
-def test_measure_rate_downloads_the_smallest_in_scope_file_only(monkeypatch):
-    # The probe downloads one file, the smallest the choices would sync, and times it.
+def test_measure_rate_downloads_one_in_scope_file_the_largest_under_the_cap(monkeypatch):
+    # #125: the probe downloads one file, the largest the choices would sync up to the cap, so
+    # it times the transfer and not only the round trip, and works out bytes per second.
     conn = SetupConnection()
-    ticks = iter([0.0, 0.5])  # 100 bytes in 0.5 s -> 200 bytes/s
+    ticks = iter([0.0, 0.5])  # 900 bytes in 0.5 s -> 1800 bytes/s
     monkeypatch.setattr(setup, "_clock", lambda: next(ticks))
     choices = setup.SyncChoices(courses=[1], parts={"files"})
 
     rate = setup.measure_rate(conn, [conn.courses[0]], choices)
 
-    assert conn.fetched == [10]  # only the smallest (size 100), never the 900-byte file
-    assert rate == pytest.approx(200.0)
+    assert conn.fetched == [11]  # only the 900-byte file, never also the 100-byte one
+    assert rate == pytest.approx(1800.0)
 
 
 def test_measure_rate_skips_a_course_the_user_did_not_choose():
@@ -131,7 +132,7 @@ def test_cli_setup_probe_downloads_one_file_when_accepted(tmp_path, monkeypatch,
 
     assert cli.setup_choices(user) == 0
 
-    assert conn.fetched == [10]  # exactly one file, the smallest in scope
+    assert conn.fetched == [11]  # exactly one file, the largest in scope under the cap (#125)
     output = capsys.readouterr().out
     assert "(measured)" in output
     assert saved == [setup.SyncChoices(courses=None, parts=set(setup.SYNC_PARTS))]
@@ -166,6 +167,22 @@ def test_estimate_all_scans_every_course_and_reports_progress():
     assert conn.item_calls == [(1, None), (2, None)]
 
 
+def test_setup_keeps_the_saved_ocr_setting(tmp_path, monkeypatch):
+    # #130: running setup again must not turn OCR back off.
+    conn = SetupConnection()
+    user = User(tmp_path / "archive", tmp_path / "config.json")
+    saved = []
+    answers = iter(["1", "files", "n"])
+    monkeypatch.setattr(user, "load_connection", lambda: conn)
+    monkeypatch.setattr(user, "load_choices", lambda: setup.SyncChoices(ocr=True))
+    monkeypatch.setattr(user, "save_choices", saved.append)
+    monkeypatch.setattr("builtins.input", lambda _: next(answers))
+
+    assert cli.setup_choices(user) == 0
+
+    assert saved == [setup.SyncChoices(courses=[1], parts={"files"}, ocr=True)]
+
+
 def test_choices_round_trip_without_changing_the_saved_token(tmp_path):
     user = User(tmp_path / "archive", tmp_path / "config.json")
     user.config_file.write_text(json.dumps({"url": "https://canvas.example", "token": TOKEN}))
@@ -176,7 +193,7 @@ def test_choices_round_trip_without_changing_the_saved_token(tmp_path):
     saved = json.loads(user.config_file.read_text())
     assert saved["token"] == TOKEN
     assert saved["choices"] == {
-        "courses": [1], "parts": ["files", "pages"], "schedule": "weekly",
+        "courses": [1], "parts": ["files", "pages"], "schedule": "weekly", "ocr": False,
     }
     assert user.load_choices() == choices
 
@@ -810,7 +827,7 @@ def test_setup_scans_each_course_exactly_once_across_setup_and_report(tmp_path, 
 
     # Each course's file list is fetched once, not two or three times.
     assert conn.item_calls == [(1, None), (2, None)]
-    assert conn.fetched == [10]  # the probe still downloads exactly one in-scope file
+    assert conn.fetched == [11]  # the probe still downloads exactly one in-scope file
     assert "(measured)" in capsys.readouterr().out
 
 
@@ -825,4 +842,95 @@ def test_retime_recomputes_durations_from_a_cached_estimate_without_rescanning()
 
     assert conn.item_calls == []  # no rescan
     assert measured[0].rate_measured is True
-    assert measured[0].estimated_seconds == estimates[0].total_bytes / 500.0
+    assert measured[0].estimated_seconds == pytest.approx(
+        2 * setup.REQUEST_SECONDS / setup.PARALLEL_DOWNLOADS + estimates[0].total_bytes / 500.0)
+
+
+# ------------------------------------------------------------------ #125 estimate and input fixes
+
+
+def _file(i: int, size: int):
+    from bard.models import CourseFile
+    return CourseFile(i, f"f{i}.pdf", "C", file_name=f"f{i}.pdf", size=size)
+
+
+def test_the_probe_file_is_the_largest_up_to_the_cap_or_else_the_smallest():
+    cap = setup.PROBE_MAX_BYTES
+    assert setup.probe_file([_file(1, 10), _file(2, cap), _file(3, cap + 1)]).item_id == 2
+    assert setup.probe_file([_file(1, cap + 5), _file(2, cap + 1)]).item_id == 2  # all too big
+    assert setup.probe_file([_file(1, 0)]) is None  # no known size: nothing to time
+    assert setup.probe_file([]) is None
+
+
+def test_the_probe_from_a_cached_scan_uses_the_same_rule(monkeypatch):
+    conn = SetupConnection()
+    _, files = setup.scan_courses(conn, conn.courses)
+    monkeypatch.setattr(setup, "_clock", iter([0.0, 1.0]).__next__)
+    rate = setup.measure_rate_from(conn, files, setup.SyncChoices(courses=None, parts={"files"}))
+    assert conn.fetched == [11] and rate == pytest.approx(900.0)
+
+
+def test_the_estimate_counts_a_round_trip_per_file_as_well_as_the_bytes():
+    seconds = setup.duration(8, 4_000_000, rate=1_000_000)
+    assert seconds == pytest.approx(8 * setup.REQUEST_SECONDS / setup.PARALLEL_DOWNLOADS + 4.0)
+    assert setup.duration(0, 0, rate=1_000_000) is None
+    conn = SetupConnection()
+    one = setup.estimate(conn, conn.courses[0], rate=1000.0)
+    assert one.estimated_seconds == pytest.approx(2 * 0.5 / 4 + 1.0)
+
+
+def test_the_parallel_downloads_match_what_sync_really_uses():
+    from bard import sync
+    assert setup.PARALLEL_DOWNLOADS == sync.DEFAULT_MAX_WORKERS
+
+
+def test_the_real_run_from_125_is_estimated_in_minutes_not_thousands_of_hours():
+    # 1,848 files, about 2.1 GB, probed at 5 MB/s: minutes, where the old probe said 17,800 h.
+    seconds = setup.duration(1848, 2_114_638_028, rate=5_000_000)
+    assert 5 * 60 < seconds < 20 * 60
+
+
+def _setup_run(tmp_path, monkeypatch, answers: list[str]):
+    conn = SetupConnection()
+    user = User(tmp_path / "archive", tmp_path / "config.json")
+    saved = []
+    replies = iter(answers)
+    monkeypatch.setattr(user, "load_connection", lambda: conn)
+    monkeypatch.setattr(user, "save_choices", saved.append)
+    monkeypatch.setattr("builtins.input", lambda _: next(replies))
+    return conn, user, saved
+
+
+def test_setup_lists_only_the_chosen_courses_in_the_estimate(tmp_path, monkeypatch, capsys):
+    # Courses 1 and 3 both have files; only 3 is chosen, so only 3 gets a time line, under the
+    # number the course list showed.
+    conn, user, _ = _setup_run(tmp_path, monkeypatch, ["3", "all", "n"])
+    conn.courses.append(conn.courses[0].__class__(3, "Third", "THIRD", "2026 Fall"))
+    assert cli.setup_choices(user) == 0
+    times = [line for line in capsys.readouterr().out.splitlines() if "(rough)" in line]
+    assert len(times) == 1 and times[0].startswith("3. THIRD:")
+
+
+@pytest.mark.parametrize("answer", ["1 3", "1,3", "1, 3", " 3  1 ", "1,,3"])
+def test_course_numbers_can_be_separated_by_commas_or_spaces(tmp_path, monkeypatch, answer):
+    conn, user, saved = _setup_run(tmp_path, monkeypatch, [answer, "all", "n"])
+    conn.courses.append(conn.courses[0].__class__(3, "Third", "THIRD", "2026 Fall"))
+    assert cli.setup_choices(user) == 0
+    assert saved[0].courses == [1, 3]
+
+
+@pytest.mark.parametrize("bad, why", [("1 x", "separated by commas or spaces"),
+                                      ("7", "There is no course 7"), ("0 1", "There is no course 0")])
+def test_setup_asks_again_after_a_bad_answer_instead_of_quitting(tmp_path, monkeypatch, capsys, bad, why):
+    conn, user, saved = _setup_run(tmp_path, monkeypatch, [bad, "1", "files pages", "n"])
+    assert cli.setup_choices(user) == 0
+    assert why in capsys.readouterr().out
+    assert saved == [setup.SyncChoices(courses=[1], parts={"files", "pages"})]
+    assert conn.item_calls == [(1, None), (2, None)]  # the scan ran once
+
+
+def test_an_unknown_part_asks_again(tmp_path, monkeypatch, capsys):
+    conn, user, saved = _setup_run(tmp_path, monkeypatch, ["all", "files, homework", "files", "n"])
+    assert cli.setup_choices(user) == 0
+    assert "Unknown parts: homework. Try again." in capsys.readouterr().out
+    assert saved[0].parts == {"files"}

@@ -337,3 +337,106 @@ def test_a_saved_token_rejected_while_downloading_a_file_stops_the_sync_plainly(
 
     assert_rejected_message(capsys.readouterr().out, TOKEN)
     assert list((user.storage_path / "FAKE-101" / "pages").glob("Welcome*.md"))
+
+
+# ---------------------------------------------------------------- #17 connect error handling
+
+
+def first_connect(tmp_path, monkeypatch, url=URL, token=TOKEN) -> User:
+    user = User(tmp_path / "BARD", tmp_path / "cfg" / "config.json")
+    monkeypatch.setattr(cli, "User", lambda: user)
+    typed(monkeypatch, url, token)
+    return user
+
+
+def test_a_rejected_token_prints_the_rejection_and_saves_nothing(tmp_path, monkeypatch, capsys):
+    user = first_connect(tmp_path, monkeypatch, token="wrong-token")
+    with FakeCanvas():
+        assert cli.main(["connect"]) == 1
+    out = capsys.readouterr().out
+    assert "Canvas rejected that token." in out
+    assert "wrong-token" not in out
+    assert not user.config_file.exists()
+
+
+@responses.activate
+def test_a_timeout_says_canvas_could_not_be_reached_and_saves_nothing(tmp_path, monkeypatch, capsys):
+    import requests
+    responses.add(responses.GET, f"{URL}/api/v1/users/self", body=requests.Timeout("timed out"))
+    user = first_connect(tmp_path, monkeypatch)
+    assert cli.main(["connect"]) == 1
+    out = capsys.readouterr().out
+    assert f"Could not reach Canvas at {URL}" in out and "rejected" not in out
+    assert TOKEN not in out
+    assert not user.config_file.exists()
+
+
+@pytest.mark.parametrize("status", [403, 500])
+def test_a_403_or_500_does_not_crash_and_saves_nothing(tmp_path, monkeypatch, capsys, status):
+    user = first_connect(tmp_path, monkeypatch)
+    with FakeCanvas() as fc:
+        fc.fail(status)
+        assert cli.main(["connect"]) == 1
+    out = capsys.readouterr().out
+    assert "did not answer like Canvas does" in out and "rejected" not in out
+    assert "Traceback" not in out and TOKEN not in out
+    assert not user.config_file.exists()
+
+
+@pytest.mark.parametrize("typed_url, saved", [
+    ("canvas.example.edu", URL),
+    (f"{URL}/", URL),
+    (f"  {URL}/courses/1001/assignments ", URL),
+])
+def test_the_address_is_cut_down_to_the_canvas_site(tmp_path, monkeypatch, typed_url, saved):
+    user = first_connect(tmp_path, monkeypatch, url=typed_url)
+    with FakeCanvas():
+        assert cli.main(["connect"]) == 0
+    assert json.loads(user.config_file.read_text())["url"] == saved
+
+
+@pytest.mark.parametrize("typed_url", ["", "javascript:alert(1)", "http://canvas.example.edu",
+                                       "ftp://canvas.example.edu", "not a url"])
+def test_an_address_that_is_not_a_canvas_site_is_refused_before_asking_canvas(tmp_path, monkeypatch,
+                                                                               capsys, typed_url):
+    user = first_connect(tmp_path, monkeypatch, url=typed_url)
+    with FakeCanvas() as fc:
+        assert cli.main(["connect"]) == 1
+    assert fc.requests == []
+    assert "is not a web address" in capsys.readouterr().out
+    assert not user.config_file.exists()
+
+
+def test_an_empty_token_is_refused_before_asking_canvas(tmp_path, monkeypatch, capsys):
+    user = first_connect(tmp_path, monkeypatch, token="   ")
+    with FakeCanvas() as fc:
+        assert cli.main(["connect"]) == 1
+    assert fc.requests == []
+    assert "Paste your access token first." in capsys.readouterr().out
+    assert not user.config_file.exists()
+
+
+def test_connecting_saves_who_the_token_belongs_to_but_never_shows_the_token(tmp_path, monkeypatch):
+    user = first_connect(tmp_path, monkeypatch)
+    with FakeCanvas():
+        assert cli.main(["connect"]) == 0
+    assert user.connected_as() == (URL, "Pat Student")
+    assert TOKEN not in repr(user.connected_as())
+
+
+def test_replacing_the_token_keeps_the_saved_sync_choices(tmp_path, monkeypatch):
+    from bard.setup import SyncChoices
+    user = saved_user(tmp_path, monkeypatch)
+    user.save_choices(SyncChoices(courses=[1001], parts={"files"}, schedule="daily", ocr=True))
+    with FakeCanvas(token=NEW_TOKEN):
+        assert user.connect_canvas(URL, NEW_TOKEN)
+    choices = user.load_choices()
+    assert (choices.courses, choices.parts, choices.schedule, choices.ocr) == ([1001], {"files"}, "daily", True)
+
+
+def test_not_connected_has_no_account_to_show(tmp_path):
+    user = User(tmp_path / "BARD", tmp_path / "cfg" / "config.json")
+    assert user.connected_as() is None
+    user.config_file.parent.mkdir()
+    user.config_file.write_text("{damaged")
+    assert user.connected_as() is None

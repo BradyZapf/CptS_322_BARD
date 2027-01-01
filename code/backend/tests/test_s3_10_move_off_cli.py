@@ -15,12 +15,12 @@ from pathlib import Path
 
 import pytest
 from bard_web import __main__ as web_main
-from bard_web import sync_job
+from bard_web import setup_job, sync_job
 from bard_web.server import WebServer
 from bard_web.sync_job import SyncJob
 
 from bard import schedule
-from bard.cli import SAVED_TOKEN_REJECTED, SyncOutcome
+from bard.cli import SyncOutcome
 from bard.user import User
 from fakes import TOKEN, URL, FakeCanvas
 
@@ -177,7 +177,9 @@ def test_a_rejected_token_says_how_to_replace_it_and_never_shows_it(user):
         assert server.sync_job.wait(WAIT)
     snapshot = _status(server, client)
     assert snapshot["state"] == "failed"
-    assert snapshot["message"].startswith(SAVED_TOKEN_REJECTED)
+    # #132: the page's own fix (the Connect page), not the CLI command
+    assert snapshot["message"].startswith(setup_job.TOKEN_REJECTED)
+    assert "bard connect" not in snapshot["message"]
     page = client.get(f"/{server.secret}/sync")
     assert bad not in json.dumps(snapshot) and bad.encode() not in page.data
 

@@ -23,6 +23,8 @@ From 2026-12-06, after the round-2 bake-off (most scans students need read are h
    Accurate over fast: about 20 to 45 s a page on a laptop CPU.
 6. **Dependencies (approved):** the `[ocr]` extra becomes `torch`, `torchvision`,
    `transformers`, `pillow` and `pypdfium2`. On by default once installed; no opt-in setting.
+   (Changed by #130, 2026-12-20: off unless the user runs `bard ocr on`, or `bard sync --ocr`
+   for one sync. The setting lives in `SyncChoices.ocr`; `cli.run_sync` picks the engine.)
 7. **One-time download (approved):** the model (about 1.7 GB) is downloaded only by the new
    `bard ocr download` command, never during a sync (rule 6).
 8. **Limits:** 50 pages and **1800 s** per file, and `MIN_OCR_LETTERS = 20`.
@@ -139,6 +141,18 @@ From 2026-12-06, after the round-2 bake-off (most scans students need read are h
 - `deploy/make_demo_archive.py`: one drawn scanned handout (made-up text, rule 7), read with
   `find_engine()` at build time. `.github/workflows/docker.yml`: the smoke test searches for a
   phrase that is only in that scan.
+
+## S3-12f OCR is off unless turned on (#130)
+
+- `src/bard/ocr.py`: `OCR_OFF_HINT` and `LAPTOP_WARNING`.
+- `src/bard/setup.py`: `SyncChoices.ocr: bool = False`. `src/bard/user.py`: saved and loaded
+  with the other choices (only `true` means on).
+- `src/bard/cli.py`: `sync_ocr()`, `run_sync(..., use_ocr=None)` (None follows the setting, so
+  the web page's `sync_job.py` is unchanged), `bard sync --ocr/--no-ocr`, `bard ocr on|off|status`;
+  `setup_choices` keeps the saved setting.
+- `code/frontend/src/bard_web/server.py`: the Setup page's save keeps the saved setting.
+- Tests: `test_s3_12_ocr.py`; `test_s3_14_setup.py` and `test_s3_10_web_setup.py` (the saved
+  `choices` block now has `ocr`, and saving choices keeps it).
 
 Do not change other files except to wire the code in. If anything in `models.py` needs more
 than a default-valued addition, that is a separate pull request first.

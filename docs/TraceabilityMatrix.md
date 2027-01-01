@@ -18,7 +18,7 @@ from this table, so add a row when you add either.
 | -- | Load courses from archive (helper, no FR) | View upcoming work | User, Course, Assignment | loading_courses_from_archive | test_s1_03a_load_courses | S1-03a |
 | -- | Test harness: one fake Canvas (tests only, no FR) | -- | CanvasConnection | -- | test_s2_d_fakes | S2-16 |
 | FR-06 | Searching in plain language | Search coursework | SearchIndex, Passage, CourseItem | searching_in_plain_language | test_s1_04_search, test_s2_c_file_work | S1-04, S2-10, S2-11 |
-| FR-06, FR-04 | Reading scanned files (OCR) | Sync coursework, Search coursework | CourseFile, OcrReader, SyncCoursework, SearchIndex | reading_scanned_files | test_s3_12_ocr | S3-12 |
+| FR-06, FR-04 | Reading scanned files (OCR) | Sync coursework, Search coursework | CourseFile, OcrReader, SyncCoursework, SearchIndex | reading_scanned_files | test_s3_12_ocr | S3-12, #130 |
 | FR-11 | Searching by meaning (keyword plus meaning, hybrid) | Search coursework | SearchIndex, VectorIndex, Embedder, Passage | searching_by_meaning | test_s3_13_semantic_search | S3-13 |
 | FR-07 | What is due next | View upcoming work | User, Course, Assignment | what_is_due_next | test_s1_03_upcoming | S1-03 |
 | FR-08 | Exporting part of the archive | Export coursework | Exporter, CourseItem | exporting_part_of_the_archive | test_s2_e_export | S2-E |
@@ -29,7 +29,7 @@ from this table, so add a row when you add either.
 | FR-06, NFR-05 | Local web page: course list and item view | Browse/view archive | WebServer, archive, modules | (none) | test_s2_b_web_page | S2-06 |
 | FR-08, NFR-05 | Export UI on the web page | Export coursework | WebServer, export, Exporter | exporting_part_of_the_archive | test_s2_e_export | S2-E |
 | NFR-05, FR-04, FR-05, FR-06 | Web page easier to read and get around: shared header, stylesheet, course details, due next, coverage, search filters | Browse/view archive, View upcoming work, Search coursework | WebServer, browse, archive, modules | browsing_the_archive_on_the_web_page | test_s3_11_web_ui | S3-11 |
-| NFR-05, FR-01, FR-02, FR-05, FR-06, FR-10 | Move off the CLI: everything from the web page (slice c: sync with live progress and the coverage report; slice f: setup with S3-14's estimates and automatic sync; connect and erase follow) | Sync coursework, Configure sync | WebServer, SyncJob, SetupJob, SyncCourseworkUI, SyncCoursework, User | using_bard_without_a_terminal | test_s3_10_move_off_cli, test_s3_10_web_setup | S3-10 |
+| NFR-05, FR-01, FR-02, FR-05, FR-06, FR-10 | Move off the CLI: everything from the web page (slice c: sync with live progress and the coverage report; slice f: setup with S3-14's estimates and automatic sync; slices b and e (#132): connect, disconnect and erase) | Sync coursework, Configure sync | WebServer, SyncJob, SetupJob, SyncCourseworkUI, SyncCoursework, User | using_bard_without_a_terminal | test_s3_10_move_off_cli, test_s3_10_web_setup, test_s3_10_web_connect | S3-10 |
 | NFR-05 | Basic web security tests for the page | Browse/view archive | WebServer | (none) | test_s2_09_web_security | S2-09 |
 | NFR-01, NFR-05 | Public demo deployment: Docker image with made-up data only (course assignment, no FR) | Browse/view archive | WebServer | (none) | test_deploy | -- |
 | NFR-01, NFR-06 | Archive and config folders are private to the user (#59) | Sync coursework, Connect Canvas account | User, SyncCoursework | the_archive_is_private | test_s2_e_archive_private | S2-E |

@@ -233,3 +233,10 @@ button[disabled] { opacity: .55; cursor: not-allowed; }
 .setup-choices fieldset { border: 1px solid var(--border); border-radius: var(--radius); margin: 1rem 0; padding: .5rem 1rem; }
 .setup-choices fieldset label { display: block; margin: .25rem 0; }
 .setup-total { font-weight: 600; }
+
+/* #132: connect, erase and the setup wizard */
+button.secondary { background: var(--bg); color: var(--text); border-color: var(--border); }
+button.danger { background: var(--warn-text); color: var(--bg); border-color: var(--warn-text); }
+.connected { background: var(--ok-bg); color: var(--ok-text); padding: .6rem .8rem; border-radius: var(--radius); }
+.token-steps li { margin: .35rem 0; }
+.erase-preview { background: var(--surface); border: 1px solid var(--border); border-radius: var(--radius); padding: .6rem .8rem; overflow-x: auto; }

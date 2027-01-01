@@ -2,22 +2,27 @@
 
     python -m bard connect [--replace]   FR-01  (S1-01, S2-17)
     python -m bard disconnect       FR-01  (S2-17)
-    python -m bard sync [--term T]  FR-02  (S1-00 + S1-02a, S1-02b)
+    python -m bard sync [--term T] [--ocr | --no-ocr]  FR-02  (S1-00 + S1-02a, S1-02b; #130)
     python -m bard due              FR-07  (S1-03)
     python -m bard search "late policy" [--exact | --meaning]   FR-06, FR-11  (S1-04, S3-13)
     python -m bard semantic download|rebuild|status           FR-11  (S3-13)
     python -m bard erase            FR-10  (S1-05)
     python -m bard ocr download     S3-12: get the OCR model once (about 1.7 GB)
+    python -m bard ocr on|off|status   #130: OCR on sync is off unless turned on here
 """
 
 from __future__ import annotations
 
 import argparse
+import contextlib
 import getpass
+import io
+import re
 import sys
 from collections.abc import Callable
 from dataclasses import dataclass
 from datetime import datetime, timezone
+from urllib.parse import urlsplit
 
 import requests
 
@@ -51,16 +56,25 @@ class SyncOutcome:
     coverage: str = ""  # the rendered coverage report
 
 
+def sync_ocr(use_ocr: bool) -> ocr.OcrReader | ocr.MissingOcr:
+    """#130. The OCR a sync reads scans with. Off (the default): none, and a scan's reason says
+    how to turn it on; the engine is not even looked for. On: what this computer has (S3-12),
+    checked once per sync. Nothing is ever installed or downloaded here."""
+    return ocr.find_engine() if use_ocr else ocr.MissingOcr(ocr.OCR_OFF_HINT)
+
+
 def run_sync(user: User, progress: Callable[[str], None] | None = None,
-             term: str | None = None) -> SyncOutcome:
+             term: str | None = None, use_ocr: bool | None = None) -> SyncOutcome:
     """Run one sync with the saved connection and choices, and build its report texts. Shared by
-    the CLI and the web page so neither copies the other's logic (S3-10)."""
+    the CLI and the web page so neither copies the other's logic (S3-10). `use_ocr` overrides
+    the saved OCR setting for this sync (#130: `bard sync --ocr` / `--no-ocr`); None follows it."""
     conn = user.load_connection()
     if conn is None:
         return SyncOutcome(connected=False)
-    # S3-12: what OCR this computer has (the model on disk, or none), checked once per sync
+    choices = user.load_choices()
+    engine = sync_ocr(choices.ocr if use_ocr is None else use_ocr)
     report = SyncCoursework(conn, user.storage_path, progress=progress,
-                            choices=user.load_choices(), ocr=ocr.find_engine()).sync(term)
+                            choices=choices, ocr=engine).sync(term)
     if any(reason == TOKEN_REJECTED for _, reason in report.missed):
         return SyncOutcome(token_rejected=True, saved=len(report.entries))
     coverage = render(build_coverage(report.courses, report.missed, report.sync_date,
@@ -74,9 +88,10 @@ class SyncCourseworkUI:
     def __init__(self, user: User):
         self.user = user
 
-    def start_sync(self, term: str | None, quiet: bool = False) -> int:
-        """Run one sync and show its report. 1 if Canvas rejected the saved token, else 0."""
-        outcome = run_sync(self.user, None if quiet else show_progress, term)
+    def start_sync(self, term: str | None, quiet: bool = False, use_ocr: bool | None = None) -> int:
+        """Run one sync and show its report. 1 if Canvas rejected the saved token, else 0.
+        `use_ocr` overrides the saved OCR setting for this sync only (#130)."""
+        outcome = run_sync(self.user, None if quiet else show_progress, term, use_ocr)
         if not outcome.connected:
             print("Not connected yet. Run: python -m bard connect")
             return 0
@@ -127,34 +142,48 @@ def setup_choices(user: User) -> int:
     except (CanvasUnreachable, NotAvailable) as error:
         print(f"Could not scan courses: {getattr(error, 'reason', error)}")
         return 1
-    selected = input("Course numbers to sync (all for all active courses): ").strip().lower()
-    if selected in {"", "all"}:
-        course_ids = None
-    else:
-        try:
-            numbers = {int(value.strip()) for value in selected.split(",")}
-            course_ids = [courses[number - 1].course_id for number in sorted(numbers)
-                          if 1 <= number <= len(courses)]
-        except ValueError:
-            print("Use course numbers separated by commas, or all.")
-            return 1
-        if not course_ids:
-            print("No listed courses were selected.")
-            return 1
-    part_text = input("Parts to sync (assignments,pages,files,announcements,discussions,submissions; all): ").strip()
-    if part_text.lower() in {"", "all"}:
-        parts = set(setup.SYNC_PARTS)
-    else:
-        parts = {part.strip().lower() for part in part_text.split(",") if part.strip()}
-        unknown = parts - setup.SYNC_PARTS
-        if unknown:
-            print("Unknown parts: " + ", ".join(sorted(unknown)))
-            return 1
-    choices = setup.SyncChoices(courses=course_ids, parts=parts)
+    course_ids = _ask_courses(courses)
+    parts = _ask_parts()
+    choices = setup.SyncChoices(courses=course_ids, parts=parts, ocr=user.load_choices().ocr)
     _report_sync_times(conn, estimates, files_by_course, choices)
     user.save_choices(choices)
     print("Sync choices saved.")
     return 0
+
+
+def _ask_courses(courses: list) -> list[int] | None:
+    """#125. Ask which courses to sync until the answer makes sense: numbers separated by commas
+    and/or spaces, or all (None: every current course). A bad answer says why and asks again,
+    so the slow scan never has to run twice."""
+    while True:
+        answer = input("Course numbers to sync (all for all active courses): ").strip().lower()
+        if answer in {"", "all"}:
+            return None
+        values = [value for value in re.split(r"[,\s]+", answer) if value]
+        if not all(value.isdigit() for value in values):
+            print("Use course numbers separated by commas or spaces, or all.")
+            continue
+        numbers = sorted({int(value) for value in values})
+        outside = [n for n in numbers if not 1 <= n <= len(courses)]
+        if outside:
+            print(f"There is no course {', '.join(map(str, outside))}: pick numbers from 1 to "
+                  f"{len(courses)}.")
+            continue
+        return [courses[number - 1].course_id for number in numbers]
+
+
+def _ask_parts() -> set[str]:
+    """#125. Ask which parts to sync until every name is known (commas and/or spaces)."""
+    while True:
+        answer = input("Parts to sync (assignments,pages,files,announcements,discussions,submissions; all): ")
+        answer = answer.strip().lower()
+        if answer in {"", "all"}:
+            return set(setup.SYNC_PARTS)
+        parts = {part for part in re.split(r"[,\s]+", answer) if part}
+        unknown = parts - setup.SYNC_PARTS
+        if not unknown:
+            return parts
+        print("Unknown parts: " + ", ".join(sorted(unknown)) + ". Try again.")
 
 
 def _report_sync_times(conn, estimates: list[setup.CourseEstimate],
@@ -173,10 +202,12 @@ def _report_sync_times(conn, estimates: list[setup.CourseEstimate],
             print("Could not measure a download; showing a rough estimate instead.")
     estimates = setup.retime(estimates, rate=rate)
     label = "measured" if rate is not None else "rough"
+    chosen = set(choices.courses) if choices.courses is not None else None
     for number, estimate in enumerate(estimates, start=1):
         course = estimate.course
         assert course is not None
-        if estimate.estimated_seconds is None:
+        # #125: only the courses that were chosen, keeping the numbers the list showed
+        if estimate.estimated_seconds is None or (chosen is not None and course.course_id not in chosen):
             continue
         print(f"{number}. {course.code}: about {estimate.estimated_seconds:.1f}s ({label})")
     total = setup.total_for(estimates, selected=choices.courses)
@@ -224,6 +255,92 @@ def set_schedule(user: User, every: str) -> int:
     return 0 if worked else 1
 
 
+def ocr_setting(user: User, action: str) -> int:
+    """#130. Turn OCR on sync on or off (saved with the other sync choices), or say whether it
+    is on. Turning it on installs and downloads nothing: if the engine or model is missing, it
+    says how to get them, and syncs report scans with that hint until they are there."""
+    choices = user.load_choices()
+    if action == "status":
+        state = "on" if choices.ocr else f"off ({ocr.OCR_OFF_HINT})"
+        print(f"OCR on sync is {state}.")
+        if choices.ocr:
+            engine = ocr.find_engine()
+            if isinstance(engine, ocr.MissingOcr):
+                print(f"But it cannot run yet: {engine.hint}.")
+        return 0
+    choices.ocr = action == "on"
+    try:
+        user.save_choices(choices)
+    except (OSError, ValueError) as error:
+        print(f"Could not change the OCR setting: {error}")
+        return 1
+    if not choices.ocr:
+        print("OCR on sync is off. Scans are listed as unreadable in the report.")
+        return 0
+    print("OCR on sync is on. The next sync reads scans, including ones skipped before.\n"
+          f"OCR is {ocr.LAPTOP_WARNING} (about 20 to 45 s a page). Turn it off with: bard ocr off")
+    engine = ocr.find_engine()
+    if isinstance(engine, ocr.MissingOcr):
+        print(f"But it cannot run yet: {engine.hint}.")
+    return 0
+
+
+def canvas_address(text: str) -> str | None:
+    """#132. A Canvas address as typed or pasted ("wsu.instructure.com", a course link) cut down
+    to "https://host", or None when it is not a web address. http:// is kept only for a
+    computer's own name (a test server); a school's Canvas is always https."""
+    text = text.strip()
+    if not text:
+        return None
+    if "://" not in text:
+        text = "https://" + text
+    parts = urlsplit(text)
+    host = parts.hostname or ""
+    try:
+        parts.port  # noqa: B018  (raises ValueError for "javascript:alert(1)" and the like)
+    except ValueError:
+        return None
+    if parts.scheme not in ("https", "http") or not re.fullmatch(r"[a-z0-9.-]+", host) or " " in text:
+        return None
+    if parts.scheme == "http" and host not in ("localhost", "127.0.0.1"):
+        return None
+    return f"{parts.scheme}://{parts.netloc}"
+
+
+def check_and_save_token(user: User, url: str, token: str) -> tuple[bool, list[str]]:
+    """FR-01, S2-17, #132. Check a token with Canvas and save it only if Canvas accepts it.
+    Returns (connected, the lines to show). Shared by `bard connect` and the web page, so both
+    say the same. A failed replace keeps the old token, and the token is never in a line."""
+    had_token = user.config_file.exists()
+    address = canvas_address(url)
+    lines: list[str] = []
+    accepted: bool | None = None
+    if address is None:
+        lines.append(f"{url.strip() or 'That'} is not a web address. Use your school's Canvas "
+                     "address, like https://wsu.instructure.com.")
+    elif not token.strip():
+        lines.append("Paste your access token first.")
+    else:
+        try:
+            accepted = user.connect_canvas(address, token.strip())
+        except (requests.ConnectionError, requests.Timeout):
+            # #60: the token was never checked, so do not say Canvas rejected it
+            lines.append(f"Could not reach Canvas at {address}. Check the address and your "
+                         "internet connection.")
+        except requests.RequestException:
+            lines.append(f"{address} did not answer like Canvas does. Check the address.")
+        except OSError as error:
+            lines.append(f"Canvas accepted the token, but BARD could not save it: "
+                         f"{error.strerror or error}.")
+    if accepted:
+        return True, ["Connected."]
+    if accepted is False:
+        lines.append("Canvas rejected that token.")
+    if had_token:
+        lines.append("The new token was not saved; your old token is still saved.")
+    return False, lines
+
+
 def connect(user: User, replace: bool) -> int:
     """FR-01, S2-17. With a saved token, say so and ask nothing (no call to Canvas) unless
     --replace. A new token is saved only after Canvas accepts it, so a failed replace keeps the
@@ -236,36 +353,30 @@ def connect(user: User, replace: bool) -> int:
         return 0
     url = input("Canvas address (e.g. https://wsu.instructure.com): ")
     token = getpass.getpass("Access token: ")
+    worked, lines = check_and_save_token(user, url, token)
+    print("\n".join(lines))
+    return 0 if worked else 1
+
+
+def remove_token(user: User) -> tuple[bool, list[str]]:
+    """S2-17, #132. Remove the saved token and nothing else. Returns (worked, the lines to
+    show); shared by `bard disconnect` and the web page."""
     try:
-        accepted = user.connect_canvas(url, token)
-    except (requests.ConnectionError, requests.Timeout):
-        # #60: the token was never checked, so do not say Canvas rejected it
-        print(f"Could not reach Canvas at {url}. Check the address and your internet connection.")
-        accepted = None
-    if accepted:
-        print("Connected.")
-        return 0
-    if accepted is False:
-        print("Canvas rejected that token.")
-    if saved is not None:
-        print("The new token was not saved; your old token is still saved.")
-    return 1
+        removed = user.disconnect()
+    except OSError as e:
+        return False, [f"Could not remove the saved token at {user.config_file}: {e.strerror or e}. "
+                       "Nothing was changed."]
+    if not removed:
+        return True, ["Not connected: there is no saved token to remove."]
+    return True, [f"Disconnected: the saved token was removed. Your archive at {user.storage_path} "
+                  "was not changed.", REVOKE_HINT]
 
 
 def disconnect(user: User) -> int:
     """S2-17. Remove the saved token and nothing else."""
-    try:
-        removed = user.disconnect()
-    except OSError as e:
-        print(f"Could not remove the saved token at {user.config_file}: {e.strerror or e}. "
-              "Nothing was changed.")
-        return 1
-    if not removed:
-        print("Not connected: there is no saved token to remove.")
-        return 0
-    print(f"Disconnected: the saved token was removed. Your archive at {user.storage_path} was not changed.\n"
-          + REVOKE_HINT)
-    return 0
+    worked, lines = remove_token(user)
+    print("\n".join(lines))
+    return 0 if worked else 1
 
 
 def erase_preview(user: User, max_entries: int = 20) -> str | None:
@@ -288,6 +399,24 @@ def erase_preview(user: User, max_entries: int = 20) -> str | None:
     return "This will permanently delete:\n" + "\n".join(lines)
 
 
+def erase_confirmed(user: User) -> tuple[bool, list[str]]:
+    """FR-10, S2-14, #132. Erase after the user confirmed: the refusal check again, then
+    delete_all_data, with what it could not remove as lines. Every outcome ends with the revoke
+    reminder, because removing the file never cancels the token in Canvas. Shared by `bard
+    erase` and the web page."""
+    refusal = user.erase_refusal()
+    if refusal:
+        return False, [refusal, REVOKE_HINT]
+    printed = io.StringIO()
+    with contextlib.redirect_stdout(printed):
+        erased = user.delete_all_data()
+    failures = [line for line in printed.getvalue().splitlines() if line.strip()]
+    if erased:
+        return True, ["Erased. " + REVOKE_HINT]
+    return False, failures + ["Some things could not be removed (see above). The erase is NOT "
+                              "complete.", REVOKE_HINT]
+
+
 def erase(user: User) -> int:
     """FR-10, S2-14. An unsafe folder is refused before asking anything. The revoke reminder
     is shown after every outcome but "nothing to erase" and "not confirmed", because removing
@@ -304,11 +433,9 @@ def erase(user: User) -> int:
     if input(f"{preview}\nType yes to erase everything: ").strip().lower() != "yes":
         print("Nothing was erased.")
         return 0
-    if user.delete_all_data():
-        print("Erased. " + REVOKE_HINT)
-        return 0
-    print("Some things could not be removed (see above). The erase is NOT complete.\n" + REVOKE_HINT)
-    return 1
+    worked, lines = erase_confirmed(user)
+    print("\n".join(lines))
+    return 0 if worked else 1
 
 
 def search(user: User, query: str, mode: str) -> int:
@@ -382,6 +509,13 @@ def main(argv: list[str] | None = None) -> int:
     s = sub.add_parser("sync")
     s.add_argument("--term")
     s.add_argument("--quiet", action="store_true", help="write only the final coverage report")
+    use_ocr = s.add_mutually_exclusive_group()
+    use_ocr.add_argument("--ocr", dest="use_ocr", action="store_const", const=True,
+                         help="read scans with OCR this sync, whatever the saved setting "
+                              f"({ocr.LAPTOP_WARNING})")
+    use_ocr.add_argument("--no-ocr", dest="use_ocr", action="store_const", const=False,
+                         help="do not read scans with OCR this sync")
+    s.set_defaults(use_ocr=None)
     sub.add_parser("setup", help="choose courses and content for later syncs")
     scheduled = sub.add_parser("schedule", help="set automatic sync")
     scheduled.add_argument("every", choices=("daily", "weekly", "off", "status"))
@@ -398,11 +532,13 @@ def main(argv: list[str] | None = None) -> int:
     m.add_argument("action", choices=["download", "rebuild", "status"])
     sub.add_parser("erase")
     o = sub.add_parser("ocr", help="OCR for scanned PDFs and images")
-    o.add_argument("action", choices=["download"],
-                   help="download: get the OCR model once (about 1.7 GB); a sync never downloads")
+    o.add_argument("action", choices=["download", "on", "off", "status"],
+                   help="download: get the OCR model once (about 1.7 GB); a sync never downloads. "
+                        "on/off: read scans on sync or not (off by default; "
+                        f"{ocr.LAPTOP_WARNING}). status: which it is")
     a = p.parse_args(argv)
 
-    if a.cmd == "ocr":  # needs no Canvas connection or archive
+    if a.cmd == "ocr" and a.action == "download":  # needs no Canvas connection or archive
         return ocr.download_and_check()
 
     user = User()
@@ -413,13 +549,13 @@ def main(argv: list[str] | None = None) -> int:
             return disconnect(user)
         elif a.cmd == "sync":
             if not a.quiet:
-                return SyncCourseworkUI(user).start_sync(a.term)
+                return SyncCourseworkUI(user).start_sync(a.term, use_ocr=a.use_ocr)
             lock = schedule.acquire_lock()
             if lock is None:
                 print("already running")
                 return 0
             try:
-                return SyncCourseworkUI(user).start_sync(a.term, quiet=True)
+                return SyncCourseworkUI(user).start_sync(a.term, quiet=True, use_ocr=a.use_ocr)
             finally:
                 schedule.release_lock(lock)
         elif a.cmd == "setup":
@@ -437,6 +573,8 @@ def main(argv: list[str] | None = None) -> int:
             return semantic(user, a.action)
         elif a.cmd == "erase":
             return erase(user)
+        elif a.cmd == "ocr":
+            return ocr_setting(user, a.action)
     except NotImplementedError as e:
         print(f"{e}")
         return 2

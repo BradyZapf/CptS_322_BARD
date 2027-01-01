@@ -13,10 +13,15 @@
 {% if problem %}<p class="status-reason" role="alert">{{ problem }}</p>{% endif %}
 <p class="muted">Choose which courses and which kinds of coursework a sync downloads.
 BARD only reads from Canvas; it never changes anything there.</p>
-{% if not connected %}
-<p class="status-reason">Not connected to Canvas yet. Run <code>python -m bard connect</code>,
-then reload this page.</p>
-{% endif %}
+<section class="setup-section" aria-labelledby="setup-account-h">
+  <h2 id="setup-account-h">Canvas account</h2>
+  {% if account %}
+  <p>Connected to <strong>{{ account[0] }}</strong>{% if account[1] %} as <strong>{{ account[1] }}</strong>{% endif %}.
+  <a href="{{ base }}/setup/connect">Change, disconnect or erase</a></p>
+  {% else %}
+  <p class="status-reason">Not connected to Canvas yet. <a href="{{ base }}/setup/connect">Connect to Canvas</a> first.</p>
+  {% endif %}
+</section>
 
 <section class="setup-section" aria-labelledby="setup-courses-h">
   <h2 id="setup-courses-h">Your courses</h2>

@@ -27,6 +27,9 @@ Done means all of these are true. The pull request template has the checklist to
   and keeps the file `saved`
 - Deleting the OCR call in `extract_text()` makes a test fail
 - No test file or fixture holds a real scan; the test scans are drawn by the test code
+- #130: with the OCR setting off (the default), the fake engine is never called, even when
+  installed; `--ocr` and `--no-ocr` override it both ways; the skip reason names `bard ocr on`;
+  a later sync with OCR on reads the scan skipped before; the web Sync button follows the setting
 - Tried by hand: install `.[ocr]` and run `bard ocr download` (Python 3.11 to 3.13), sync a
   course with a scanned PDF, open its .md and search for a phrase from it; then uninstall and
   sync again and read the reason
